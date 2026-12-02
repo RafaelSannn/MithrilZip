@@ -1,67 +1,59 @@
-<p align="center"><img src="docs/media/mithrilzip.png" width="76" height="76" alt="Ícone do MithrilZip"></p>
+<p align="center"><img src="docs/media/mithrilzip.png" width="76" height="76" alt="MithrilZip icon"></p>
 
 # MithrilZip
 
-Gerenciador de arquivos compactados escrito em Rust. Abra um arquivo, selecione o que precisa e cole no Explorer com `Ctrl+V`.
+MithrilZip is a Rust archive manager for Windows. Open an archive, select the files you need, and paste them straight into File Explorer.
 
-[Página do projeto](docs/index.html) · [English](docs/en.md) · [Español](docs/es.md) · [Arquitetura e contribuição](docs/dev.md)
+[Project website](https://rafaelsannn.github.io/MithrilZip/) · [User guide](docs/en.md) · [Português (Brasil)](docs/pt-br.md) · [Español](docs/es.md) · [Build and contribute](docs/dev.md)
 
-## Baixar para Windows x64
+## Download for Windows
 
-[Baixar MithrilZip para Windows x64](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe)
+[Download MithrilZip for Windows x64](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe) · [Release notes and SHA-256 checksums](https://github.com/RafaelSannn/MithrilZip/releases)
 
-Abra o arquivo baixado, siga as telas do instalador e clique em **Concluir**. O instalador inclui o 7-Zip, adiciona o MithrilZip ao menu Iniciar e oferece um atalho na área de trabalho. Para remover o programa, use **Configurações → Aplicativos → Aplicativos instalados**.
+Run Setup and open **MithrilZip** from Start. Setup installs for the current user, includes 7-Zip, and offers optional Explorer integration and a desktop shortcut. To remove the app, open **Settings → Apps → Installed apps**.
 
-A versão instalada consulta a última release estável do repositório oficial ao abrir. Quando houver uma versão mais nova, o aplicativo baixa o instalador em segundo plano, confere o SHA-256 publicado pela API do GitHub e aplica a atualização ao fechar, com as operações de arquivo concluídas. O menu **Atualizações** permite conferir agora ou desativar o comportamento. [API de releases do GitHub](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
+The installed app checks GitHub for a newer stable release when it opens. It downloads the installer in the background, verifies its SHA-256 checksum, and applies the update when you close the app. Use **Updates → Check now** to check again or **Update on exit** to change that behavior.
 
-## Primeiros passos
+## Quick start
 
-Abra o **MithrilZip** no menu Iniciar ou escolha-o em **Abrir com** para os formatos disponíveis.
+1. Click **Open archive**, press `Ctrl+O`, or drag an archive into the window.
+2. Select the files or folders you need and press `Ctrl+C`. Wait for the status bar to confirm the copy.
+3. Open the destination folder in File Explorer and press `Ctrl+V`.
 
-Para ver o ícone RAR nos arquivos `.rar`, escolha o MithrilZip como aplicativo padrão para esse formato. O aplicativo padrão pode ser alterado em **Abrir com → Escolher outro aplicativo** ou nas **Configurações** do Windows.
+MithrilZip prepares the selected items in a temporary folder. A file copied from a subfolder lands directly in the destination. A selected folder keeps its internal structure. File Explorer handles paste conflicts.
 
-| Função | Onde encontrar |
+| Task | Where to find it |
 | --- | --- |
-| Abrir um arquivo compactado | **Abrir arquivo** no topo, `Ctrl+O` ou arraste um pacote para a janela. |
-| Navegar | Clique duas vezes em uma pasta. Use a seta ou `Alt+↑` para subir. Filtre na caixa acima da lista. |
-| Colar no Explorer | Selecione um arquivo ou pasta na lista. Use **Copiar** ou `Ctrl+C`. Quando a barra inferior confirmar a cópia, pressione `Ctrl+V` na pasta de destino. |
-| Extrair | Use **Extrair tudo** ou **Extrair seleção** (`Ctrl+E`) na barra de ações. **Abrir pasta** aparece depois da extração. |
-| Compactar | **Criar arquivo** ou `Ctrl+N`. Escolha arquivos e pastas, formato, nível de compressão e destino. |
-| Adicionar e excluir | **Adicionar à raiz** e **Excluir** na barra de ações. Disponível para ZIP, 7z e TAR comuns. |
-| Testar integridade | **Testar integridade** na barra de ações ou no menu do Explorer. |
-| Abrir um item | Clique duas vezes no item ou use **Abrir item** no menu da lista. |
-| Idioma | Seletor no topo com português do Brasil, inglês e espanhol. |
-| Créditos | **Sobre** no topo mostra a versão e os links dos projetos de referência. |
+| Browse an archive | Double-click a folder. Use the up arrow or `Alt+↑` to go up. Type into the filter above the list. |
+| Extract | Choose **Extract all** or **Extract selection** (`Ctrl+E`). **Open folder** becomes available after extraction. |
+| Compress | Choose **Create archive** or press `Ctrl+N`. Select files, folders, a format, and a destination. |
+| Edit a ZIP, 7z, or TAR | Use **Add to root** or **Delete**. |
+| Verify an archive | Choose **Test integrity** in the app or the Explorer submenu. Use **SHA-256** in Explorer to calculate a checksum. |
+| Change language | Choose English, Brazilian Portuguese, or Spanish in the top bar. |
+| See credits | Open **About** in the top bar. |
 
-O `Ctrl+C` prepara em uma pasta temporária apenas os itens selecionados. Ao colar um arquivo que estava dentro de uma subpasta, ele vai diretamente para o destino. Ao colar uma pasta, a estrutura interna é preservada. O cache antigo é limpo quando o aplicativo é aberto novamente, respeitando os arquivos ainda apontados pela área de transferência.
+## File Explorer integration
 
-## Menu do Explorer
+Select **Add the MithrilZip submenu to Explorer** in Setup. On Windows 11, right-click an archive and choose **Show more options** or press `Shift+F10`. The submenu provides **Open archive**, **Test integrity**, **SHA-256**, and extraction commands. **Extract here (smart)** extracts a single top-level item directly and creates a named folder for an archive with several top-level items.
 
-Deixe marcada a opção **Adicionar o submenu MithrilZip ao Explorer** no instalador. A integração é por usuário e dispensa administrador.
+**Compress with MithrilZip…** appears separately for files and folders. **Open with** lets you open supported files or choose MithrilZip as the default for a format. Explorer uses MithrilZip file-type icons when it uses its association. [Windows file associations](https://learn.microsoft.com/en-us/windows/win32/shell/fa-file-types)
 
-Clique com o botão direito em um arquivo compactado e abra **MithrilZip**. No Windows 11, o submenu fica em **Mostrar mais opções** ou `Shift+F10`.
+## Formats and passwords
 
-- **Abrir arquivo**, **Testar integridade** e **SHA-256** trabalham sobre o pacote selecionado.
-- **Extrair para…** abre o seletor de pasta. **Extrair aqui** extrai no local do pacote. **Extrair para uma pasta** usa o nome do pacote.
-- **Extrair aqui (inteligente)** mantém o item na pasta atual quando o pacote tem um único item na raiz. Com vários itens, cria uma pasta com o nome do pacote.
-- **Compactar com MithrilZip…** aparece ao clicar com o botão direito em um arquivo ou pasta comum.
+- **Create:** ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, and WIM.
+- **Open, test, and extract:** ZIP/ZIPX, 7z, RAR/RAR5, TAR and compressed TAR variants, GZIP, BZIP2, XZ, Zstandard, CAB, ISO, WIM, and other formats supported by 7-Zip. Keep all parts of a split archive together and open the first volume.
+- **Encrypt:** ZIP and 7z support password protection. 7z also supports encrypted file names. Use printable ASCII for passwords when creating a ZIP.
+- **Extraction and conflicts:** The app checks the output in a temporary directory and refuses links and other special entries. Choose a new extraction destination if a conflict is reported. [7-Zip formats](https://www.7-zip.org/)
 
-A desinstalação remove o submenu. Os rótulos seguem o idioma selecionado no instalador. [Documentação da Microsoft](https://learn.microsoft.com/en-us/windows/win32/shell/creating-static-cascading-menus)
+## Languages and Linux
 
-## Formatos e senhas
+Setup offers English, Brazilian Portuguese, and Spanish. The language selector in the app lets you choose independently. The upcoming 0.3.4 installer adds the **System language** option, English fallback, and icons for each Explorer format family. [Build and development guide](docs/dev.md)
 
-- **Criar** — ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ e WIM.
-- **Abrir, testar e extrair** — ZIP/ZIPX, 7z, RAR/RAR5, TAR e variantes compactadas, GZIP, BZIP2, XZ, Zstandard, CAB, ISO, WIM e outros formatos reconhecidos pelo 7-Zip. Para arquivos em vários volumes, selecione o primeiro e mantenha todos na mesma pasta. [Formatos do 7-Zip](https://www.7-zip.org/)
-- **Senhas** — a janela de criação permite criptografar ZIP e 7z. Com 7z também é possível esconder os nomes dos arquivos. A criação de ZIP com senha usa caracteres ASCII imprimíveis.
-- A extração do app pede outro destino em caso de conflito. O Explorer cuida de conflitos durante a colagem. Links e outros itens especiais são recusados na extração. O motor propaga a marca de origem da internet no Windows.
+The Linux source build uses an installed 7-Zip CLI. The repository includes a KDE Dolphin service menu. The official installer and selective clipboard workflow target Windows x64. [Linux build and integration instructions](docs/dev.md#linux-and-dolphin)
 
-## Linux
+## Credits
 
-A interface e o núcleo Rust foram preparados para Linux com a CLI `7zz`. O repositório inclui um [menu de serviço do Dolphin](integration/linux/mithrilzip-dolphin.desktop) com as ações de arquivo compactado. O pacote portátil e a integração de cópia de arquivos foram desenvolvidos e testados para Windows. Veja os passos de compilação e integração em [docs/dev.md](docs/dev.md).
+RafaelSannn maintains MithrilZip as an independent project. The Rust interface and icons were developed for this app. [Maintainer profile](https://github.com/RafaelSannn)
 
-## Créditos
-
-O MithrilZip é um projeto independente mantido por RafaelSannn. A interface em Rust e os ícones foram desenvolvidos para o aplicativo. [Perfil do mantenedor no GitHub](https://github.com/RafaelSannn)
-
-- **7-Zip, de Igor Pavlov.** O MithrilZip usa o 7-Zip como processo separado. O instalador inclui os binários oficiais, o arquivo `7z2606-src.7z` com o código-fonte correspondente e os avisos `engine/License.txt` e `engine/copying.txt`. Os avisos detalham a GNU LGPL, as partes sob licenças BSD e a restrição unRAR do código de Alexander Roshal. [Licença do 7-Zip](https://www.7-zip.org/license.txt) · [Código-fonte da versão 26.06](https://github.com/ip7z/7zip/releases/tag/26.06)
-- **NanaZip, da M2-Team e colaboradores.** A organização do menu do Explorer e ações como a extração inteligente serviram de referência de comportamento. [Projeto NanaZip](https://github.com/M2Team/NanaZip) · [Licença do NanaZip](https://github.com/M2Team/NanaZip/blob/main/License.md)
+- **7-Zip by Igor Pavlov.** MithrilZip runs 7-Zip as a separate process. The installer ships the official binaries, corresponding source archive `engine/7z2606-src.7z`, and the notices `engine/License.txt` and `engine/copying.txt`. The notices cover LGPL and BSD components and the unRAR restriction on Alexander Roshal’s code. [7-Zip license](https://www.7-zip.org/license.txt) · [7-Zip 26.06 source](https://github.com/ip7z/7zip/releases/tag/26.06)
+- **NanaZip by M2-Team and contributors.** NanaZip served as a reference for Explorer workflows such as smart extraction. [NanaZip repository](https://github.com/M2Team/NanaZip) · [NanaZip license](https://github.com/M2Team/NanaZip/blob/main/License.md)

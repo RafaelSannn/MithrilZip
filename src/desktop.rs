@@ -297,6 +297,7 @@ enum RowAction {
 
 struct Desktop {
     lang: Lang,
+    language_preference: Option<Lang>,
     archive: Option<Arc<Archive>>,
     password: Option<String>,
     folder: String,
@@ -315,9 +316,11 @@ struct Desktop {
 
 impl Desktop {
     fn new(launch: Launch) -> Self {
-        let lang = Lang::load();
+        let language_preference = Lang::preference();
+        let lang = language_preference.unwrap_or_else(Lang::system);
         Self {
             lang,
+            language_preference,
             archive: None,
             password: None,
             folder: String::new(),
@@ -744,19 +747,26 @@ impl Desktop {
                 {
                     self.sheet = Some(Sheet::Sources(Sources::new(Vec::new(), false)));
                 }
-                let previous = self.lang;
+                let previous = self.language_preference;
+                let automatic = self.text("Do sistema", "System language", "Del sistema");
                 egui::ComboBox::from_id_salt("language")
                     .selected_text(self.lang.code())
                     .width(63.0)
                     .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.language_preference, None, automatic);
                         for lang in Lang::ALL {
-                            ui.selectable_value(&mut self.lang, lang, lang.name());
+                            ui.selectable_value(
+                                &mut self.language_preference,
+                                Some(lang),
+                                lang.name(),
+                            );
                         }
                     })
                     .response
                     .on_hover_text(self.text("Idioma", "Language", "Idioma"));
-                if self.lang != previous {
-                    self.lang.save();
+                if self.language_preference != previous {
+                    self.lang = self.language_preference.unwrap_or_else(Lang::system);
+                    Lang::save_preference(self.language_preference);
                     self.status = self.text("Pronto", "Ready", "Listo").into();
                 }
                 #[cfg(windows)]

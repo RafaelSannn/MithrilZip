@@ -35,10 +35,11 @@ RestartApplications=no
 AppMutex=Local\MithrilZip.Application
 SetupMutex=Local\MithrilZip.Setup
 ChangesAssociations=yes
+LanguageDetectionMethod=uilanguage
 
 [Languages]
-Name: "ptbr"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "ptbr"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [Files]

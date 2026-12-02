@@ -11,7 +11,7 @@ function Get-VerifiedAsset([string]$Name, [string]$Hash) {
         Invoke-WebRequest -Uri "$release/$Name" -OutFile $path -UseBasicParsing
     }
     if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $Hash) {
-        throw "SHA-256 diferente do publicado pelo 7-Zip para $Name."
+        throw "SHA-256 did not match the 7-Zip release for $Name."
     }
     return $path
 }
@@ -21,12 +21,12 @@ $installer = Get-VerifiedAsset '7z2606-x64.exe' '9b697f65ecc2d9b0152f5ee96d72dde
 $source = Get-VerifiedAsset '7z2606-src.7z' 'e0364d39e8208557d939472c9a12d02ed1c12f45ca402e3b408bcaa63b36dd93'
 
 & tar.exe -xf $extra -C $engine 'x64/7za.exe'
-if ($LASTEXITCODE -ne 0) { throw 'Falha ao extrair a ferramenta auxiliar do 7-Zip.' }
+if ($LASTEXITCODE -ne 0) { throw 'Could not extract the 7-Zip helper.' }
 
 & (Join-Path $engine 'x64\7za.exe') x -y -bso0 -bsp0 "-o$engine" -- $installer '7z.exe' '7z.dll' 'License.txt'
-if ($LASTEXITCODE -ne 0) { throw 'Falha ao extrair o motor do 7-Zip.' }
+if ($LASTEXITCODE -ne 0) { throw 'Could not extract the 7-Zip engine.' }
 
 & tar.exe -xf $source -C $engine 'DOC/copying.txt'
-if ($LASTEXITCODE -ne 0) { throw 'Falha ao extrair a licenca GNU LGPL do 7-Zip.' }
+if ($LASTEXITCODE -ne 0) { throw 'Could not extract the 7-Zip GNU LGPL notice.' }
 
-Write-Host "Motor do 7-Zip 26.06 disponivel em $engine"
+Write-Host "7-Zip 26.06 is ready in $engine"

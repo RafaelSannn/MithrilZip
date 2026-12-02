@@ -1,13 +1,34 @@
-# MithrilZip in English
+# Using MithrilZip
 
-MithrilZip is a Rust archive manager with selective Explorer paste. Run the Windows installer and open MithrilZip from Start. Choose **English** from the language selector at the top. [Download MithrilZip](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe)
+[English README](../README.md) · [Português (Brasil)](pt-br.md) · [Español](es.md) · [Developer guide](dev.md)
 
-1. Click **Open archive** or press `Ctrl+O`.
-2. Select the files or folders you want and press `Ctrl+C`.
-3. Wait for the copy confirmation, then press `Ctrl+V` in an Explorer folder.
+## Install and open an archive
 
-Use **Extract all**, **Extract selection**, **Create archive**, or **Test integrity** for the other basic workflows. ZIP, 7z and TAR archives can be edited. RAR and other formats supported by 7-Zip can be opened or extracted.
+Download and run the Windows x64 Setup, then open **MithrilZip** from Start. Select the Explorer submenu during Setup if you want right-click integration. Double-click a folder inside an archive to browse it. Press `Alt+↑` or use the up arrow to return to the parent folder. [Download for Windows](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe)
 
-Select the Explorer submenu during installation. On Windows 11, look under **Show more options**. Uninstall MithrilZip from **Settings → Apps → Installed apps** to remove the submenu as well.
+### Keyboard shortcuts
 
-[Project page](index.html) · [Português](../README.md) · [Español](es.md) · [Build and development](dev.md)
+| Shortcut | In the archive window |
+| --- | --- |
+| `Ctrl+O` | Open an archive. |
+| `Ctrl+N` | Create an archive. |
+| `Ctrl+C` | Prepare the selection for File Explorer. Paste in the destination with `Ctrl+V`. |
+| `Ctrl+E` | Extract the selection to a folder you choose. |
+| `Alt+↑` | Browse to the parent folder in the archive. |
+| `Delete` | Remove selected entries from an editable archive after confirmation. |
+
+## Choose an extraction mode
+
+- **Extract to…** asks for a destination folder.
+- **Extract here** extracts next to the archive.
+- **Extract here (smart)** writes directly beside the archive when it has one top-level item. It creates a named folder when there are several.
+- **Extract to a folder** creates a folder based on the archive name.
+- Use **Test integrity** if you only want to verify the archive or its password.
+
+## Troubleshoot
+
+- **The Explorer submenu is missing.** Open **Show more options** on Windows 11. Run Setup again with the Explorer integration selected if the submenu is absent there.
+- **A split archive will not open.** Keep the volumes together and start with the first volume. Use **Test integrity** to check for damaged or missing data.
+- **An archive icon is generic.** Check the default app for that extension in **Settings → Apps → Default apps**. Explorer uses the icon from the selected association.
+- **The update has not taken effect.** Use **Updates → Check now**. When the app shows **Update ready**, wait for any file operation to finish and close all MithrilZip windows.
+- **You need to remove the app.** Open **Settings → Apps → Installed apps** and choose **Uninstall** for MithrilZip.

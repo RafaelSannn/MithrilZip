@@ -1,74 +1,78 @@
 <!doctype html>
-<html lang="pt-BR">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="MithrilZip é um gerenciador de arquivos compactados em Rust com cópia seletiva no Explorer.">
+  <meta name="description" content="MithrilZip is a Rust archive manager for Windows with selective copy and paste into File Explorer.">
   <meta name="theme-color" content="#101619">
+  <link rel="canonical" href="https://rafaelsannn.github.io/MithrilZip/">
+  <link rel="alternate" hreflang="en" href="https://rafaelsannn.github.io/MithrilZip/">
+  <link rel="alternate" hreflang="pt-BR" href="https://rafaelsannn.github.io/MithrilZip/pt-br.html">
+  <link rel="alternate" hreflang="es" href="https://rafaelsannn.github.io/MithrilZip/es.html">
+  <link rel="alternate" hreflang="x-default" href="https://rafaelsannn.github.io/MithrilZip/">
   <link rel="icon" href="media/mithrilzip.png">
   <link rel="stylesheet" href="style.css">
-  <title>MithrilZip — Gerenciador de arquivos compactados</title>
+  <title>MithrilZip — Archive manager for Windows</title>
 </head>
 <body>
   <header class="site-header">
     <div class="wrap nav">
-      <a class="wordmark" href="#inicio"><img src="media/mithrilzip.png" width="36" height="36" alt="">MithrilZip</a>
-      <nav aria-label="Navegação"><a href="#uso">Como usar</a><a href="#menu">Explorer</a><a href="#formatos">Formatos</a></nav>
-      <div class="languages"><a href="en.html" hreflang="en">EN</a><a href="es.html" hreflang="es">ES</a></div>
+      <a class="wordmark" href="./"><img src="media/mithrilzip.png" width="36" height="36" alt="">MithrilZip</a>
+      <nav aria-label="Main navigation"><a href="#quick-start">Quick start</a><a href="#explorer">Explorer</a><a href="#formats">Formats</a><a href="https://github.com/RafaelSannn/MithrilZip">GitHub</a></nav>
+      <div class="languages"><a href="pt-br.html" lang="pt-BR" hreflang="pt-BR">Português</a><a href="es.html" lang="es" hreflang="es">Español</a></div>
     </div>
   </header>
 
-  <main class="wrap" id="inicio">
+  <main class="wrap">
     <section class="hero" aria-labelledby="title">
       <div>
         <h1 id="title">MithrilZip</h1>
-        <p class="summary">Gerenciador de arquivos compactados em Rust para Windows.</p>
-        <p>Abra um ZIP, selecione o que precisa e cole diretamente em uma pasta do Explorer. O MithrilZip também cria arquivos, testa a integridade e abre os formatos reconhecidos pelo 7-Zip.</p>
-        <a class="button" href="https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe">Baixar para Windows</a>
+        <p class="summary">Archive manager for Windows, written in Rust.</p>
+        <p>Open an archive, copy the files you need, and paste them directly into File Explorer. Create archives, extract to a folder, or test an archive for errors.</p>
+        <a class="button" href="https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe">Download for Windows x64</a>
       </div>
-      <figure class="product-mark">
-        <img src="media/mithrilzip.png" width="64" height="64" alt="Ícone do MithrilZip, um pacote com linhas verdes">
-      </figure>
+      <figure class="product-mark"><img src="media/mithrilzip.png" width="64" height="64" alt="MithrilZip logo, a green outline of a package"></figure>
     </section>
 
-    <section id="uso" aria-labelledby="uso-titulo">
-      <h2 id="uso-titulo">Copie apenas o que precisa</h2>
+    <section id="quick-start" aria-labelledby="quick-start-title">
+      <h2 id="quick-start-title">Copy files out of an archive</h2>
       <ol class="steps">
-        <li><h3>Abra o arquivo compactado</h3><p>Baixe e abra o instalador. Ao concluir, abra o MithrilZip no menu Iniciar e clique em <strong>Abrir arquivo</strong>.</p></li>
-        <li><h3>Selecione e copie</h3><p>Marque um ou mais arquivos e pastas. Use <kbd>Ctrl</kbd> + <kbd>C</kbd> e aguarde a confirmação na barra inferior.</p></li>
-        <li><h3>Cole no Explorer</h3><p>Vá à pasta de destino e pressione <kbd>Ctrl</kbd> + <kbd>V</kbd>. A pasta recebe somente a seleção.</p></li>
+        <li><h3>Open an archive</h3><p>Run Setup, open MithrilZip from Start, and click <strong>Open archive</strong>.</p></li>
+        <li><h3>Select and copy</h3><p>Select one or more files or folders. Press <kbd>Ctrl</kbd> + <kbd>C</kbd> and wait for the status bar to confirm the copy.</p></li>
+        <li><h3>Paste into Explorer</h3><p>Open the destination folder and press <kbd>Ctrl</kbd> + <kbd>V</kbd> to paste the selection.</p></li>
       </ol>
     </section>
 
-    <section id="menu" aria-labelledby="menu-titulo">
+    <section id="explorer" aria-labelledby="explorer-title">
       <div class="menu-layout">
         <div>
-          <h2 id="menu-titulo">Ações no menu do Explorer</h2>
-          <p>Selecione o submenu do Explorer durante a instalação. No Windows 11, ele aparece em <strong>Mostrar mais opções</strong>.</p>
-          <p><strong>Extrair aqui (inteligente)</strong> usa a pasta atual para um único item. Com vários itens, agrupa o conteúdo em uma pasta com o nome do pacote.</p>
+          <h2 id="explorer-title">File Explorer integration</h2>
+          <p>Enable the Explorer submenu in Setup. On Windows 11, right-click an archive and choose <strong>Show more options</strong>.</p>
+          <p><strong>Compress with MithrilZip…</strong> is available as a separate action for files and folders.</p>
         </div>
         <dl class="detail">
-          <dt>Abrir e testar</dt><dd>Abra o pacote ou verifique sua integridade.</dd>
-          <dt>Extrair</dt><dd>Use a pasta atual, uma subpasta ou um destino escolhido.</dd>
-          <dt>Identificar</dt><dd>Calcule e copie o SHA-256 do arquivo.</dd>
+          <dt>Open and test</dt><dd>Browse an archive or check its integrity.</dd>
+          <dt>Extract</dt><dd>Use the current folder, a named subfolder, or a destination you choose.</dd>
+          <dt>Check the SHA-256</dt><dd>Calculate and copy the archive checksum.</dd>
         </dl>
       </div>
     </section>
 
-    <section id="formatos" aria-labelledby="formatos-titulo">
-      <h2 id="formatos-titulo">Formatos</h2>
+    <section id="formats" aria-labelledby="formats-title">
+      <h2 id="formats-title">Supported formats</h2>
       <dl class="formats">
-        <dt>Criar</dt><dd>ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ e WIM.</dd>
-        <dt>Abrir e extrair</dt><dd>RAR, ZIPX, 7z, TAR, GZIP, BZIP2, XZ, Zstandard, CAB, ISO, WIM e outros formatos do 7-Zip.</dd>
-        <dt>Criptografar</dt><dd>ZIP e 7z aceitam senha. O formato 7z também protege os nomes dos arquivos.</dd>
+        <dt>Create</dt><dd>ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, and WIM.</dd>
+        <dt>Open and extract</dt><dd>RAR, ZIPX, 7z, TAR, GZIP, BZIP2, XZ, Zstandard, CAB, ISO, WIM, and other 7-Zip formats.</dd>
+        <dt>Encrypt</dt><dd>ZIP and 7z support passwords. 7z can also encrypt file names.</dd>
       </dl>
     </section>
   </main>
 
   <footer class="wrap footer">
-    <span>MithrilZip</span>
-    <a href="https://www.7-zip.org/">Motor 7-Zip</a>
-    <a href="https://github.com/M2Team/NanaZip#features">Referência NanaZip</a>
+    <a href="https://github.com/RafaelSannn/MithrilZip/blob/main/docs/en.md">User guide</a>
+    <a href="https://github.com/RafaelSannn/MithrilZip/releases">Release notes</a>
+    <a href="https://www.7-zip.org/">7-Zip engine</a>
+    <a href="https://github.com/M2Team/NanaZip">NanaZip project</a>
   </footer>
 </body>
 </html>

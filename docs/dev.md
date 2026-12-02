@@ -1,76 +1,88 @@
-# Arquitetura e contribuição
+# Build and contribute
 
-## Compilar no Windows
+[README](../README.md) · [User guide](en.md) · [Website](https://rafaelsannn.github.io/MithrilZip/)
 
-Instale o Rust estável e o linker para o alvo do seu computador. Em Windows x64, o alvo MSVC usa as ferramentas C++ do Visual Studio. O alvo GNU usa um linker compatível com MinGW. O programa publicado não precisa dessas ferramentas. [Instalação do Rust](https://rust-lang.org/tools/install/)
+## Build on Windows
 
-Na raiz do projeto, execute os comandos abaixo. O script baixa os ativos verificados do 7-Zip, sem instalar o 7-Zip no sistema.
+Install stable Rust and a Windows linker with a resource compiler. For the MSVC target, install the Visual Studio C++ build tools and Windows SDK. For the GNU target, use a compatible MinGW toolchain with `windres`. The published installer bundles its runtime dependencies. [Install Rust](https://rust-lang.org/tools/install/)
+
+Run these commands from the repository root. The setup scripts download and verify the 7-Zip and Inno Setup build inputs.
 
 ```powershell
 .\scripts\Preparar-7Zip.ps1
 .\scripts\Preparar-InnoSetup.ps1
 $env:MITHRILZIP_7ZIP = (Resolve-Path .\.tools\7zip\7z.exe).Path
 cargo run --locked
-cargo test --locked --no-default-features
+cargo test --locked
 .\scripts\Empacotar-Windows.ps1
 ```
 
-A pasta `dist` recebe `MithrilZip-Setup-win-x64.exe` e `SHA256SUMS.txt`. Com um compilador diferente do padrão, use `-Cargo`, `-Target` ou `-SkipBuild`. Use `-Repository dono/repositorio` para compilar apontando a atualização para um repositório público específico. A hospedagem oficial é definida pelo GitHub Actions durante o build. Para instalação silenciosa em testes ou administração, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`.
+The packaging script writes `MithrilZip-Setup-win-x64.exe` and `SHA256SUMS.txt` to `dist`. Use `-Cargo`, `-Target`, or `-SkipBuild` for a different toolchain or an existing build. The optional `-Repository owner/repository` argument configures the release source for the built-in updater. GitHub Actions sets the official repository during release builds.
 
-## Componentes
+For unattended installation, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. Setup follows the Windows display language and offers a language selection dialog. Upgrades reuse the previous installer language by default. Use `/LANG=en`, `/LANG=ptbr`, or `/LANG=es` to select it explicitly. Explorer menu labels use the installer language. [Inno Setup options](https://jrsoftware.org/ishelp/topic_setupcmdline.htm)
 
-| Caminho | Responsabilidade |
+## Project layout
+
+| Path | Responsibility |
 | --- | --- |
-| `src/archive.rs` | Descoberta da CLI, leitura, estrutura de pastas, extração, compactação, teste, edição e SHA-256. |
-| `src/desktop.rs` | Interface egui, diálogo de configuração, seleção, navegação, operação em segundo plano e cancelamento. |
-| `src/platform.rs` | Área de transferência de arquivos do Windows, cache e abertura de itens pelo sistema. |
-| `src/update.rs` | Consulta de releases estáveis, validação da URL e do SHA-256 e aplicação da atualização ao fechar. |
-| `src/i18n.rs` | Idiomas e armazenamento da preferência selecionada. Os rótulos são declarados junto do controle correspondente. |
-| `scripts/Menu-Explorer.ps1` | Instalação e remoção dos verbos estáticos na área do usuário. `-Action Plan` mostra as ações sem alterar o registro. |
-| `integration/linux/mithrilzip-dolphin.desktop` | Menu de serviço do KDE Dolphin com os mesmos parâmetros de linha de comando. |
-| `tests/archive.rs` | Casos de integração com a CLI real em arquivos sintéticos. |
-| `integration/windows/MithrilZip.iss` | Instalador por usuário, atalho no menu Iniciar e desinstalação. |
+| `src/archive.rs` | Archive listing, creation, extraction, editing, integrity checks, and SHA-256 through the 7-Zip CLI. |
+| `src/desktop.rs` | The egui interface, dialogs, selection, navigation, and cancellable background work. |
+| `src/platform.rs` | Windows file clipboard, temporary files, and opening items with the OS. |
+| `src/update.rs` | Stable release detection, URL and checksum validation, and install on close. |
+| `src/i18n.rs` | Language resolution and the stored user preference. |
+| `scripts/Menu-Explorer.ps1` | Supported extensions, context-menu commands, and per-user file associations. Run with `-Action Plan` to preview the commands. |
+| `scripts/New-ArchiveIcons.ps1` | Generates Windows file-type icons from the original RAR artwork and the format list. |
+| `integration/windows/MithrilZip.iss` | The per-user installer, shortcuts, and uninstaller. |
+| `integration/linux/mithrilzip-dolphin.desktop` | KDE Dolphin service menu. |
+| `tests/archive.rs` | Integration tests using the real CLI and small archive fixtures. |
 
-Os processos do 7-Zip são iniciados diretamente com argumentos separados. A aplicação prepara a seleção em um diretório de trabalho, valida a saída e publica somente os caminhos esperados. As senhas são enviadas pelo stdin. Os formatos com dados de um único fluxo, como TAR.GZ, são descompactados para permitir a navegação no TAR interno.
+The app passes separate arguments to 7-Zip and sends passwords through standard input. Selective extraction stages and checks files before copying them to their destination. The official Windows build also includes the 7-Zip licenses and corresponding source archive.
 
-## Linux e Dolphin
+## Linux and Dolphin
 
-Instale uma CLI completa `7zz` e os pacotes de desenvolvimento da interface gráfica da sua distribuição. O eframe documenta as dependências de X11 e Wayland. Execute `cargo run --locked` para desenvolvimento ou `cargo build --release --locked` para gerar o executável. [Documentação do eframe](https://github.com/emilk/egui/tree/main/crates/eframe)
+Install the complete `7zz` CLI and the platform development packages required by eframe, X11, and Wayland for your distribution. Use `cargo run --locked` for development or `cargo build --release --locked` to build the app. [eframe build notes](https://github.com/emilk/egui/tree/main/crates/eframe)
 
-Com `mithrilzip` instalado em um diretório do `PATH`, coloque o menu do Dolphin na pasta de dados do KDE.
+Once `mithrilzip` is on your `PATH`, install the Dolphin service menu as the current user.
 
 ```sh
 menu_dir="${XDG_DATA_HOME:-$HOME/.local/share}/kio/servicemenus"
 install -d "$menu_dir"
-install -m 755 integration/linux/mithrilzip-dolphin.desktop "$menu_dir/mithrilzip.desktop"
+install -m 755 integration/linux/mithrilzip-dolphin.desktop "$menu_dir/mithrilzip-dolphin.desktop"
 ```
 
-O Dolphin pode exigir que o arquivo `.desktop` esteja marcado como executável. As ações de colagem de arquivos no Linux dependem do gerenciador e do protocolo de área de transferência. [Guia oficial do Dolphin](https://develop.kde.org/docs/apps/dolphin/service-menus/)
+Dolphin can require executable permissions on the service file. The selective paste workflow uses the Windows file clipboard. [Dolphin service menu guide](https://develop.kde.org/docs/apps/dolphin/service-menus/)
 
-## Idiomas
+## Language selection
 
-O seletor no topo altera a interface. `MITHRILZIP_LANG=pt-BR`, `en` ou `es` pode sobrescrever a preferência em uma execução. Para adicionar um idioma, amplie a lista e os textos em `src/i18n.rs` e `src/desktop.rs`, incluindo os rótulos de Explorer e Dolphin. O sistema escolhe a língua dos seletores nativos. Detalhes vindos da CLI podem aparecer em inglês.
+The next build supports English, Brazilian Portuguese, and Spanish. The app chooses its language from the first available source in this order.
 
-## Publicar no GitHub
+1. A supported `MITHRILZIP_LANG` override, such as `pt-BR`, `en`, or `es`.
+2. A choice saved through the language selector. Choose **System language** to clear the saved choice.
+3. The current Windows user's preferred display languages. A Linux build reads the message locale from `LC_ALL`, `LC_MESSAGES`, or `LANG`.
+4. English.
 
-O `README.md` é a página principal do código. A página do produto está em `docs/index.html`. Para servi-la com GitHub Pages, selecione a branch de publicação e a pasta `/docs` nas configurações. [Origem de publicação no GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+The app maps regional variants to their supported language. For example, `es-MX` selects Spanish and `pt-PT` selects Brazilian Portuguese. The operating system chooses the language of native dialogs. Diagnostics provided by 7-Zip may appear in English. [Windows display language API](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-getuserpreferreduilanguages)
 
-Para lançar uma nova versão, incremente a versão do `Cargo.toml`, atualize o `Cargo.lock`, faça o commit e envie a tag no formato `vX.Y.Z`. O workflow `.github/workflows/release.yml` confere a correspondência da tag, testa em Windows, gera o instalador e o checksum e publica uma release estável. Apenas o job de publicação tem permissão de escrita. [Comando `gh release create`](https://cli.github.com/manual/gh_release_create)
+Windows uses the file icon from the selected default association. If an upgrade keeps the old generic MithrilZip association for an extension, select MithrilZip again under **Settings → Apps → Default apps** to use the new icon. [Windows file associations](https://learn.microsoft.com/en-us/windows/win32/shell/fa-file-types)
 
-Antes de publicar, a máquina virtual Windows do GitHub Actions executa o `cargo-audit` com a base RustSec atualizada. Também instala o Setup em uma pasta de teste, verifica o ícone nativo do executável e as ações de compactação no Explorer e inicia o 7-Zip incluído no pacote.
+## Validate and publish
 
-Para executar a publicação de uma tag existente, abra o workflow **Release Windows** na aba **Actions** e acione **Run workflow**, informando `release_tag`.
+Open **Actions → Release Windows → Run workflow**. Leave the tag field blank to audit, test, and package the selected branch in a Windows VM. GitHub Actions keeps the resulting installer as a run artifact for testing.
 
-A atualização usa HTTPS e confia na release do repositório incorporado ao binário. O SHA-256 verifica a integridade do arquivo via metadados da mesma origem. A compilação atual gera um instalador sem assinatura Authenticode. O instalador espera o processo sair e, se outra instância continuar aberta, o Windows mantém a instalação anterior em uso para a próxima tentativa.
+To publish, update `Cargo.toml` and `Cargo.lock` to the same stable version and push a matching tag such as `v0.3.4`. An existing release tag can also be supplied through **Run workflow**. The workflow audits Rust dependencies, runs the tests, installs the package in a test directory, checks Explorer associations and file icons, and starts the bundled 7-Zip. After those checks pass, the publish job uploads the installer and checksum. [GitHub release CLI](https://cli.github.com/manual/gh_release_create)
 
-## Versionamento
+The updater verifies HTTPS downloads using the digest in the official release metadata. The Windows installer currently has no Authenticode signature. Close all MithrilZip windows before an update can replace the running executable.
 
-O MithrilZip usa `MAIOR.MENOR.CORREÇÃO` e adota a seguinte convenção durante a série `0.x`. [Versionamento semântico](https://semver.org/)
+GitHub Pages serves `docs/index.html` in English from `main` and the `/docs` directory. Portuguese and Spanish have dedicated pages. [GitHub Pages publishing sources](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
-| Exemplo | Quando usar |
+## Versioning
+
+MithrilZip uses `MAJOR.MINOR.PATCH` with the following convention during initial development. [Semantic Versioning](https://semver.org/)
+
+| Example | When to use it |
 | --- | --- |
-| `0.3.3` e `0.3.4` | Correções de estabilidade, segurança, interface, traduções e instalação dentro da mesma série. |
-| `0.4.0` | Nova função principal, como compactar uma seleção múltipla em um único arquivo ou extrair vários pacotes em lote. |
-| `1.0.0` | Primeiro marco de compatibilidade estável para o instalador, a atualização e os comandos documentados. |
+| `0.3.3` and `0.3.4` | Stability and security fixes, plus improvements to interface, translations, and installation. |
+| `0.4.0` | A new core workflow such as creating one archive from multiple Explorer selections or extracting several archives in a batch. |
+| `1.0.0` | The first compatibility milestone for Setup, the updater, and documented commands. |
 
-Uma futura versão de testes pode usar `0.4.0-beta.1`. O atualizador integrado acompanha as releases estáveis. Cada instalador publicado fica associado à sua própria tag.
+A future test release can use a version such as `0.4.0-beta.1`. The integrated updater follows stable releases. Each published installer keeps its original tag.

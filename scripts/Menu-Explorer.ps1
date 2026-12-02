@@ -1,6 +1,6 @@
 ﻿[CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateSet('Install', 'Remove', 'Plan', 'InstallerEntries')]
+    [ValidateSet('Install', 'Remove', 'Plan', 'InstallerEntries', 'ArchiveFormats')]
     [string]$Action = 'Plan',
     [string]$Executable = (Join-Path $PSScriptRoot 'MithrilZip.exe'),
     [ValidateSet('pt-BR', 'en', 'es')]
@@ -14,7 +14,36 @@ param(
 $ErrorActionPreference = 'Stop'
 $classes = 'Software\Classes'
 $group = 'MithrilZip.ArchiveActions'
-$extensions = '.7z', '.zip', '.zipx', '.rar', '.tar', '.gz', '.gzip', '.tgz', '.bz2', '.tbz', '.tbz2', '.xz', '.txz', '.zst', '.tzst', '.cab', '.iso', '.wim', '.esd', '.001', '.arj', '.lzh', '.rpm', '.deb', '.dmg', '.vhd', '.vhdx', '.vmdk', '.squashfs'
+$formats = @(
+    @{ Id = '7z'; Label = '7Z'; Extensions = @('.7z') }
+    @{ Id = 'Zip'; Label = 'ZIP'; Extensions = @('.zip') }
+    @{ Id = 'Zipx'; Label = 'ZIPX'; Extensions = @('.zipx') }
+    @{ Id = 'Rar'; Label = 'RAR'; Extensions = @('.rar') }
+    @{ Id = 'Tar'; Label = 'TAR'; Extensions = @('.tar') }
+    @{ Id = 'Gzip'; Label = 'GZ'; Extensions = @('.gz', '.gzip', '.tgz') }
+    @{ Id = 'Bzip2'; Label = 'BZ2'; Extensions = @('.bz2', '.tbz', '.tbz2') }
+    @{ Id = 'Xz'; Label = 'XZ'; Extensions = @('.xz', '.txz') }
+    @{ Id = 'Zstd'; Label = 'ZST'; Extensions = @('.zst', '.tzst') }
+    @{ Id = 'Cab'; Label = 'CAB'; Extensions = @('.cab') }
+    @{ Id = 'Iso'; Label = 'ISO'; Extensions = @('.iso') }
+    @{ Id = 'Wim'; Label = 'WIM'; Extensions = @('.wim') }
+    @{ Id = 'Esd'; Label = 'ESD'; Extensions = @('.esd') }
+    @{ Id = 'Split'; Label = '001'; Extensions = @('.001') }
+    @{ Id = 'Arj'; Label = 'ARJ'; Extensions = @('.arj') }
+    @{ Id = 'Lzh'; Label = 'LZH'; Extensions = @('.lzh') }
+    @{ Id = 'Rpm'; Label = 'RPM'; Extensions = @('.rpm') }
+    @{ Id = 'Deb'; Label = 'DEB'; Extensions = @('.deb') }
+    @{ Id = 'Dmg'; Label = 'DMG'; Extensions = @('.dmg') }
+    @{ Id = 'Vhd'; Label = 'VHD'; Extensions = @('.vhd') }
+    @{ Id = 'Vhdx'; Label = 'VHDX'; Extensions = @('.vhdx') }
+    @{ Id = 'Vmdk'; Label = 'VMDK'; Extensions = @('.vmdk') }
+    @{ Id = 'Squashfs'; Label = 'SQFS'; Extensions = @('.squashfs') }
+)
+foreach ($format in $formats) {
+    $format.ProgId = "MithrilZip.$($format.Id)"
+    $format.Icon = if ($format.Id -eq 'Rar') { 'mithrilzip-rar.ico' } else { "icons\$($format.Id.ToLowerInvariant()).ico" }
+}
+$extensions = @($formats | ForEach-Object { $_.Extensions })
 $entries = @($extensions | ForEach-Object { "$classes\SystemFileAssociations\$_\shell\MithrilZip" })
 $compress = @("$classes\*\shell\MithrilZip.Compress", "$classes\Directory\shell\MithrilZip.Compress")
 $translations = @{
@@ -41,22 +70,24 @@ if ($Action -eq 'Plan') {
     return
 }
 
+if ($Action -eq 'ArchiveFormats') {
+    $formats
+    return
+}
+
 if ($Action -eq 'InstallerEntries') {
     $installed = 'MithrilZip.InstalledActions'
     $application = "$classes\Applications\MithrilZip.exe"
     $capabilities = 'Software\MithrilZip\Capabilities'
     $archiveType = 'MithrilZip.Archive'
-    $rarType = 'MithrilZip.Rar'
     'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "MithrilZip"; Flags: uninsdeletekey' -f $application
     'Root: HKCU; Subkey: "{0}\DefaultIcon"; ValueType: string; ValueData: "{{app}}\mithrilzip.ico,0"' -f $application
     'Root: HKCU; Subkey: "{0}\shell\open\command"; ValueType: string; ValueData: """{{app}}\MithrilZip.exe"" -- ""%1"""' -f $application
-    $fileTypes = @(
-        @{ ProgId = $archiveType; Label = 'MithrilZip'; Icon = 'mithrilzip.ico' }
-        @{ ProgId = $rarType; Label = 'RAR (MithrilZip)'; Icon = 'mithrilzip-rar.ico' }
-    )
+    $fileTypes = @(@{ ProgId = $archiveType; Label = 'MithrilZip'; Icon = 'mithrilzip.ico' }) + $formats
     foreach ($fileType in $fileTypes) {
         $key = "$classes\$($fileType.ProgId)"
-        'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueData: "{1}"; Flags: uninsdeletekey' -f $key, $fileType.Label
+        $label = if ($fileType.ProgId -eq $archiveType) { $fileType.Label } else { "$($fileType.Label) (MithrilZip)" }
+        'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueData: "{1}"; Flags: uninsdeletekey' -f $key, $label
         'Root: HKCU; Subkey: "{0}\DefaultIcon"; ValueType: string; ValueData: "{{app}}\{1},0"' -f $key, $fileType.Icon
         'Root: HKCU; Subkey: "{0}\shell\open\command"; ValueType: string; ValueData: """{{app}}\MithrilZip.exe"" -- ""%1"""' -f $key
     }
@@ -67,12 +98,13 @@ if ($Action -eq 'InstallerEntries') {
     foreach ($entry in $descriptions.GetEnumerator()) {
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "{1}"; Languages: {2}' -f $capabilities, $entry.Value, $entry.Key
     }
-    'Root: HKCU; Subkey: "{0}\.rar\OpenWithProgIds"; ValueType: none; ValueName: "{1}"; Flags: deletevalue' -f $classes, $archiveType
-    foreach ($extension in $extensions) {
-        $type = if ($extension -eq '.rar') { $rarType } else { $archiveType }
-        'Root: HKCU; Subkey: "{0}\FileAssociations"; ValueType: string; ValueName: "{1}"; ValueData: "{2}"' -f $capabilities, $extension, $type
-        'Root: HKCU; Subkey: "{0}\SupportedTypes"; ValueType: string; ValueName: "{1}"; ValueData: ""' -f $application, $extension
-        'Root: HKCU; Subkey: "{0}\{1}\OpenWithProgIds"; ValueType: string; ValueName: "{2}"; ValueData: ""; Flags: uninsdeletevalue' -f $classes, $extension, $type
+    foreach ($format in $formats) {
+        foreach ($extension in $format.Extensions) {
+            'Root: HKCU; Subkey: "{0}\FileAssociations"; ValueType: string; ValueName: "{1}"; ValueData: "{2}"' -f $capabilities, $extension, $format.ProgId
+            'Root: HKCU; Subkey: "{0}\SupportedTypes"; ValueType: string; ValueName: "{1}"; ValueData: ""' -f $application, $extension
+            'Root: HKCU; Subkey: "{0}\{1}\OpenWithProgIds"; ValueType: none; ValueName: "{2}"; Flags: deletevalue' -f $classes, $extension, $archiveType
+            'Root: HKCU; Subkey: "{0}\{1}\OpenWithProgIds"; ValueType: string; ValueName: "{2}"; ValueData: ""; Flags: uninsdeletevalue' -f $classes, $extension, $format.ProgId
+        }
     }
     $locale = @{ 'pt-BR' = 'ptbr'; 'en' = 'en'; 'es' = 'es' }
     foreach ($key in $entries) {

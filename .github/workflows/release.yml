@@ -7,12 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Tag estável existente, por exemplo v0.3.1
-        required: true
+        description: Existing stable tag to publish. Leave blank to validate the selected branch.
+        required: false
         type: string
 
 env:
-  RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+  RELEASE_TAG: ${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
 
 permissions:
   contents: read
@@ -30,15 +30,16 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
-      - name: Conferir a tag
+          ref: ${{ env.RELEASE_TAG != '' && format('refs/tags/{0}', env.RELEASE_TAG) || github.sha }}
+      - name: Check release tag
+        if: env.RELEASE_TAG != ''
         shell: pwsh
         run: |
           $match = Select-String Cargo.toml -Pattern '^version\s*=\s*"(\d+\.\d+\.\d+)"' | Select-Object -First 1
           if (!$match -or $env:RELEASE_TAG -cne "v$($match.Matches[0].Groups[1].Value)") {
-              throw 'A tag precisa corresponder à versão estável do Cargo.toml.'
+              throw 'The tag must match the stable Cargo.toml version.'
           }
-      - name: Preparar compilador e dependências
+      - name: Set up compiler and dependencies
         shell: pwsh
         run: |
           rustup update stable --no-self-update
@@ -47,7 +48,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\scripts\Preparar-7Zip.ps1
           .\scripts\Preparar-InnoSetup.ps1
-      - name: Auditar dependências Rust
+      - name: Audit Rust dependencies
         shell: pwsh
         run: |
           $auditDir = Join-Path $env:RUNNER_TEMP 'rustsec-audit'
@@ -56,47 +57,47 @@ jobs:
           $url = 'https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-pc-windows-msvc-v0.23.0.zip'
           Invoke-WebRequest -Uri $url -OutFile $archive
           if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne 'aafeb61206730029601a72e669a12231f8674427e6248d02f6cb382cb36d56b4') {
-            throw 'O SHA-256 do cargo-audit não confere.'
+            throw 'The cargo-audit SHA-256 did not match.'
           }
           Expand-Archive -LiteralPath $archive -DestinationPath $auditDir
           $audit = Get-ChildItem -LiteralPath $auditDir -Recurse -File -Filter cargo-audit.exe | Select-Object -First 1
           & $audit.FullName audit --db (Join-Path $auditDir 'advisory-db') --file Cargo.lock
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Testar e empacotar
+      - name: Test and package
         shell: pwsh
         run: |
           $env:MITHRILZIP_7ZIP = (Resolve-Path .\.tools\7zip\7z.exe).Path
           cargo test --release --locked --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\scripts\Empacotar-Windows.ps1 -Target x86_64-pc-windows-msvc
-      - name: Verificar instalação e menu do Explorer
+      - name: Verify installation and Explorer integration
         shell: pwsh
         run: |
           $installDir = Join-Path $env:RUNNER_TEMP 'MithrilZip Setup Test'
           $log = Join-Path $env:RUNNER_TEMP 'mithrilzip-setup.log'
           $classes = 'HKCU:\Software\Classes'
-          $rarOpenWith = "$classes\.rar\OpenWithProgIds"
-          $legacyKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Classes\.rar\OpenWithProgIds')
-          try {
-            $legacyKey.SetValue('MithrilZip.Archive', '')
-          } finally {
-            $legacyKey.Dispose()
+          foreach ($extension in '.rar', '.zip') {
+            $legacyKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Software\Classes\$extension\OpenWithProgIds")
+            try {
+              $legacyKey.SetValue('MithrilZip.Archive', '')
+            } finally {
+              $legacyKey.Dispose()
+            }
           }
           $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=explorer', ('/DIR="{0}"' -f $installDir), ('/LOG="{0}"' -f $log))
           $setup = Start-Process -FilePath '.\dist\MithrilZip-Setup-win-x64.exe' -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
           if ($setup.ExitCode -ne 0) {
             if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 30 }
-            throw "O instalador retornou o código $($setup.ExitCode)."
+            throw "Setup returned exit code $($setup.ExitCode)."
           }
           $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{D8CA96F3-C5FD-4482-96D8-A050B4DE7FCD}_is1'
           if ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name Publisher) -ne 'RafaelSannn') {
-            throw 'O fornecedor em Programas e Recursos está incorreto.'
+            throw 'The publisher in Programs and Features is incorrect.'
           }
           $exe = Join-Path $installDir 'MithrilZip.exe'
           $icon = Join-Path $installDir 'mithrilzip.ico'
-          $rarIcon = Join-Path $installDir 'mithrilzip-rar.ico'
-          foreach ($path in $exe, $icon, $rarIcon, (Join-Path $installDir 'engine\License.txt'), (Join-Path $installDir 'engine\copying.txt'), (Join-Path $installDir 'engine\7z2606-src.7z')) {
-            if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Arquivo ausente na instalação: $path" }
+          foreach ($path in $exe, $icon, (Join-Path $installDir 'engine\License.txt'), (Join-Path $installDir 'engine\copying.txt'), (Join-Path $installDir 'engine\7z2606-src.7z')) {
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing installed file: $path" }
           }
           Add-Type -TypeDefinition @'
           using System;
@@ -107,24 +108,36 @@ jobs:
           }
           '@
           if ([MithrilZipIconCheck]::ExtractIconEx($exe, -1, [IntPtr]::Zero, [IntPtr]::Zero, 0) -ne 1) {
-            throw 'O executável instalado não tem um ícone nativo reconhecido pelo Windows.'
+            throw 'Windows could not find the native executable icon.'
           }
           if ((Get-Item -LiteralPath "$classes\Applications\MithrilZip.exe\DefaultIcon").GetValue('') -ne "$icon,0") {
-            throw 'O aplicativo está sem ícone no registro de Abrir com.'
+            throw 'The Open with entry has no application icon.'
           }
-          $rarHandlers = (Get-Item -LiteralPath $rarOpenWith).GetValueNames()
           $capabilities = Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\RegisteredApplications' -Name 'MithrilZip'
-          if ('MithrilZip.Rar' -notin $rarHandlers -or 'MithrilZip.Archive' -in $rarHandlers -or
-              (Get-ItemPropertyValue -LiteralPath "HKCU:\$capabilities\FileAssociations" -Name '.rar') -ne 'MithrilZip.Rar' -or
-              (Get-Item -LiteralPath "$classes\MithrilZip.Rar\DefaultIcon").GetValue('') -ne "$rarIcon,0" -or
-              (Get-Item -LiteralPath "$classes\MithrilZip.Rar\shell\open\command").GetValue('') -ne ('"{0}" -- "%1"' -f $exe)) {
-            throw 'A opção RAR do MithrilZip está incompleta no Explorer.'
+          Add-Type -AssemblyName System.Drawing
+          $formats = & '.\scripts\Menu-Explorer.ps1' -Action ArchiveFormats
+          foreach ($format in $formats) {
+            $type = "$classes\$($format.ProgId)"
+            $formatIcon = Join-Path $installDir $format.Icon
+            $loadedIcon = [Drawing.Icon]::new($formatIcon, 32, 32)
+            $loadedIcon.Dispose()
+            if ((Get-Item -LiteralPath "$type\DefaultIcon").GetValue('') -ne "$formatIcon,0" -or
+                (Get-Item -LiteralPath "$type\shell\open\command").GetValue('') -ne ('"{0}" -- "%1"' -f $exe)) {
+              throw "Missing Explorer integration for $($format.ProgId)."
+            }
+            foreach ($extension in $format.Extensions) {
+              $handlers = (Get-Item -LiteralPath "$classes\$extension\OpenWithProgIds").GetValueNames()
+              if ($format.ProgId -notin $handlers -or 'MithrilZip.Archive' -in $handlers -or
+                  (Get-ItemPropertyValue -LiteralPath "HKCU:\$capabilities\FileAssociations" -Name $extension) -ne $format.ProgId) {
+                throw "Incorrect file association for $extension."
+              }
+            }
           }
           foreach ($type in '*', 'Directory') {
             $key = "HKCU:\Software\Classes\$type\shell\MithrilZip.Compress.Setup"
             $command = (Get-Item -LiteralPath "$key\command").GetValue('')
             if ((Get-ItemPropertyValue -LiteralPath $key -Name Icon) -ne $icon -or $command -ne ('"{0}" --add "%1"' -f $exe)) {
-              throw "A ação de compactar no Explorer está incompleta para $type."
+              throw "The Explorer compression command is incomplete for $type."
             }
           }
           & (Join-Path $installDir 'engine\7z.exe') i | Out-Null
@@ -138,6 +151,7 @@ jobs:
             dist/SHA256SUMS.txt
 
   publish:
+    if: github.ref_type == 'tag' || inputs.release_tag != ''
     runs-on: ubuntu-latest
     needs: build
     permissions:
@@ -146,7 +160,7 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           name: windows-x64-release
-      - name: Publicar a release com os arquivos prontos
+      - name: Publish the verified installer
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

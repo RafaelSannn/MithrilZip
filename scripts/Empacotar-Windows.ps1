@@ -28,6 +28,7 @@ try {
     New-Item -ItemType Directory -Path $package, $engine -Force | Out-Null
     Copy-Item -LiteralPath $binary.FullName -Destination (Join-Path $package 'MithrilZip.exe') -Force
     Copy-Item -LiteralPath 'assets\mithrilzip.ico', 'assets\mithrilzip-rar.ico', 'README.md' -Destination $package -Force
+    & (Join-Path $PSScriptRoot 'New-ArchiveIcons.ps1') -Package $package
     foreach ($file in '7z.exe', '7z.dll', 'License.txt', '7z2606-src.7z', 'DOC\copying.txt') {
         Copy-Item -LiteralPath (Join-Path '.tools\7zip' $file) -Destination $engine -Force
     }

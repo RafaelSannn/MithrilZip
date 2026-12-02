@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="MithrilZip é um gerenciador de arquivos compactados em Rust com cópia seletiva no Explorer.">
+  <meta name="theme-color" content="#101619">
+  <link rel="icon" href="media/mithrilzip.png">
+  <link rel="stylesheet" href="style.css">
+  <title>MithrilZip — Gerenciador de arquivos compactados</title>
+  <link rel="canonical" href="https://rafaelsannn.github.io/MithrilZip/pt-br.html">
+  <link rel="alternate" hreflang="en" href="https://rafaelsannn.github.io/MithrilZip/">
+  <link rel="alternate" hreflang="pt-BR" href="https://rafaelsannn.github.io/MithrilZip/pt-br.html">
+  <link rel="alternate" hreflang="es" href="https://rafaelsannn.github.io/MithrilZip/es.html">
+  <link rel="alternate" hreflang="x-default" href="https://rafaelsannn.github.io/MithrilZip/">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap nav">
+      <a class="wordmark" href="#inicio"><img src="media/mithrilzip.png" width="36" height="36" alt="">MithrilZip</a>
+      <nav aria-label="Navegação"><a href="#uso">Como usar</a><a href="#menu">Explorer</a><a href="#formatos">Formatos</a></nav>
+      <div class="languages"><a href="./" lang="en" hreflang="en">English</a><a href="es.html" lang="es" hreflang="es">Español</a></div>
+    </div>
+  </header>
+
+  <main class="wrap" id="inicio">
+    <section class="hero" aria-labelledby="title">
+      <div>
+        <h1 id="title">MithrilZip</h1>
+        <p class="summary">Gerenciador de arquivos compactados em Rust para Windows.</p>
+        <p>Abra um ZIP, selecione o que precisa e cole diretamente em uma pasta do Explorer. O MithrilZip também cria arquivos, testa a integridade e abre os formatos reconhecidos pelo 7-Zip.</p>
+        <a class="button" href="https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe">Baixar para Windows</a>
+      </div>
+      <figure class="product-mark">
+        <img src="media/mithrilzip.png" width="64" height="64" alt="Ícone do MithrilZip, um pacote com linhas verdes">
+      </figure>
+    </section>
+
+    <section id="uso" aria-labelledby="uso-titulo">
+      <h2 id="uso-titulo">Copie apenas o que precisa</h2>
+      <ol class="steps">
+        <li><h3>Abra o arquivo compactado</h3><p>Baixe e abra o instalador. Ao concluir, abra o MithrilZip no menu Iniciar e clique em <strong>Abrir arquivo</strong>.</p></li>
+        <li><h3>Selecione e copie</h3><p>Marque um ou mais arquivos e pastas. Use <kbd>Ctrl</kbd> + <kbd>C</kbd> e aguarde a confirmação na barra inferior.</p></li>
+        <li><h3>Cole no Explorer</h3><p>Vá à pasta de destino e pressione <kbd>Ctrl</kbd> + <kbd>V</kbd>. A pasta recebe somente a seleção.</p></li>
+      </ol>
+    </section>
+
+    <section id="menu" aria-labelledby="menu-titulo">
+      <div class="menu-layout">
+        <div>
+          <h2 id="menu-titulo">Ações no menu do Explorer</h2>
+          <p>Selecione o submenu do Explorer durante a instalação. No Windows 11, ele aparece em <strong>Mostrar mais opções</strong>.</p>
+          <p><strong>Extrair aqui (inteligente)</strong> usa a pasta atual para um único item. Com vários itens, agrupa o conteúdo em uma pasta com o nome do pacote.</p>
+        </div>
+        <dl class="detail">
+          <dt>Abrir e testar</dt><dd>Abra o pacote ou verifique sua integridade.</dd>
+          <dt>Extrair</dt><dd>Use a pasta atual, uma subpasta ou um destino escolhido.</dd>
+          <dt>Identificar</dt><dd>Calcule e copie o SHA-256 do arquivo.</dd>
+        </dl>
+      </div>
+    </section>
+
+    <section id="formatos" aria-labelledby="formatos-titulo">
+      <h2 id="formatos-titulo">Formatos</h2>
+      <dl class="formats">
+        <dt>Criar</dt><dd>ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ e WIM.</dd>
+        <dt>Abrir e extrair</dt><dd>RAR, ZIPX, 7z, TAR, GZIP, BZIP2, XZ, Zstandard, CAB, ISO, WIM e outros formatos do 7-Zip.</dd>
+        <dt>Criptografar</dt><dd>ZIP e 7z aceitam senha. O formato 7z também protege os nomes dos arquivos.</dd>
+      </dl>
+    </section>
+  </main>
+
+  <footer class="wrap footer">
+    <span>MithrilZip</span>
+    <a href="https://www.7-zip.org/">Motor 7-Zip</a>
+    <a href="https://github.com/M2Team/NanaZip#features">Referência NanaZip</a>
+  </footer>
+</body>
+</html>
