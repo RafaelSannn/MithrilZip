@@ -83,6 +83,16 @@ On a Windows signing machine with the Windows SDK and a trusted code-signing cer
 
 The script signs and verifies the app before packaging. Inno Setup signs the installer and uninstaller. The script verifies the final Setup before writing its checksum. The public release workflow currently runs without a signing identity. Keep the private key on the signing device or with its managed provider. [SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool) · [Inno Setup signing](https://jrsoftware.org/inno-setup/documentation/topic_setup_signtool.htm)
 
+### Measure extraction
+
+The benchmark script creates synthetic ZIP and 7z archives, alternates the order of the extractors, and verifies the recovered files outside the timed interval.
+
+```powershell
+.\scripts\Measure-Extraction.ps1 -MithrilZip $installedApp -SevenZip $bundledEngine -Runs 3 -Threads 2
+```
+
+Pass installed executables in `-NanaZip` and `-WinRAR` to add those tools to the same run. The benchmark measures wall time on the current disk and test corpus. For product-wide performance claims, repeat on representative archives, storage devices, and CPU configurations.
+
 GitHub Pages serves `docs/index.html` in English from `main` and the `/docs` directory. Portuguese and Spanish have dedicated pages. [GitHub Pages publishing sources](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
 ## Versioning
