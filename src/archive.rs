@@ -68,6 +68,7 @@ pub fn check(cancel: &AtomicBool) -> Result<()> {
 #[derive(Clone)]
 pub struct Engine {
     executable: PathBuf,
+    extract_threads: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -238,7 +239,15 @@ pub fn temporary(parent: Option<&Path>) -> Result<TempDir> {
 
 impl Engine {
     pub fn new(executable: PathBuf) -> Self {
-        Self { executable }
+        Self {
+            executable,
+            extract_threads: None,
+        }
+    }
+
+    pub fn with_extract_threads(mut self, threads: usize) -> Self {
+        self.extract_threads = Some(threads.max(1));
+        self
     }
 
     pub fn discover() -> Result<Self> {
@@ -297,7 +306,14 @@ impl Engine {
         {
             let staging = temporary(None)?;
             let inner = safe_path(staging.path(), &entry.path)?;
-            self.extract_files(&path, staging.path(), None, password, cancel)?;
+            self.extract_files(
+                &path,
+                staging.path(),
+                None,
+                &listing.format,
+                password,
+                cancel,
+            )?;
             if !is_regular(&fs::symlink_metadata(&inner)?) {
                 return Err(Error::new("Unexpected inner TAR item."));
             }
@@ -418,7 +434,14 @@ impl Engine {
         if !names.is_empty() {
             let stage = temporary(None)?;
             let list = write_list(stage.path(), names.into_iter())?;
-            self.extract_files(&archive.payload, destination, Some(&list), password, cancel)?;
+            self.extract_files(
+                &archive.payload,
+                destination,
+                Some(&list),
+                &archive.format,
+                password,
+                cancel,
+            )?;
         }
         check(cancel)?;
         archive.check()?;
@@ -645,6 +668,7 @@ impl Engine {
         path: &Path,
         destination: &Path,
         list: Option<&Path>,
+        format: &str,
         password: Option<&str>,
         cancel: &AtomicBool,
     ) -> Result<()> {
@@ -662,6 +686,11 @@ impl Engine {
         }
         if let Some(list) = list {
             flags.push(flag("-i@", list));
+        }
+        if let Some(threads) = self.extract_threads
+            && matches!(format, "zip" | "7z" | "rar" | "rar5" | "xz" | "bzip2")
+        {
+            flags.push(arg(format!("-mmt={threads}")));
         }
         flags.extend([arg("--"), path.as_os_str().to_owned()]);
         self.run("x", &flags, password, None, cancel)?;
@@ -695,6 +724,8 @@ impl Engine {
             process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
         let mut child = process.spawn()?;
+        #[cfg(windows)]
+        let _job = ChildJob::attach(&child);
         let mut out = child.stdout.take().expect("piped stdout");
         let mut err = child.stderr.take().expect("piped stderr");
 
@@ -953,7 +984,7 @@ fn safe_path(root: &Path, relative: &str) -> Result<PathBuf> {
     Ok(output)
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     if name.is_empty() || matches!(name, "." | "..") || name.chars().any(char::is_control) {
         return false;
     }
@@ -1118,12 +1149,54 @@ pub fn move_new(source: &Path, target: &Path) -> io::Result<()> {
     {
         windows_move(source, target, false)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        renameat_with(CWD, source, CWD, target, RenameFlags::NOREPLACE).map_err(Into::into)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         if target.exists() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         fs::rename(source, target)
+    }
+}
+
+#[cfg(windows)]
+struct ChildJob(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl ChildJob {
+    fn attach(child: &std::process::Child) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::*;
+
+        // An unnamed, non-inheritable job owns only this operation's worker.
+        let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if handle.is_null() {
+            return None;
+        }
+        let job = Self(handle);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let attached = unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                std::ptr::from_ref(&limits).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ) != 0
+                && AssignProcessToJobObject(job.0, child.as_raw_handle()) != 0
+        };
+        attached.then_some(job)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ChildJob {
+    fn drop(&mut self) {
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
     }
 }
 fn replace(source: &Path, target: &Path) -> io::Result<()> {

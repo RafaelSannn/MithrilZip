@@ -130,3 +130,77 @@ fn calculates_sha256_and_can_read_rar5() {
         engine.test(&rar, None, &stop).unwrap();
     }
 }
+
+#[test]
+fn batch_extracts_mixed_archives_without_overwriting_or_publishing_failures() {
+    use mithrilzip::batch::{extract_archive, thread_budget};
+
+    let engine = engine().with_extract_threads(thread_budget(Some(2)));
+    let stop = AtomicBool::new(false);
+    let work = temporary(None).unwrap();
+    let source = work.path().join("Report.txt");
+    let destination = work.path().join("Output");
+    fs::create_dir_all(destination.join("April")).unwrap();
+    fs::write(destination.join("April/keep.txt"), "Existing").unwrap();
+    fs::write(&source, "Batch fixture").unwrap();
+    let zip = work.path().join("April.zip");
+    let seven = work.path().join("April.7z");
+    let broken = work.path().join("Broken.zip");
+    fs::write(&broken, "Invalid archive fixture").unwrap();
+    let protected = work.path().join("Private.7z");
+    for (path, format, password) in [
+        (&zip, FORMATS[0], None),
+        (&seven, FORMATS[1], None),
+        (&protected, FORMATS[1], Some("Demo password")),
+    ] {
+        engine
+            .create(
+                path,
+                std::slice::from_ref(&source),
+                CreateOptions {
+                    format,
+                    level: 3,
+                    password,
+                    headers: true,
+                },
+                &stop,
+            )
+            .unwrap();
+    }
+
+    for (path, name) in [(&zip, "April (2)"), (&seven, "April (3)")] {
+        let output = extract_archive(&engine, path, &destination, None, &stop).unwrap();
+        assert_eq!(output.destination, destination.join(name));
+        assert_eq!(
+            fs::read_to_string(output.destination.join("Report.txt")).unwrap(),
+            "Batch fixture"
+        );
+    }
+    assert!(extract_archive(&engine, &broken, &destination, None, &stop).is_err());
+    assert!(
+        extract_archive(&engine, &protected, &destination, None, &stop)
+            .unwrap_err()
+            .needs_password
+    );
+    assert!(!destination.join("Broken").exists());
+    assert!(!destination.join("Private").exists());
+    let output = extract_archive(
+        &engine,
+        &protected,
+        &destination,
+        Some("Demo password"),
+        &stop,
+    )
+    .unwrap();
+    assert_eq!(output.destination, destination.join("Private"));
+    assert_eq!(
+        fs::read_to_string(destination.join("April/keep.txt")).unwrap(),
+        "Existing"
+    );
+    assert!(
+        extract_archive(&engine, &zip, &destination, None, &AtomicBool::new(true))
+            .unwrap_err()
+            .canceled
+    );
+    assert_eq!(fs::read_dir(&destination).unwrap().count(), 4);
+}

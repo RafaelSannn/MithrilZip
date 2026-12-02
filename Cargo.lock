@@ -1711,13 +1711,14 @@ dependencies = [
 
 [[package]]
 name = "mithrilzip"
-version = "0.3.4"
+version = "0.4.0"
 dependencies = [
  "clipboard-win",
  "eframe",
  "embed-resource",
  "raw-window-handle",
  "rfd",
+ "rustix 1.1.6",
  "semver",
  "serde",
  "sha2",

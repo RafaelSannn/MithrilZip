@@ -1,8 +1,9 @@
 use crate::{i18n::Lang, platform};
 use eframe::egui::{self, Color32, Key, RichText, Vec2};
 use mithrilzip::archive::{self, Archive, CreateOptions, Engine, Error, FORMATS, Result};
+use mithrilzip::batch::{self, extraction_name};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{
@@ -38,6 +39,68 @@ pub(crate) enum Launch {
     Test(PathBuf),
     Hash(PathBuf),
     Add(Vec<PathBuf>),
+    Batch(BatchRequest),
+    Error(String),
+}
+
+pub(crate) struct BatchRequest {
+    paths: Vec<PathBuf>,
+    destination: Option<PathBuf>,
+    threads: Option<usize>,
+}
+
+impl BatchRequest {
+    fn new(paths: Vec<PathBuf>) -> Self {
+        Self {
+            paths,
+            destination: None,
+            threads: None,
+        }
+    }
+
+    fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
+        let mut request = Self::new(Vec::new());
+        while let Some(arg) = args.next() {
+            match arg.to_str() {
+                Some("--dest") if request.destination.is_none() => {
+                    request.destination = Some(
+                        args.next()
+                            .filter(|path| !path.is_empty())
+                            .ok_or_else(|| Error::new("--dest requires a folder path."))?
+                            .into(),
+                    );
+                }
+                Some("--threads") if request.threads.is_none() => {
+                    request.threads = Some(
+                        args.next()
+                            .and_then(|arg| arg.to_str()?.parse().ok())
+                            .filter(|count| *count > 0)
+                            .ok_or_else(|| Error::new("--threads requires a positive integer."))?,
+                    );
+                }
+                Some("--") => {
+                    request.paths.extend(args.map(PathBuf::from));
+                    break;
+                }
+                Some(option) if option.starts_with('-') => {
+                    return Err(Error::new(format!(
+                        "Unknown or repeated batch option: {option}"
+                    )));
+                }
+                _ => {
+                    request.paths.push(arg.into());
+                    request.paths.extend(args.map(PathBuf::from));
+                    break;
+                }
+            }
+        }
+        if request.paths.is_empty() {
+            return Err(Error::new(
+                "Select at least one archive for batch extraction.",
+            ));
+        }
+        Ok(request)
+    }
 }
 
 impl Launch {
@@ -47,6 +110,12 @@ impl Launch {
         };
         if first == "--add" {
             return Self::Add(args.map(PathBuf::from).collect());
+        }
+        if first == "--extract-batch" {
+            return match BatchRequest::parse(args) {
+                Ok(request) => Self::Batch(request),
+                Err(error) => Self::Error(error.to_string()),
+            };
         }
         let path = args.next().map(PathBuf::from);
         match first.to_str() {
@@ -130,12 +199,20 @@ enum Task {
         to: PathBuf,
         folder: bool,
     },
+    BatchItem {
+        source: PathBuf,
+        destination: PathBuf,
+        threads: usize,
+    },
 }
 
 impl Task {
     fn path(&self) -> &Path {
         match self {
-            Self::Open { path, .. } | Self::Create { path, .. } | Self::Hash(path) => path,
+            Self::Open { path, .. }
+            | Self::Create { path, .. }
+            | Self::Hash(path)
+            | Self::BatchItem { source: path, .. } => path,
             Self::Add { archive, .. }
             | Self::Delete { archive, .. }
             | Self::Test(archive)
@@ -188,6 +265,17 @@ impl Task {
                 Ok(Answer::Tested)
             }
             Self::Hash(path) => Ok(Answer::Hash(engine.hash(path, cancel)?)),
+            Self::BatchItem {
+                source,
+                destination,
+                threads,
+            } => Ok(Answer::BatchItem(batch::extract_archive(
+                &engine.with_extract_threads(*threads),
+                source,
+                destination,
+                password,
+                cancel,
+            )?)),
             Self::Copy { archive, .. } | Self::OpenItem { archive, .. } => {
                 let copy = matches!(self, Self::Copy { .. });
                 let storage = platform::staging(if copy { "clipboard" } else { "open" })?;
@@ -233,11 +321,21 @@ enum Answer {
     Tested,
     Hash(String),
     Extracted(PathBuf),
+    BatchItem(batch::Extraction),
     Transfer {
         storage: TempDir,
         paths: Vec<PathBuf>,
         copy: bool,
     },
+}
+
+struct BatchQueue {
+    remaining: VecDeque<PathBuf>,
+    results: Vec<(PathBuf, Result<batch::Extraction>)>,
+    destination: PathBuf,
+    threads: usize,
+    total: usize,
+    canceled: bool,
 }
 
 struct Running {
@@ -275,6 +373,8 @@ impl Sources {
 enum Sheet {
     About,
     Sources(Sources),
+    Batch(BatchRequest),
+    BatchReport(BatchQueue),
     Password {
         task: Task,
         value: String,
@@ -307,6 +407,7 @@ struct Desktop {
     anchor: Option<usize>,
     launch: Option<Launch>,
     running: Option<Running>,
+    batch: Option<BatchQueue>,
     sheet: Option<Sheet>,
     status: String,
     output: Option<PathBuf>,
@@ -330,6 +431,7 @@ impl Desktop {
             anchor: None,
             launch: Some(launch),
             running: None,
+            batch: None,
             sheet: None,
             status: lang.text("Pronto", "Ready", "Listo").into(),
             output: None,
@@ -390,8 +492,91 @@ impl Desktop {
             Some(Launch::Add(paths)) => {
                 self.sheet = Some(Sheet::Sources(Sources::new(paths, false)))
             }
+            Some(Launch::Batch(request)) if request.destination.is_some() => {
+                self.start_batch(ctx, request)
+            }
+            Some(Launch::Batch(request)) => self.sheet = Some(Sheet::Batch(request)),
+            Some(Launch::Error(detail)) => self.error(Error::new(detail)),
             _ => {}
         }
+    }
+
+    fn start_batch(&mut self, ctx: &egui::Context, request: BatchRequest) {
+        let Some(destination) = request.destination else {
+            return;
+        };
+        let destination = match destination.canonicalize() {
+            Ok(path) if path.is_dir() => path,
+            _ => {
+                self.error(Error::new("Choose an existing destination folder."));
+                return;
+            }
+        };
+        let mut seen = BTreeSet::new();
+        let remaining: VecDeque<_> = request
+            .paths
+            .into_iter()
+            .filter(|path| seen.insert(path.clone()))
+            .collect();
+        if remaining.is_empty() {
+            return;
+        }
+        self.batch = Some(BatchQueue {
+            total: remaining.len(),
+            remaining,
+            results: Vec::new(),
+            destination,
+            threads: batch::thread_budget(request.threads),
+            canceled: false,
+        });
+        self.next_batch_item(ctx);
+    }
+
+    fn next_batch_item(&mut self, ctx: &egui::Context) {
+        let Some(queue) = self.batch.as_mut() else {
+            return;
+        };
+        if !queue.canceled
+            && let Some(source) = queue.remaining.pop_front()
+        {
+            let status = format!(
+                "{}/{} · {}",
+                queue.results.len() + 1,
+                queue.total,
+                file_name(&source)
+            );
+            let task = Task::BatchItem {
+                source,
+                destination: queue.destination.clone(),
+                threads: queue.threads,
+            };
+            self.start(ctx, task, None);
+            self.status = status;
+            return;
+        }
+        let queue = self.batch.take().expect("active batch");
+        self.output = Some(queue.destination.clone());
+        self.status = if queue.canceled {
+            self.text("Lote cancelado", "Batch canceled", "Lote cancelado")
+        } else {
+            self.text("Lote concluído", "Batch complete", "Lote completado")
+        }
+        .into();
+        self.sheet = Some(Sheet::BatchReport(queue));
+    }
+
+    fn record_batch_item(
+        &mut self,
+        ctx: &egui::Context,
+        source: PathBuf,
+        result: Result<batch::Extraction>,
+        canceled: bool,
+    ) {
+        if let Some(queue) = self.batch.as_mut() {
+            queue.results.push((source, result));
+            queue.canceled |= canceled;
+        }
+        self.next_batch_item(ctx);
     }
 
     fn poll(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
@@ -405,7 +590,39 @@ impl Desktop {
                 Err(Error::new("The archive worker ended unexpectedly."))
             }
         };
-        let Running { task, password, .. } = self.running.take().expect("active operation");
+        let Running {
+            task,
+            password,
+            stop,
+            ..
+        } = self.running.take().expect("active operation");
+        if let Task::BatchItem { source, .. } = &task {
+            let canceled = stop.load(Ordering::Relaxed);
+            match result {
+                Ok(Answer::BatchItem(output)) => {
+                    self.record_batch_item(ctx, source.clone(), Ok(output), canceled)
+                }
+                Err(error) if error.needs_password && !canceled => {
+                    self.sheet = Some(Sheet::Password {
+                        task,
+                        value: String::new(),
+                        retry: password.is_some(),
+                        focus: true,
+                    });
+                }
+                Err(error) => {
+                    let canceled = canceled || error.canceled;
+                    self.record_batch_item(ctx, source.clone(), Err(error), canceled);
+                }
+                Ok(_) => self.record_batch_item(
+                    ctx,
+                    source.clone(),
+                    Err(Error::new("Invalid batch result.")),
+                    canceled,
+                ),
+            }
+            return;
+        }
         let answer = match result {
             Ok(answer) => answer,
             Err(error) if error.canceled => {
@@ -440,6 +657,7 @@ impl Desktop {
             self.password = password.clone();
         }
         match answer {
+            Answer::BatchItem(_) => unreachable!("batch handled above"),
             Answer::Opened(archive) => {
                 let same = self
                     .archive
@@ -746,6 +964,12 @@ impl Desktop {
                     .clicked()
                 {
                     self.sheet = Some(Sheet::Sources(Sources::new(Vec::new(), false)));
+                }
+                let batch_label = self.text("Extrair em lote", "Batch extract", "Extraer en lote");
+                if ui.button(batch_label).clicked()
+                    && let Some(paths) = rfd::FileDialog::new().set_title(batch_label).pick_files()
+                {
+                    self.sheet = Some(Sheet::Batch(BatchRequest::new(paths)));
                 }
                 let previous = self.language_preference;
                 let automatic = self.text("Do sistema", "System language", "Del sistema");
@@ -1177,6 +1401,7 @@ impl Desktop {
         let lang = self.lang;
         let mut close = false;
         let mut execute = None;
+        let mut begin_batch = None;
         let modal = egui::Modal::new(egui::Id::new("mithril-dialog")).show(ctx, |ui| {
             ui.set_width(455.0);
             match &mut sheet {
@@ -1213,6 +1438,61 @@ impl Desktop {
                     );
                     ui.add_space(8.0);
                     close = ui.button(lang.text("Fechar", "Close", "Cerrar")).clicked();
+                }
+                Sheet::Batch(request) => {
+                    ui.heading(lang.text("Extrair em lote", "Batch extract", "Extraer en lote"));
+                    ui.label(lang.text(
+                        "Cada arquivo será extraído para sua própria pasta.",
+                        "Each archive will be extracted to its own folder.",
+                        "Cada archivo se extraerá en su propia carpeta.",
+                    ));
+                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        for path in &request.paths {
+                            ui.add(egui::Label::new(file_name(path)).truncate()).on_hover_text(path.display().to_string());
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        close = ui.button(lang.text("Cancelar", "Cancel", "Cancelar")).clicked();
+                        let title = lang.text("Escolher pasta e extrair", "Choose folder and extract", "Elegir carpeta y extraer");
+                        if ui.add(primary(title)).clicked() {
+                            let mut picker = rfd::FileDialog::new().set_title(title);
+                            if let Some(parent) = self.output.as_deref().or_else(|| request.paths.first()?.parent()) {
+                                picker = picker.set_directory(parent);
+                            }
+                            if let Some(destination) = picker.pick_folder() {
+                                request.destination = Some(destination);
+                                begin_batch = Some(std::mem::replace(request, BatchRequest::new(Vec::new())));
+                            }
+                        }
+                    });
+                }
+                Sheet::BatchReport(queue) => {
+                    ui.heading(&self.status);
+                    let completed = queue.results.iter().filter(|(_, result)| result.is_ok()).count();
+                    let failed = queue.results.iter().filter(|(_, result)| result.as_ref().is_err_and(|error| !error.canceled)).count();
+                    ui.label(format!("{} {}/{} · {} {}", lang.text("Extraídos", "Extracted", "Extraídos"), completed, queue.total,
+                        lang.text("Com erro", "Failed", "Con error"), failed));
+                    egui::ScrollArea::vertical().max_height(235.0).show(ui, |ui| {
+                        for (path, result) in &queue.results {
+                            ui.add(egui::Label::new(RichText::new(file_name(path)).strong()).truncate());
+                            match result {
+                                Ok(result) => {
+                                    let total = result.list_time + result.extract_time + result.publish_time;
+                                    ui.label(format!("{} · {:.2} s", file_name(&result.destination), total.as_secs_f64()));
+                                }
+                                Err(error) => { ui.label(error.to_string()); }
+                            }
+                            ui.add_space(5.0);
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        close = ui.button(lang.text("Fechar", "Close", "Cerrar")).clicked();
+                        if ui.button(lang.text("Abrir pasta", "Open folder", "Abrir carpeta")).clicked()
+                            && let Err(error) = platform::open(&queue.destination)
+                        {
+                            self.status = error.to_string();
+                        }
+                    });
                 }
                 Sheet::Sources(form) => {
                     let title = if form.adding {
@@ -1472,8 +1752,13 @@ impl Desktop {
                         *focus = false;
                     }
                     ui.horizontal(|ui| {
+                        let skip = if matches!(task, Task::BatchItem { .. }) {
+                            lang.text("Pular arquivo", "Skip archive", "Omitir archivo")
+                        } else {
+                            lang.text("Cancelar", "Cancel", "Cancelar")
+                        };
                         close = ui
-                            .button(lang.text("Cancelar", "Cancel", "Cancelar"))
+                            .button(skip)
                             .clicked();
                         let submit = ui
                             .add_enabled(
@@ -1565,10 +1850,27 @@ impl Desktop {
                 }
             }
         });
-        if let Some((task, password)) = execute {
+        if let Some(request) = begin_batch {
+            self.start_batch(ctx, request);
+        } else if let Some((task, password)) = execute {
             self.start(ctx, task, password);
         } else if !close && !modal.should_close() {
             self.sheet = Some(sheet);
+        } else if let Sheet::Password {
+            task: Task::BatchItem { source, .. },
+            ..
+        } = &sheet
+        {
+            self.record_batch_item(
+                ctx,
+                source.clone(),
+                Err(Error::new(lang.text(
+                    "Arquivo pulado. A senha é necessária.",
+                    "Archive skipped. A password is required.",
+                    "Archivo omitido. Se requiere una contraseña.",
+                ))),
+                false,
+            );
         } else if matches!(sheet, Sheet::Password { .. }) {
             self.status = self
                 .text(
@@ -1584,9 +1886,9 @@ impl Desktop {
 impl eframe::App for Desktop {
     #[cfg(windows)]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if self.running.is_none()
-            && let Some(updater) = &mut self.updater
-        {
+        if let Some(running) = &self.running {
+            running.stop.store(true, Ordering::Relaxed);
+        } else if let Some(updater) = &mut self.updater {
             updater.apply_on_exit();
         }
     }
@@ -1608,6 +1910,12 @@ impl eframe::App for Desktop {
             match drops.as_slice() {
                 [path] if path.is_file() => self.open_archive(&ctx, path.clone(), None, false),
                 [] => {}
+                _ if drops
+                    .iter()
+                    .all(|path| path.is_file() && is_archive_path(path)) =>
+                {
+                    self.sheet = Some(Sheet::Batch(BatchRequest::new(drops)));
+                }
                 _ => self.sheet = Some(Sheet::Sources(Sources::new(drops, false))),
             }
         }
@@ -1754,16 +2062,43 @@ fn file_name(path: &Path) -> String {
         .to_string_lossy()
         .into_owned()
 }
-fn extraction_name(path: &Path) -> String {
-    let name = path.file_stem().unwrap_or_default().to_string_lossy();
-    let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".tar") || lower.ends_with(".7z") || lower.ends_with(".zip") {
-        name[..name.len() - if lower.ends_with(".7z") { 3 } else { 4 }].to_owned()
-    } else if name.is_empty() {
-        "extracted".into()
-    } else {
-        name.into_owned()
-    }
+fn is_archive_path(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    matches!(
+        extension.as_str(),
+        "7z" | "zip"
+            | "zipx"
+            | "rar"
+            | "tar"
+            | "gz"
+            | "gzip"
+            | "tgz"
+            | "bz2"
+            | "tbz"
+            | "tbz2"
+            | "xz"
+            | "txz"
+            | "zst"
+            | "tzst"
+            | "cab"
+            | "iso"
+            | "wim"
+            | "esd"
+            | "001"
+            | "arj"
+            | "lzh"
+            | "rpm"
+            | "deb"
+            | "dmg"
+            | "vhd"
+            | "vhdx"
+            | "vmdk"
+            | "squashfs"
+    )
 }
 fn executable(name: &str) -> bool {
     let extension = Path::new(name)

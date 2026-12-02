@@ -9,6 +9,9 @@
 ptbr.ExplorerMenu=Adicionar o submenu MithrilZip ao Explorer
 en.ExplorerMenu=Add the MithrilZip submenu to Explorer
 es.ExplorerMenu=Añadir el submenú MithrilZip al Explorador
+ptbr.BatchSendTo=MithrilZip - Extrair em lote
+en.BatchSendTo=MithrilZip - Batch extract
+es.BatchSendTo=MithrilZip - Extraer en lote
 
 [Setup]
 AppId={{D8CA96F3-C5FD-4482-96D8-A050B4DE7FCD}
@@ -56,6 +59,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 [Icons]
 Name: "{userprograms}\MithrilZip"; Filename: "{app}\MithrilZip.exe"; IconFilename: "{app}\mithrilzip.ico"
 Name: "{userdesktop}\MithrilZip"; Filename: "{app}\MithrilZip.exe"; IconFilename: "{app}\mithrilzip.ico"; Tasks: desktopicon
+Name: "{usersendto}\{cm:BatchSendTo}"; Filename: "{app}\MithrilZip.exe"; Parameters: "--extract-batch --"; IconFilename: "{app}\mithrilzip.ico"; Tasks: explorer
 
 [Run]
 Filename: "{app}\MithrilZip.exe"; Description: "MithrilZip"; Flags: nowait postinstall skipifsilent

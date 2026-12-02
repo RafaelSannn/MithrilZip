@@ -1,6 +1,6 @@
 [package]
 name = "mithrilzip"
-version = "0.3.4"
+version = "0.4.0"
 edition = "2024"
 description = "Archive manager with selective copy and paste into File Explorer"
 
@@ -16,8 +16,11 @@ rfd = { version = "0.16", optional = true }
 [build-dependencies]
 embed-resource = "3"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 clipboard-win = { version = "5.4", features = ["std"], optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 semver = { version = "1", optional = true }
