@@ -86,3 +86,10 @@ MithrilZip uses `MAJOR.MINOR.PATCH` with the following convention during initial
 | `1.0.0` | The first compatibility milestone for Setup, the updater, and documented commands. |
 
 A future test release can use a version such as `0.4.0-beta.1`. The integrated updater follows stable releases. Each published installer keeps its original tag.
+
+## Roadmap
+
+- Batch Explorer actions for creating a single archive from several selections or extracting several archives in one operation.
+- Integration with the first level of the Windows 11 context menu.
+- Authenticode signing for the Windows executable and installer.
+- Official Linux packages and automated testing for Linux desktop integration.

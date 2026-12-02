@@ -49,6 +49,8 @@ Select **Add the MithrilZip submenu to Explorer** in Setup. On Windows 11, right
 
 Setup offers English, Brazilian Portuguese, and Spanish. The language selector in the app lets you choose independently. The upcoming 0.3.4 installer adds the **System language** option, English fallback, and icons for each Explorer format family. [Build and development guide](docs/dev.md)
 
+![Preview of the RAR, ZIP, 7Z, TAR, ISO, CAB, and VHDX file icons](docs/media/format-icons-preview.png)
+
 The Linux source build uses an installed 7-Zip CLI. The repository includes a KDE Dolphin service menu. The official installer and selective clipboard workflow target Windows x64. [Linux build and integration instructions](docs/dev.md#linux-and-dolphin)
 
 ## Credits
