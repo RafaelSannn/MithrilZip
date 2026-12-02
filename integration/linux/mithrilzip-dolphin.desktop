@@ -1,0 +1,47 @@
+[Desktop Entry]
+Type=Service
+Icon=package-x-generic
+MimeType=application/zip;application/x-7z-compressed;application/vnd.rar;application/x-rar;application/x-tar;application/gzip;application/x-compressed-tar;application/x-bzip;application/x-bzip-compressed-tar;application/x-xz;application/x-xz-compressed-tar;application/zstd;application/x-zstd-compressed-tar;application/x-iso9660-image;
+X-KDE-Submenu=MithrilZip
+X-KDE-RequiredNumberOfUrls=1
+Actions=open;test;extract;here;smart;folder;hash;
+
+[Desktop Action open]
+Name=Open archive
+Name[pt_BR]=Abrir arquivo
+Name[es]=Abrir archivo
+Exec=mithrilzip -- %f
+
+[Desktop Action test]
+Name=Test integrity
+Name[pt_BR]=Testar integridade
+Name[es]=Probar integridad
+Exec=mithrilzip --test %f
+
+[Desktop Action extract]
+Name=Extract to…
+Name[pt_BR]=Extrair para…
+Name[es]=Extraer en…
+Exec=mithrilzip --extract %f
+
+[Desktop Action here]
+Name=Extract here
+Name[pt_BR]=Extrair aqui
+Name[es]=Extraer aquí
+Exec=mithrilzip --extract-here %f
+
+[Desktop Action smart]
+Name=Extract here (smart)
+Name[pt_BR]=Extrair aqui (inteligente)
+Name[es]=Extraer aquí (inteligente)
+Exec=mithrilzip --extract-smart %f
+
+[Desktop Action folder]
+Name=Extract to a folder
+Name[pt_BR]=Extrair para uma pasta
+Name[es]=Extraer en una carpeta
+Exec=mithrilzip --extract-folder %f
+
+[Desktop Action hash]
+Name=SHA-256
+Exec=mithrilzip --hash %f

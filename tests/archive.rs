@@ -1,0 +1,132 @@
+use mithrilzip::archive::{CreateOptions, Engine, FORMATS, temporary};
+use std::{fs, path::PathBuf, sync::atomic::AtomicBool};
+
+fn engine() -> Engine {
+    Engine::discover().expect("set MITHRILZIP_7ZIP to the complete 7-Zip CLI")
+}
+
+#[test]
+fn copies_only_the_selected_entry_in_each_writable_format() {
+    let engine = engine();
+    let stop = AtomicBool::new(false);
+    let work = temporary(None).unwrap();
+    let docs = work.path().join("Documentos");
+    fs::create_dir_all(docs.join("Vazia")).unwrap();
+    fs::write(docs.join("Relatório [1].txt"), "Selecionado").unwrap();
+    fs::write(docs.join("vizinho.txt"), "Vizinho").unwrap();
+    let root = work.path().join("@nota.txt");
+    fs::write(&root, "Raiz").unwrap();
+
+    for format in FORMATS {
+        let archive_path = work.path().join(format!("coleção.{}", format.suffix));
+        let options = CreateOptions {
+            format,
+            level: 5,
+            password: None,
+            headers: false,
+        };
+        engine
+            .create(&archive_path, &[docs.clone(), root.clone()], options, &stop)
+            .unwrap();
+        let archive = engine.open(&archive_path, None, &stop).unwrap();
+        let selected = archive
+            .children("Documentos")
+            .iter()
+            .copied()
+            .find(|id| archive.entries[*id].name() == "Relatório [1].txt")
+            .unwrap();
+        let output = temporary(None).unwrap();
+        let files = engine
+            .extract(&archive, output.path(), Some(&[selected]), None, &stop)
+            .unwrap();
+        assert_eq!(files.len(), 1, "{}", format.label);
+        assert_eq!(fs::read_to_string(&files[0]).unwrap(), "Selecionado");
+        assert!(!output.path().join("Documentos/vizinho.txt").exists());
+        assert!(!output.path().join("@nota.txt").exists());
+
+        let all = temporary(None).unwrap();
+        engine
+            .extract(&archive, all.path(), None, None, &stop)
+            .unwrap();
+        assert!(all.path().join("Documentos/Vazia").is_dir());
+        assert_eq!(
+            fs::read_to_string(all.path().join("@nota.txt")).unwrap(),
+            "Raiz"
+        );
+        engine.test(&archive, None, &stop).unwrap();
+    }
+}
+
+#[test]
+fn encrypted_archives_keep_protection_after_edits() {
+    let engine = engine();
+    let stop = AtomicBool::new(false);
+    let work = temporary(None).unwrap();
+    let one = work.path().join("original.txt");
+    let two = work.path().join("novo.txt");
+    fs::write(&one, "Origem").unwrap();
+    fs::write(&two, "Adição").unwrap();
+
+    for (format, secret) in [(FORMATS[0], "Teste 42!"), (FORMATS[1], "Ação 42!")] {
+        let path = work.path().join(format!("protegido.{}", format.suffix));
+        let options = CreateOptions {
+            format,
+            level: 5,
+            password: Some(secret),
+            headers: true,
+        };
+        engine
+            .create(&path, std::slice::from_ref(&one), options, &stop)
+            .unwrap();
+        let archive = engine.open(&path, Some(secret), &stop).unwrap();
+        assert!(
+            engine
+                .test(&archive, Some("incorreta"), &stop)
+                .unwrap_err()
+                .needs_password
+        );
+        engine
+            .add(&archive, std::slice::from_ref(&two), Some(secret), &stop)
+            .unwrap();
+        let archive = engine.open(&path, Some(secret), &stop).unwrap();
+        let added = archive
+            .children("")
+            .iter()
+            .copied()
+            .find(|id| archive.entries[*id].name() == "novo.txt")
+            .unwrap();
+        assert!(archive.entries[added].encrypted);
+        engine.test(&archive, Some(secret), &stop).unwrap();
+        engine
+            .delete(&archive, &[added], Some(secret), &stop)
+            .unwrap();
+        let archive = engine.open(&path, Some(secret), &stop).unwrap();
+        assert_eq!(archive.file_count, 1);
+    }
+}
+
+#[test]
+fn calculates_sha256_and_can_read_rar5() {
+    let engine = engine();
+    let stop = AtomicBool::new(false);
+    let work = temporary(None).unwrap();
+    let sample = work.path().join("sample.txt");
+    fs::write(&sample, "abc").unwrap();
+    assert_eq!(
+        engine.hash(&sample, &stop).unwrap().to_ascii_lowercase(),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+
+    if let Some(path) = std::env::var_os("MITHRILZIP_TEST_RAR5") {
+        let rar = engine.open(&PathBuf::from(path), None, &stop).unwrap();
+        let output = temporary(None).unwrap();
+        let files = engine
+            .extract(&rar, output.path(), None, None, &stop)
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(&files[0]).unwrap(),
+            "hello libarchive test suite!\n"
+        );
+        engine.test(&rar, None, &stop).unwrap();
+    }
+}

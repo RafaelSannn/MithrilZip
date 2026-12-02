@@ -1,0 +1,1763 @@
+use crate::{i18n::Lang, platform};
+use eframe::egui::{self, Color32, Key, RichText, Vec2};
+use mithrilzip::archive::{self, Archive, CreateOptions, Engine, Error, FORMATS, Result};
+use std::{
+    collections::BTreeSet,
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+};
+use tempfile::TempDir;
+
+const BACKGROUND: Color32 = Color32::from_rgb(16, 22, 25);
+const PANEL: Color32 = Color32::from_rgb(23, 31, 35);
+const CONTROL: Color32 = Color32::from_rgb(31, 43, 47);
+const LINE: Color32 = Color32::from_rgb(46, 61, 66);
+const GREEN: Color32 = Color32::from_rgb(165, 230, 201);
+const INK: Color32 = Color32::from_rgb(24, 43, 36);
+const TEXT: Color32 = Color32::from_rgb(238, 245, 244);
+const MUTED: Color32 = Color32::from_rgb(171, 188, 190);
+
+#[derive(Clone, Copy)]
+pub(crate) enum Destination {
+    Chosen,
+    Here,
+    Folder,
+    Smart,
+}
+
+pub(crate) enum Launch {
+    Empty,
+    Open(PathBuf),
+    Extract(PathBuf, Destination),
+    Test(PathBuf),
+    Hash(PathBuf),
+    Add(Vec<PathBuf>),
+}
+
+impl Launch {
+    pub fn parse(mut args: impl Iterator<Item = OsString>) -> Self {
+        let Some(first) = args.next() else {
+            return Self::Empty;
+        };
+        if first == "--add" {
+            return Self::Add(args.map(PathBuf::from).collect());
+        }
+        let path = args.next().map(PathBuf::from);
+        match first.to_str() {
+            Some("--extract") => path
+                .map(|p| Self::Extract(p, Destination::Chosen))
+                .unwrap_or(Self::Empty),
+            Some("--extract-here") => path
+                .map(|p| Self::Extract(p, Destination::Here))
+                .unwrap_or(Self::Empty),
+            Some("--extract-folder") => path
+                .map(|p| Self::Extract(p, Destination::Folder))
+                .unwrap_or(Self::Empty),
+            Some("--extract-smart") => path
+                .map(|p| Self::Extract(p, Destination::Smart))
+                .unwrap_or(Self::Empty),
+            Some("--test") => path.map(Self::Test).unwrap_or(Self::Empty),
+            Some("--hash") => path.map(Self::Hash).unwrap_or(Self::Empty),
+            Some("--") => path.map(Self::Open).unwrap_or(Self::Empty),
+            _ => Self::Open(first.into()),
+        }
+    }
+}
+
+pub fn run(launch: Launch) -> eframe::Result {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1060.0, 675.0])
+        .with_min_inner_size([860.0, 505.0])
+        .with_app_id("MithrilZip");
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/mithrilzip.png"))
+    {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "MithrilZip",
+        options,
+        Box::new(move |cc| {
+            apply_theme(&cc.egui_ctx);
+            platform::prune_cache();
+            Ok(Box::new(Desktop::new(launch)))
+        }),
+    )
+}
+
+#[derive(Clone)]
+enum Task {
+    Open {
+        path: PathBuf,
+        after: Option<Destination>,
+        test: bool,
+    },
+    Create {
+        path: PathBuf,
+        form: Sources,
+    },
+    Add {
+        archive: Arc<Archive>,
+        sources: Vec<PathBuf>,
+    },
+    Delete {
+        archive: Arc<Archive>,
+        ids: Vec<usize>,
+    },
+    Test(Arc<Archive>),
+    Hash(PathBuf),
+    Copy {
+        archive: Arc<Archive>,
+        ids: Vec<usize>,
+    },
+    OpenItem {
+        archive: Arc<Archive>,
+        id: usize,
+    },
+    Extract {
+        archive: Arc<Archive>,
+        ids: Option<Vec<usize>>,
+        to: PathBuf,
+        folder: bool,
+    },
+}
+
+impl Task {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Open { path, .. } | Self::Create { path, .. } | Self::Hash(path) => path,
+            Self::Add { archive, .. }
+            | Self::Delete { archive, .. }
+            | Self::Test(archive)
+            | Self::Copy { archive, .. }
+            | Self::OpenItem { archive, .. }
+            | Self::Extract { archive, .. } => &archive.path,
+        }
+    }
+
+    fn execute(&self, password: Option<&str>, cancel: &AtomicBool) -> Result<Answer> {
+        let engine = Engine::discover()?;
+        match self {
+            Self::Open { path, .. } => Ok(Answer::Opened(engine.open(path, password, cancel)?)),
+            Self::Create { path, form } => {
+                engine.create(
+                    path,
+                    &form.paths,
+                    CreateOptions {
+                        format: FORMATS[form.format],
+                        level: form.level,
+                        password,
+                        headers: form.headers,
+                    },
+                    cancel,
+                )?;
+                Ok(Answer::Opened(engine.open(
+                    path,
+                    password,
+                    &AtomicBool::new(false),
+                )?))
+            }
+            Self::Add { archive, sources } => {
+                engine.add(archive, sources, password, cancel)?;
+                Ok(Answer::Opened(engine.open(
+                    &archive.path,
+                    password,
+                    &AtomicBool::new(false),
+                )?))
+            }
+            Self::Delete { archive, ids } => {
+                engine.delete(archive, ids, password, cancel)?;
+                Ok(Answer::Opened(engine.open(
+                    &archive.path,
+                    password,
+                    &AtomicBool::new(false),
+                )?))
+            }
+            Self::Test(archive) => {
+                engine.test(archive, password, cancel)?;
+                Ok(Answer::Tested)
+            }
+            Self::Hash(path) => Ok(Answer::Hash(engine.hash(path, cancel)?)),
+            Self::Copy { archive, .. } | Self::OpenItem { archive, .. } => {
+                let copy = matches!(self, Self::Copy { .. });
+                let storage = platform::staging(if copy { "clipboard" } else { "open" })?;
+                let ids = match self {
+                    Self::Copy { ids, .. } => ids.as_slice(),
+                    Self::OpenItem { id, .. } => std::slice::from_ref(id),
+                    _ => unreachable!(),
+                };
+                let paths = engine.extract(archive, storage.path(), Some(ids), password, cancel)?;
+                Ok(Answer::Transfer {
+                    storage,
+                    paths,
+                    copy,
+                })
+            }
+            Self::Extract {
+                archive,
+                ids,
+                to,
+                folder,
+            } => {
+                let stage = archive::temporary(if *folder {
+                    to.parent()
+                } else {
+                    Some(to.as_path())
+                })?;
+                let files =
+                    engine.extract(archive, stage.path(), ids.as_deref(), password, cancel)?;
+                archive::check(cancel)?;
+                if *folder {
+                    archive::move_new(stage.path(), to)?;
+                } else {
+                    platform::publish(&files, to)?;
+                }
+                Ok(Answer::Extracted(to.clone()))
+            }
+        }
+    }
+}
+
+enum Answer {
+    Opened(Archive),
+    Tested,
+    Hash(String),
+    Extracted(PathBuf),
+    Transfer {
+        storage: TempDir,
+        paths: Vec<PathBuf>,
+        copy: bool,
+    },
+}
+
+struct Running {
+    task: Task,
+    password: Option<String>,
+    stop: Arc<AtomicBool>,
+    result: mpsc::Receiver<Result<Answer>>,
+}
+
+#[derive(Clone)]
+struct Sources {
+    paths: Vec<PathBuf>,
+    format: usize,
+    level: u8,
+    password: String,
+    again: String,
+    headers: bool,
+    adding: bool,
+}
+
+impl Sources {
+    fn new(paths: Vec<PathBuf>, adding: bool) -> Self {
+        Self {
+            paths,
+            format: 0,
+            level: 5,
+            password: String::new(),
+            again: String::new(),
+            headers: false,
+            adding,
+        }
+    }
+}
+
+enum Sheet {
+    Sources(Sources),
+    Password {
+        task: Task,
+        value: String,
+        retry: bool,
+        focus: bool,
+    },
+    Delete(Vec<usize>),
+    OpenProgram(usize),
+    Hash(String),
+    Error(String),
+}
+
+#[derive(Clone, Copy)]
+enum RowAction {
+    Open(usize),
+    Copy,
+    Extract,
+    Delete,
+}
+
+struct Desktop {
+    lang: Lang,
+    archive: Option<Arc<Archive>>,
+    password: Option<String>,
+    folder: String,
+    filter: String,
+    rows: Vec<usize>,
+    selected: BTreeSet<usize>,
+    anchor: Option<usize>,
+    launch: Option<Launch>,
+    running: Option<Running>,
+    sheet: Option<Sheet>,
+    status: String,
+    output: Option<PathBuf>,
+    #[cfg(windows)]
+    updater: Option<crate::update::Updater>,
+}
+
+impl Desktop {
+    fn new(launch: Launch) -> Self {
+        let lang = Lang::load();
+        Self {
+            lang,
+            archive: None,
+            password: None,
+            folder: String::new(),
+            filter: String::new(),
+            rows: Vec::new(),
+            selected: BTreeSet::new(),
+            anchor: None,
+            launch: Some(launch),
+            running: None,
+            sheet: None,
+            status: lang.text("Pronto", "Ready", "Listo").into(),
+            output: None,
+            #[cfg(windows)]
+            updater: crate::update::Updater::configured(),
+        }
+    }
+
+    fn text(&self, pt: &'static str, en: &'static str, es: &'static str) -> &'static str {
+        self.lang.text(pt, en, es)
+    }
+
+    fn start(&mut self, ctx: &egui::Context, task: Task, password: Option<String>) {
+        if self.running.is_some() {
+            return;
+        }
+        let (send, result) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_task = task.clone();
+        let cancel = stop.clone();
+        let secret = password.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let result = worker_task.execute(secret.as_deref(), &cancel);
+            let _ = send.send(result);
+            ctx.request_repaint();
+        });
+        self.status = self.text("Processando…", "Working…", "Procesando…").into();
+        self.running = Some(Running {
+            task,
+            password,
+            stop,
+            result,
+        });
+    }
+
+    fn open_archive(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        after: Option<Destination>,
+        test: bool,
+    ) {
+        let secret = self
+            .archive
+            .as_ref()
+            .filter(|archive| archive.path == path)
+            .and(self.password.clone());
+        self.start(ctx, Task::Open { path, after, test }, secret);
+    }
+
+    fn launch(&mut self, ctx: &egui::Context) {
+        match self.launch.take() {
+            Some(Launch::Open(path)) => self.open_archive(ctx, path, None, false),
+            Some(Launch::Extract(path, mode)) => self.open_archive(ctx, path, Some(mode), false),
+            Some(Launch::Test(path)) => self.open_archive(ctx, path, None, true),
+            Some(Launch::Hash(path)) => self.start(ctx, Task::Hash(path), None),
+            Some(Launch::Add(paths)) => {
+                self.sheet = Some(Sheet::Sources(Sources::new(paths, false)))
+            }
+            _ => {}
+        }
+    }
+
+    fn poll(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let Some(running) = &self.running else {
+            return;
+        };
+        let result = match running.result.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(Error::new("The archive worker ended unexpectedly."))
+            }
+        };
+        let Running { task, password, .. } = self.running.take().expect("active operation");
+        let answer = match result {
+            Ok(answer) => answer,
+            Err(error) if error.canceled => {
+                self.status = self
+                    .text(
+                        "Operação cancelada",
+                        "Operation canceled",
+                        "Operación cancelada",
+                    )
+                    .into();
+                return;
+            }
+            Err(error) if error.needs_password => {
+                self.sheet = Some(Sheet::Password {
+                    task,
+                    value: String::new(),
+                    retry: password.is_some(),
+                    focus: true,
+                });
+                return;
+            }
+            Err(error) => {
+                self.error(error);
+                return;
+            }
+        };
+
+        if !matches!(
+            task,
+            Task::Open { .. } | Task::Create { .. } | Task::Hash(_)
+        ) {
+            self.password = password.clone();
+        }
+        match answer {
+            Answer::Opened(archive) => {
+                let same = self
+                    .archive
+                    .as_ref()
+                    .is_some_and(|old| old.path == archive.path);
+                let folder = if same && archive.has_folder(&self.folder) {
+                    self.folder.clone()
+                } else {
+                    String::new()
+                };
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!(
+                    "{} — MithrilZip",
+                    file_name(&archive.path)
+                )));
+                self.archive = Some(Arc::new(archive));
+                self.password = password;
+                self.navigate(folder);
+                self.status = match task {
+                    Task::Create { .. } => {
+                        self.text("Arquivo criado", "Archive created", "Archivo creado")
+                    }
+                    Task::Add { .. } | Task::Delete { .. } => self.text(
+                        "Arquivo atualizado",
+                        "Archive updated",
+                        "Archivo actualizado",
+                    ),
+                    _ => self.text("Arquivo aberto", "Archive opened", "Archivo abierto"),
+                }
+                .into();
+                if let Task::Open { after, test, .. } = task {
+                    if let Some(mode) = after {
+                        self.extract(ctx, false, mode);
+                    }
+                    if test && let Some(archive) = self.archive.clone() {
+                        self.start(ctx, Task::Test(archive), self.password.clone());
+                    }
+                }
+            }
+            Answer::Tested => {
+                self.status = self
+                    .text(
+                        "Teste de integridade concluído",
+                        "Integrity test passed",
+                        "Prueba de integridad superada",
+                    )
+                    .into()
+            }
+            Answer::Hash(digest) => {
+                self.status = self
+                    .text(
+                        "SHA-256 calculado",
+                        "SHA-256 calculated",
+                        "SHA-256 calculado",
+                    )
+                    .into();
+                self.sheet = Some(Sheet::Hash(digest));
+            }
+            Answer::Extracted(folder) => {
+                self.output = Some(folder);
+                self.status = self
+                    .text(
+                        "Extração concluída",
+                        "Extraction complete",
+                        "Extracción completada",
+                    )
+                    .into();
+            }
+            Answer::Transfer {
+                storage,
+                paths,
+                copy,
+            } => {
+                let result = if copy {
+                    platform::copy_files(frame, &paths)
+                } else {
+                    platform::open(&paths[0])
+                };
+                match result {
+                    Ok(()) => {
+                        let _retained_path = storage.keep();
+                        self.status = if copy {
+                            self.text(
+                                "Seleção copiada. Cole com Ctrl+V no Explorer.",
+                                "Selection copied. Press Ctrl+V in Explorer.",
+                                "Selección copiada. Pulsa Ctrl+V en el Explorador.",
+                            )
+                        } else {
+                            self.text("Item aberto", "Item opened", "Elemento abierto")
+                        }
+                        .into();
+                    }
+                    Err(error) => self.error(error),
+                }
+            }
+        }
+    }
+
+    fn error(&mut self, error: Error) {
+        self.status = self
+            .text(
+                "Não foi possível concluir a operação",
+                "The operation could not be completed",
+                "No se pudo completar la operación",
+            )
+            .into();
+        self.sheet = Some(Sheet::Error(error.to_string()));
+    }
+
+    fn navigate(&mut self, folder: String) {
+        self.folder = folder;
+        self.filter.clear();
+        self.refresh();
+    }
+
+    fn refresh(&mut self) {
+        self.selected.clear();
+        self.anchor = None;
+        let Some(archive) = &self.archive else {
+            return;
+        };
+        let query = self.filter.trim().to_lowercase();
+        self.rows = archive
+            .children(&self.folder)
+            .iter()
+            .copied()
+            .filter(|id| {
+                query.is_empty() || archive.entries[*id].name().to_lowercase().contains(&query)
+            })
+            .collect();
+        self.rows.sort_by_cached_key(|id| {
+            let entry = &archive.entries[*id];
+            (!entry.directory, entry.name().to_lowercase())
+        });
+    }
+
+    fn choose_archive(&mut self, ctx: &egui::Context) {
+        let mut picker = rfd::FileDialog::new().set_title(self.text(
+            "Abrir arquivo compactado",
+            "Open archive",
+            "Abrir archivo comprimido",
+        ));
+        if let Some(folder) = self
+            .archive
+            .as_ref()
+            .and_then(|archive| archive.path.parent())
+        {
+            picker = picker.set_directory(folder);
+        }
+        if let Some(path) = picker.pick_file() {
+            self.open_archive(ctx, path, None, false);
+        }
+    }
+
+    fn extract(&mut self, ctx: &egui::Context, selection: bool, mode: Destination) {
+        let Some(archive) = self.archive.clone() else {
+            return;
+        };
+        if selection && self.selected.is_empty() {
+            return;
+        }
+        let parent = archive.path.parent().unwrap_or(Path::new("."));
+        let auto_folder = matches!(mode, Destination::Folder)
+            || (matches!(mode, Destination::Smart) && archive.children("").len() > 1);
+        let destination = match mode {
+            Destination::Chosen => rfd::FileDialog::new()
+                .set_title(self.text(
+                    "Pasta de destino",
+                    "Destination folder",
+                    "Carpeta de destino",
+                ))
+                .set_directory(self.output.as_deref().unwrap_or(parent))
+                .pick_folder(),
+            _ if auto_folder => Some(parent.join(extraction_name(&archive.path))),
+            _ => Some(parent.to_path_buf()),
+        };
+        if let Some(to) = destination {
+            let ids = selection.then(|| self.selected.iter().copied().collect());
+            self.start(
+                ctx,
+                Task::Extract {
+                    archive,
+                    ids,
+                    to,
+                    folder: auto_folder,
+                },
+                self.password.clone(),
+            );
+        }
+    }
+
+    fn row_action(&mut self, ctx: &egui::Context, action: RowAction) {
+        let Some(archive) = self.archive.clone() else {
+            return;
+        };
+        match action {
+            RowAction::Open(id) => {
+                let entry = &archive.entries[id];
+                if entry.directory {
+                    self.navigate(entry.path.clone());
+                } else if executable(entry.name()) {
+                    self.sheet = Some(Sheet::OpenProgram(id));
+                } else {
+                    self.start(ctx, Task::OpenItem { archive, id }, self.password.clone());
+                }
+            }
+            RowAction::Copy if cfg!(windows) && !self.selected.is_empty() => {
+                self.start(
+                    ctx,
+                    Task::Copy {
+                        archive,
+                        ids: self.selected.iter().copied().collect(),
+                    },
+                    self.password.clone(),
+                );
+            }
+            RowAction::Extract => self.extract(ctx, true, Destination::Chosen),
+            RowAction::Delete if archive.editable && !self.selected.is_empty() => {
+                self.sheet = Some(Sheet::Delete(self.selected.iter().copied().collect()))
+            }
+            _ => {}
+        }
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::Modifiers;
+        let consume = |mods, key| ctx.input_mut(|input| input.consume_key(mods, key));
+        if let Some(running) = &self.running {
+            if consume(Modifiers::NONE, Key::Escape) {
+                running.stop.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        if self.sheet.is_some() {
+            return;
+        }
+        let editing = ctx.memory(|memory| memory.has_focus(egui::Id::new("archive-filter")));
+        if consume(Modifiers::COMMAND, Key::O) {
+            self.choose_archive(ctx);
+        } else if consume(Modifiers::COMMAND, Key::N) {
+            self.sheet = Some(Sheet::Sources(Sources::new(Vec::new(), false)));
+        } else if consume(Modifiers::COMMAND, Key::E) {
+            self.row_action(ctx, RowAction::Extract);
+        } else if !editing
+            && (consume(Modifiers::COMMAND, Key::C)
+                || ctx.input(|input| input.events.contains(&egui::Event::Copy)))
+        {
+            self.row_action(ctx, RowAction::Copy);
+        } else if !editing && consume(Modifiers::COMMAND, Key::A) {
+            self.selected = self.rows.iter().copied().collect();
+        } else if !editing && consume(Modifiers::NONE, Key::Delete) {
+            self.row_action(ctx, RowAction::Delete);
+        } else if consume(Modifiers::ALT, Key::ArrowUp) {
+            self.navigate(archive::parent(&self.folder).to_owned());
+        } else if consume(Modifiers::NONE, Key::F5)
+            && let Some(archive) = &self.archive
+        {
+            self.open_archive(ctx, archive.path.clone(), None, false);
+        } else if !editing
+            && consume(Modifiers::NONE, Key::Enter)
+            && self.selected.len() == 1
+            && let Some(&id) = self.selected.first()
+        {
+            self.row_action(ctx, RowAction::Open(id));
+        }
+    }
+
+    fn select(&mut self, row: usize, modifiers: egui::Modifiers) {
+        let id = self.rows[row];
+        if modifiers.shift {
+            let start = self.anchor.unwrap_or(row);
+            if !modifiers.command {
+                self.selected.clear();
+            }
+            self.selected
+                .extend(self.rows[start.min(row)..=start.max(row)].iter().copied());
+        } else {
+            if !modifiers.command {
+                self.selected.clear();
+            }
+            if !self.selected.insert(id) {
+                self.selected.remove(&id);
+            }
+            self.anchor = Some(row);
+        }
+    }
+
+    fn header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            brand(ui, 34.0);
+            ui.label(RichText::new("MithrilZip").size(24.0).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add(primary(self.text(
+                        "Abrir arquivo",
+                        "Open archive",
+                        "Abrir archivo",
+                    )))
+                    .clicked()
+                {
+                    self.choose_archive(ctx);
+                }
+                if ui
+                    .button(self.text("Criar arquivo", "Create archive", "Crear archivo"))
+                    .clicked()
+                {
+                    self.sheet = Some(Sheet::Sources(Sources::new(Vec::new(), false)));
+                }
+                let previous = self.lang;
+                egui::ComboBox::from_id_salt("language")
+                    .selected_text(self.lang.code())
+                    .width(63.0)
+                    .show_ui(ui, |ui| {
+                        for lang in Lang::ALL {
+                            ui.selectable_value(&mut self.lang, lang, lang.name());
+                        }
+                    })
+                    .response
+                    .on_hover_text(self.text("Idioma", "Language", "Idioma"));
+                if self.lang != previous {
+                    self.lang.save();
+                    self.status = self.text("Pronto", "Ready", "Listo").into();
+                }
+                #[cfg(windows)]
+                if let Some(updater) = &mut self.updater {
+                    updater.ui(ui, ctx, self.lang);
+                }
+            });
+        });
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let archive = self.archive.clone();
+        let selected = !self.selected.is_empty();
+        let editable = archive.as_ref().is_some_and(|archive| archive.editable);
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    archive.is_some(),
+                    egui::Button::new(self.text("Extrair tudo", "Extract all", "Extraer todo")),
+                )
+                .clicked()
+            {
+                self.extract(ctx, false, Destination::Chosen);
+            }
+            if ui
+                .add_enabled(
+                    selected,
+                    egui::Button::new(self.text(
+                        "Extrair seleção",
+                        "Extract selection",
+                        "Extraer selección",
+                    )),
+                )
+                .clicked()
+            {
+                self.extract(ctx, true, Destination::Chosen);
+            }
+            if cfg!(windows)
+                && ui
+                    .add_enabled(
+                        selected,
+                        egui::Button::new(self.text("Copiar", "Copy", "Copiar")),
+                    )
+                    .on_hover_text("Ctrl+C")
+                    .clicked()
+            {
+                self.row_action(ctx, RowAction::Copy);
+            }
+            ui.separator();
+            if ui
+                .add_enabled(
+                    editable,
+                    egui::Button::new(self.text(
+                        "Adicionar à raiz",
+                        "Add to root",
+                        "Añadir a la raíz",
+                    )),
+                )
+                .clicked()
+            {
+                self.sheet = Some(Sheet::Sources(Sources::new(Vec::new(), true)));
+            }
+            if ui
+                .add_enabled(
+                    editable && selected,
+                    egui::Button::new(self.text("Excluir", "Delete", "Eliminar")),
+                )
+                .clicked()
+            {
+                self.row_action(ctx, RowAction::Delete);
+            }
+            if ui
+                .add_enabled(
+                    archive.is_some(),
+                    egui::Button::new(self.text(
+                        "Testar integridade",
+                        "Test integrity",
+                        "Probar integridad",
+                    )),
+                )
+                .clicked()
+                && let Some(archive) = archive
+            {
+                self.start(ctx, Task::Test(archive), self.password.clone());
+            }
+        });
+    }
+
+    fn info(&self, ui: &mut egui::Ui, archive: &Archive) {
+        ui.label(RichText::new(self.text("Arquivo", "Archive", "Archivo")).color(MUTED));
+        ui.add(
+            egui::Label::new(RichText::new(file_name(&archive.path)).size(18.0).strong())
+                .truncate(),
+        )
+        .on_hover_text(archive.path.display().to_string());
+        ui.add_space(16.0);
+        for (caption, value) in [
+            (
+                self.text("Formato", "Format", "Formato"),
+                archive.format.to_uppercase(),
+            ),
+            (
+                self.text("Tamanho em disco", "Size on disk", "Tamaño en disco"),
+                size_text(archive.bytes),
+            ),
+            (
+                self.text(
+                    "Arquivos no pacote",
+                    "Files in archive",
+                    "Archivos en el paquete",
+                ),
+                archive.file_count.to_string(),
+            ),
+        ] {
+            ui.label(RichText::new(caption).color(MUTED).small());
+            ui.label(value);
+            ui.add_space(10.0);
+        }
+        if archive.encrypted {
+            ui.label(
+                RichText::new(self.text(
+                    "Protegido por senha",
+                    "Password protected",
+                    "Protegido con contraseña",
+                ))
+                .color(GREEN),
+            );
+        }
+        if !archive.editable {
+            ui.label(self.text("Somente leitura", "Read-only", "Solo lectura"));
+        }
+        if archive.hidden > 0 {
+            ui.label(self.text(
+                "O arquivo contém caminhos incompatíveis",
+                "Archive has incompatible paths",
+                "El archivo tiene rutas incompatibles",
+            ));
+        }
+        if cfg!(windows) {
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(self.text(
+                    "Colar no Explorer",
+                    "Paste in Explorer",
+                    "Pegar en el Explorador",
+                ))
+                .strong(),
+            );
+            ui.label(
+                RichText::new(self.text(
+                    "Selecione e copie com Ctrl+C. Cole no Explorer com Ctrl+V.",
+                    "Select and copy with Ctrl+C. Paste in Explorer with Ctrl+V.",
+                    "Selecciona y copia con Ctrl+C. Pega con Ctrl+V en el Explorador.",
+                ))
+                .color(MUTED),
+            );
+        }
+    }
+
+    fn contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, archive: &Archive) {
+        let hint = self.text(
+            "Filtrar nesta pasta",
+            "Filter this folder",
+            "Filtrar en esta carpeta",
+        );
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!self.folder.is_empty(), egui::Button::new("↑"))
+                .on_hover_text("Alt+↑")
+                .clicked()
+            {
+                self.navigate(archive::parent(&self.folder).to_owned());
+            }
+            let path = if self.folder.is_empty() {
+                self.text("Raiz do arquivo", "Archive root", "Raíz del archivo")
+                    .into()
+            } else {
+                self.folder.replace('/', "  ›  ")
+            };
+            let width = (ui.available_width() - 189.0).max(80.0);
+            ui.add_sized([width, 27.0], egui::Label::new(&path).truncate())
+                .on_hover_text(path.clone());
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .id(egui::Id::new("archive-filter"))
+                        .hint_text(hint)
+                        .desired_width(175.0),
+                )
+                .changed()
+            {
+                self.refresh();
+            }
+        });
+        ui.add_space(8.0);
+        let mut action = None;
+        let labels = [
+            self.text("Nome", "Name", "Nombre"),
+            self.text("Tamanho", "Size", "Tamaño"),
+            self.text("Modificado", "Modified", "Modificado"),
+        ];
+        let row_width = ui.available_width();
+        let (head, _) = ui.allocate_exact_size(Vec2::new(row_width, 33.0), egui::Sense::hover());
+        ui.painter().rect_filled(head, 5.0, CONTROL);
+        columns(ui, head, labels, MUTED);
+
+        if self.rows.is_empty() {
+            ui.add_space(40.0);
+            ui.centered_and_justified(|ui| {
+                ui.label(
+                    RichText::new(self.text(
+                        "Nenhum item nesta visualização",
+                        "No items in this view",
+                        "No hay elementos en esta vista",
+                    ))
+                    .color(MUTED),
+                )
+            });
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show_rows(ui, 34.0, self.rows.len(), |ui, range| {
+                for row in range {
+                    let id = self.rows[row];
+                    let entry = &archive.entries[id];
+                    let (rect, response) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 30.0),
+                        egui::Sense::click(),
+                    );
+                    if self.selected.contains(&id) {
+                        ui.painter()
+                            .rect_filled(rect, 4.0, Color32::from_rgb(39, 68, 61));
+                    } else if response.hovered() {
+                        ui.painter().rect_filled(rect, 4.0, CONTROL);
+                    }
+                    let color = if entry.directory { GREEN } else { MUTED };
+                    let center = rect.left_center() + Vec2::new(15.0, 0.0);
+                    let icon = egui::Rect::from_center_size(
+                        center,
+                        Vec2::new(11.0, if entry.directory { 8.0 } else { 12.0 }),
+                    );
+                    ui.painter().rect_stroke(
+                        icon,
+                        2.0,
+                        egui::Stroke::new(1.0_f32, color),
+                        egui::StrokeKind::Inside,
+                    );
+                    let lock = if entry.encrypted { "  *" } else { "" };
+                    let name = format!("{}{lock}", entry.name());
+                    let size = if entry.directory {
+                        "—".into()
+                    } else {
+                        entry.size.map(size_text).unwrap_or_else(|| "—".into())
+                    };
+                    let modified = entry.modified.get(..16).unwrap_or("—");
+                    columns(ui, rect, [&name, &size, modified], TEXT);
+                    let response = response.on_hover_text(entry.name());
+                    if response.clicked() {
+                        self.select(row, ctx.input(|input| input.modifiers));
+                    }
+                    if response.double_clicked() {
+                        action = Some(RowAction::Open(id));
+                    }
+                    if response.secondary_clicked() && !self.selected.contains(&id) {
+                        self.select(row, egui::Modifiers::NONE);
+                    }
+                    response.context_menu(|ui| {
+                        if ui
+                            .button(self.text("Abrir item", "Open item", "Abrir elemento"))
+                            .clicked()
+                        {
+                            action = Some(RowAction::Open(id));
+                            ui.close();
+                        }
+                        if cfg!(windows)
+                            && ui
+                                .button(self.text(
+                                    "Copiar para o Explorer",
+                                    "Copy to Explorer",
+                                    "Copiar al Explorador",
+                                ))
+                                .clicked()
+                        {
+                            action = Some(RowAction::Copy);
+                            ui.close();
+                        }
+                        if ui
+                            .button(self.text(
+                                "Extrair seleção",
+                                "Extract selection",
+                                "Extraer selección",
+                            ))
+                            .clicked()
+                        {
+                            action = Some(RowAction::Extract);
+                            ui.close();
+                        }
+                        if archive.editable
+                            && ui
+                                .button(self.text(
+                                    "Excluir do arquivo",
+                                    "Delete from archive",
+                                    "Eliminar del archivo",
+                                ))
+                                .clicked()
+                        {
+                            action = Some(RowAction::Delete);
+                            ui.close();
+                        }
+                    });
+                }
+            });
+        if let Some(action) = action {
+            self.row_action(ctx, action);
+        }
+    }
+
+    fn empty(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        egui::Frame::new()
+            .fill(PANEL)
+            .stroke(egui::Stroke::new(1.0_f32, LINE))
+            .corner_radius(8)
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() * 0.33).max(18.0));
+                    brand(ui, 66.0);
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new(self.text(
+                            "Abra um arquivo compactado",
+                            "Open an archive",
+                            "Abre un archivo comprimido",
+                        ))
+                        .size(27.0)
+                        .strong(),
+                    );
+                    ui.add_space(5.0);
+                    ui.label(
+                        RichText::new(self.text(
+                            "Arraste um arquivo até aqui ou escolha um no seu computador.",
+                            "Drop an archive here or choose one from your computer.",
+                            "Arrastra un archivo aquí o elige uno de tu equipo.",
+                        ))
+                        .color(MUTED),
+                    );
+                    ui.add_space(18.0);
+                    if ui
+                        .add(primary(self.text(
+                            "Escolher arquivo",
+                            "Choose a file",
+                            "Elegir archivo",
+                        )))
+                        .clicked()
+                    {
+                        self.choose_archive(ctx);
+                    }
+                });
+            });
+    }
+
+    fn footer(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(&self.status).color(MUTED));
+            if !self.selected.is_empty() {
+                ui.separator();
+                ui.label(format!(
+                    "{} {}",
+                    self.selected.len(),
+                    self.text("na seleção", "selected", "en la selección")
+                ));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(running) = &self.running {
+                    if ui
+                        .button(self.text("Cancelar", "Cancel", "Cancelar"))
+                        .clicked()
+                    {
+                        running.stop.store(true, Ordering::Relaxed);
+                    }
+                    ui.spinner();
+                } else if let Some(output) = &self.output
+                    && ui
+                        .button(self.text("Abrir pasta", "Open folder", "Abrir carpeta"))
+                        .clicked()
+                {
+                    if let Err(error) = platform::open(output) {
+                        self.error(error);
+                    }
+                }
+            });
+        });
+    }
+
+    fn dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut sheet) = self.sheet.take() else {
+            return;
+        };
+        let lang = self.lang;
+        let mut close = false;
+        let mut execute = None;
+        let modal = egui::Modal::new(egui::Id::new("mithril-dialog")).show(ctx, |ui| {
+            ui.set_width(455.0);
+            match &mut sheet {
+                Sheet::Sources(form) => {
+                    let title = if form.adding {
+                        lang.text(
+                            "Adicionar à raiz",
+                            "Add to archive root",
+                            "Añadir a la raíz",
+                        )
+                    } else {
+                        lang.text(
+                            "Criar arquivo compactado",
+                            "Create archive",
+                            "Crear archivo comprimido",
+                        )
+                    };
+                    ui.heading(title);
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(lang.text("Arquivos…", "Files…", "Archivos…"))
+                            .clicked()
+                        {
+                            if let Some(paths) =
+                                rfd::FileDialog::new().set_title(title).pick_files()
+                            {
+                                add_paths(&mut form.paths, paths);
+                            }
+                        }
+                        if ui
+                            .button(lang.text("Pastas…", "Folders…", "Carpetas…"))
+                            .clicked()
+                        {
+                            if let Some(paths) =
+                                rfd::FileDialog::new().set_title(title).pick_folders()
+                            {
+                                add_paths(&mut form.paths, paths);
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(115.0)
+                        .min_scrolled_height(72.0)
+                        .show(ui, |ui| {
+                            let mut remove = None;
+                            for (id, path) in form.paths.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    if ui
+                                        .small_button("×")
+                                        .on_hover_text(lang.text(
+                                            "Remover item",
+                                            "Remove item",
+                                            "Quitar elemento",
+                                        ))
+                                        .clicked()
+                                    {
+                                        remove = Some(id);
+                                    }
+                                    ui.add(egui::Label::new(file_name(path)).truncate())
+                                        .on_hover_text(path.display().to_string());
+                                });
+                            }
+                            if let Some(id) = remove {
+                                form.paths.remove(id);
+                            }
+                            if form.paths.is_empty() {
+                                ui.label(
+                                    RichText::new(lang.text(
+                                        "Selecione arquivos ou pastas",
+                                        "Choose files or folders",
+                                        "Elige archivos o carpetas",
+                                    ))
+                                    .color(MUTED),
+                                );
+                            }
+                        });
+                    if !form.adding {
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label(lang.text("Formato", "Format", "Formato"));
+                            egui::ComboBox::from_id_salt("archive-format")
+                                .selected_text(FORMATS[form.format].label)
+                                .show_ui(ui, |ui| {
+                                    for (index, format) in FORMATS.iter().enumerate() {
+                                        ui.selectable_value(&mut form.format, index, format.label);
+                                    }
+                                });
+                            if FORMATS[form.format].compression() {
+                                let levels = [
+                                    (1, lang.text("Rápida", "Fast", "Rápida")),
+                                    (5, "Normal"),
+                                    (9, lang.text("Máxima", "Maximum", "Máxima")),
+                                ];
+                                let current = levels
+                                    .iter()
+                                    .find(|(level, _)| *level == form.level)
+                                    .map(|(_, name)| *name)
+                                    .unwrap_or("Normal");
+                                egui::ComboBox::from_id_salt("compression-level")
+                                    .selected_text(current)
+                                    .show_ui(ui, |ui| {
+                                        for (level, text) in levels {
+                                            ui.selectable_value(&mut form.level, level, text);
+                                        }
+                                    });
+                            }
+                        });
+                        if FORMATS[form.format].password() {
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut form.password)
+                                        .password(true)
+                                        .desired_width(210.0)
+                                        .hint_text(lang.text(
+                                            "Senha opcional",
+                                            "Optional password",
+                                            "Contraseña opcional",
+                                        )),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut form.again)
+                                        .password(true)
+                                        .desired_width(210.0)
+                                        .hint_text(lang.text(
+                                            "Confirmar senha",
+                                            "Confirm password",
+                                            "Confirmar contraseña",
+                                        )),
+                                );
+                            });
+                            if FORMATS[form.format].kind == "7z" && !form.password.is_empty() {
+                                ui.checkbox(
+                                    &mut form.headers,
+                                    lang.text(
+                                        "Criptografar os nomes",
+                                        "Encrypt file names",
+                                        "Cifrar nombres de archivo",
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    let mismatch = !form.adding
+                        && FORMATS[form.format].password()
+                        && form.password != form.again;
+                    if mismatch {
+                        ui.label(lang.text(
+                            "As senhas precisam ser iguais",
+                            "Passwords must match",
+                            "Las contraseñas deben coincidir",
+                        ));
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        close = ui
+                            .button(lang.text("Cancelar", "Cancel", "Cancelar"))
+                            .clicked();
+                        let button = if form.adding {
+                            lang.text("Adicionar", "Add", "Añadir")
+                        } else {
+                            lang.text(
+                                "Escolher destino…",
+                                "Choose destination…",
+                                "Elegir destino…",
+                            )
+                        };
+                        if ui
+                            .add_enabled(!form.paths.is_empty() && !mismatch, primary(button))
+                            .clicked()
+                        {
+                            if form.adding {
+                                if let Some(archive) = self.archive.clone() {
+                                    execute = Some((
+                                        Task::Add {
+                                            archive,
+                                            sources: form.paths.clone(),
+                                        },
+                                        self.password.clone(),
+                                    ));
+                                }
+                            } else {
+                                let format = FORMATS[form.format];
+                                let title = lang.text(
+                                    "Salvar arquivo compactado",
+                                    "Save archive",
+                                    "Guardar archivo comprimido",
+                                );
+                                let stem = if let [source] = form.paths.as_slice() {
+                                    source
+                                        .file_stem()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .into_owned()
+                                } else {
+                                    "archive".to_owned()
+                                };
+                                let proposed = format!("{stem}.{}", format.suffix);
+                                let mut picker = rfd::FileDialog::new()
+                                    .set_title(title)
+                                    .set_file_name(&proposed)
+                                    .add_filter(format.label, &[format.suffix]);
+                                if let Some(parent) =
+                                    form.paths.first().and_then(|path| path.parent())
+                                {
+                                    picker = picker.set_directory(parent);
+                                }
+                                if let Some(mut path) = picker.save_file() {
+                                    if !file_name(&path)
+                                        .to_ascii_lowercase()
+                                        .ends_with(&format!(".{}", format.suffix))
+                                    {
+                                        let name =
+                                            format!("{}.{}", file_name(&path), format.suffix);
+                                        path.set_file_name(name);
+                                    }
+                                    let secret = (format.password() && !form.password.is_empty())
+                                        .then(|| std::mem::take(&mut form.password));
+                                    form.again.clear();
+                                    execute = Some((
+                                        Task::Create {
+                                            path,
+                                            form: form.clone(),
+                                        },
+                                        secret,
+                                    ));
+                                }
+                            }
+                        }
+                    });
+                }
+                Sheet::Password {
+                    task,
+                    value,
+                    retry,
+                    focus,
+                } => {
+                    ui.heading(lang.text(
+                        "Senha do arquivo",
+                        "Archive password",
+                        "Contraseña del archivo",
+                    ));
+                    ui.label(file_name(task.path()));
+                    if *retry {
+                        ui.label(lang.text(
+                            "Senha incorreta. Tente novamente.",
+                            "Incorrect password. Try again.",
+                            "Contraseña incorrecta. Inténtalo de nuevo.",
+                        ));
+                    }
+                    let input = ui.add(
+                        egui::TextEdit::singleline(value)
+                            .password(true)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if *focus {
+                        input.request_focus();
+                        *focus = false;
+                    }
+                    ui.horizontal(|ui| {
+                        close = ui
+                            .button(lang.text("Cancelar", "Cancel", "Cancelar"))
+                            .clicked();
+                        let submit = ui
+                            .add_enabled(
+                                !value.is_empty(),
+                                primary(lang.text("Continuar", "Continue", "Continuar")),
+                            )
+                            .clicked()
+                            || (input.lost_focus()
+                                && ctx.input(|input| input.key_pressed(Key::Enter)));
+                        if submit && !value.is_empty() {
+                            execute = Some((task.clone(), Some(std::mem::take(value))));
+                        }
+                    });
+                }
+                Sheet::Delete(ids) => {
+                    ui.heading(lang.text(
+                        "Excluir itens do arquivo?",
+                        "Delete items from archive?",
+                        "¿Eliminar elementos del archivo?",
+                    ));
+                    ui.label(format!(
+                        "{} {}",
+                        ids.len(),
+                        lang.text(
+                            "itens selecionados",
+                            "selected items",
+                            "elementos seleccionados"
+                        )
+                    ));
+                    ui.horizontal(|ui| {
+                        close = ui
+                            .button(lang.text("Cancelar", "Cancel", "Cancelar"))
+                            .clicked();
+                        if ui
+                            .button(lang.text("Excluir", "Delete", "Eliminar"))
+                            .clicked()
+                            && let Some(archive) = self.archive.clone()
+                        {
+                            execute = Some((
+                                Task::Delete {
+                                    archive,
+                                    ids: ids.clone(),
+                                },
+                                self.password.clone(),
+                            ));
+                        }
+                    });
+                }
+                Sheet::OpenProgram(id) => {
+                    ui.heading(lang.text(
+                        "Abrir item executável?",
+                        "Open executable item?",
+                        "¿Abrir elemento ejecutable?",
+                    ));
+                    ui.horizontal(|ui| {
+                        close = ui
+                            .button(lang.text("Cancelar", "Cancel", "Cancelar"))
+                            .clicked();
+                        if ui.button(lang.text("Abrir", "Open", "Abrir")).clicked()
+                            && let Some(archive) = self.archive.clone()
+                        {
+                            execute =
+                                Some((Task::OpenItem { archive, id: *id }, self.password.clone()));
+                        }
+                    });
+                }
+                Sheet::Hash(digest) => {
+                    ui.heading("SHA-256");
+                    ui.code(digest.as_str());
+                    ui.horizontal(|ui| {
+                        close = ui.button(lang.text("Fechar", "Close", "Cerrar")).clicked();
+                        if ui
+                            .button(lang.text("Copiar SHA-256", "Copy SHA-256", "Copiar SHA-256"))
+                            .clicked()
+                        {
+                            ctx.copy_text(digest.clone());
+                        }
+                    });
+                }
+                Sheet::Error(detail) => {
+                    ui.heading(&self.status);
+                    ui.add_space(8.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            ui.label(detail.as_str());
+                        });
+                    close = ui.add(primary("OK")).clicked();
+                }
+            }
+        });
+        if let Some((task, password)) = execute {
+            self.start(ctx, task, password);
+        } else if !close && !modal.should_close() {
+            self.sheet = Some(sheet);
+        } else if matches!(sheet, Sheet::Password { .. }) {
+            self.status = self
+                .text(
+                    "Operação cancelada",
+                    "Operation canceled",
+                    "Operación cancelada",
+                )
+                .into();
+        }
+    }
+}
+
+impl eframe::App for Desktop {
+    #[cfg(windows)]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.running.is_none()
+            && let Some(updater) = &mut self.updater
+        {
+            updater.apply_on_exit();
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.poll(&ctx, frame);
+        self.launch(&ctx);
+        self.shortcuts(&ctx);
+        if self.running.is_none() && self.sheet.is_none() {
+            let drops = ctx.input(|input| {
+                input
+                    .raw
+                    .dropped_files
+                    .iter()
+                    .filter_map(|file| file.path.clone())
+                    .collect::<Vec<_>>()
+            });
+            match drops.as_slice() {
+                [path] if path.is_file() => self.open_archive(&ctx, path.clone(), None, false),
+                [] => {}
+                _ => self.sheet = Some(Sheet::Sources(Sources::new(drops, false))),
+            }
+        }
+        egui::Panel::top("header")
+            .frame(bar(16))
+            .show_inside(ui, |ui| {
+                ui.add_enabled_ui(self.running.is_none(), |ui| self.header(ui, &ctx));
+            });
+        egui::Panel::top("toolbar")
+            .frame(bar(9))
+            .show_inside(ui, |ui| {
+                ui.add_enabled_ui(self.running.is_none(), |ui| self.toolbar(ui, &ctx));
+            });
+        egui::Panel::bottom("status")
+            .frame(bar(8))
+            .show_inside(ui, |ui| self.footer(ui));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(18))
+            .show_inside(ui, |ui| {
+                ui.add_enabled_ui(self.running.is_none(), |ui| {
+                    if let Some(archive) = self.archive.clone() {
+                        let panel = egui::Frame::new()
+                            .fill(PANEL)
+                            .inner_margin(15)
+                            .corner_radius(7)
+                            .stroke(egui::Stroke::new(1.0_f32, LINE));
+                        egui::Panel::right("archive-info")
+                            .resizable(false)
+                            .exact_size(222.0)
+                            .frame(panel)
+                            .show_inside(ui, |ui| self.info(ui, &archive));
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                                right: 13,
+                                ..egui::Margin::ZERO
+                            }))
+                            .show_inside(ui, |ui| self.contents(ui, &ctx, &archive));
+                    } else {
+                        self.empty(ui, &ctx);
+                    }
+                });
+            });
+        self.dialog(&ctx);
+    }
+}
+
+fn bar(padding: i8) -> egui::Frame {
+    egui::Frame::new()
+        .fill(PANEL)
+        .inner_margin(egui::Margin::symmetric(18, padding))
+        .stroke(egui::Stroke::new(1.0_f32, LINE))
+}
+
+fn primary(text: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(text).strong().color(INK))
+        .fill(GREEN)
+        .min_size(Vec2::new(95.0, 30.0))
+}
+
+fn brand(ui: &mut egui::Ui, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, size * 0.22, INK);
+    let position = |x: f32, y: f32| rect.min + Vec2::new(x, y) * size;
+    let stroke = egui::Stroke::new(size * 0.046, GREEN);
+    for (a, b) in [
+        ((0.5, 0.18), (0.82, 0.35)),
+        ((0.82, 0.35), (0.5, 0.53)),
+        ((0.5, 0.53), (0.18, 0.35)),
+        ((0.18, 0.35), (0.5, 0.18)),
+        ((0.18, 0.35), (0.18, 0.65)),
+        ((0.18, 0.65), (0.5, 0.82)),
+        ((0.5, 0.82), (0.82, 0.65)),
+        ((0.82, 0.65), (0.82, 0.35)),
+        ((0.5, 0.53), (0.5, 0.82)),
+        ((0.34, 0.44), (0.66, 0.27)),
+        ((0.5, 0.66), (0.64, 0.58)),
+    ] {
+        painter.line_segment([position(a.0, a.1), position(b.0, b.1)], stroke);
+    }
+}
+
+fn columns(ui: &egui::Ui, rect: egui::Rect, labels: [&str; 3], color: Color32) {
+    let left = rect.left() + 29.0;
+    let size = (rect.right() - 247.0).max(left + 105.0);
+    let date = (rect.right() - 139.0).max(size + 62.0);
+    for (index, (x, right, text)) in [
+        (left, size - 8.0, labels[0]),
+        (size, date - 8.0, labels[1]),
+        (date, rect.right(), labels[2]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if x >= right {
+            continue;
+        }
+        let clip =
+            egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(right, rect.bottom()));
+        ui.painter()
+            .with_clip_rect(ui.clip_rect().intersect(clip))
+            .text(
+                egui::pos2(x, rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                text,
+                egui::FontId::proportional(14.0),
+                if index == 0 { color } else { MUTED },
+            );
+    }
+}
+
+fn apply_theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = BACKGROUND;
+    visuals.window_fill = PANEL;
+    visuals.extreme_bg_color = BACKGROUND;
+    visuals.faint_bg_color = CONTROL;
+    visuals.override_text_color = Some(TEXT);
+    visuals.selection.bg_fill = Color32::from_rgb(39, 68, 61);
+    visuals.selection.stroke = egui::Stroke::new(1.0_f32, GREEN);
+    visuals.widgets.inactive.bg_fill = CONTROL;
+    visuals.widgets.inactive.weak_bg_fill = CONTROL;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, LINE);
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(51, 75, 72);
+    visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
+    visuals.hyperlink_color = GREEN;
+    ctx.set_visuals(visuals);
+    ctx.global_style_mut(|style| {
+        style.spacing.item_spacing = Vec2::new(8.0, 4.0);
+        style.spacing.button_padding = Vec2::new(10.0, 5.0);
+    });
+}
+
+fn add_paths(paths: &mut Vec<PathBuf>, values: Vec<PathBuf>) {
+    for path in values {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+}
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+fn extraction_name(path: &Path) -> String {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".tar") || lower.ends_with(".7z") || lower.ends_with(".zip") {
+        name[..name.len() - if lower.ends_with(".7z") { 3 } else { 4 }].to_owned()
+    } else if name.is_empty() {
+        "extracted".into()
+    } else {
+        name.into_owned()
+    }
+}
+fn executable(name: &str) -> bool {
+    let extension = Path::new(name)
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    matches!(
+        extension.as_str(),
+        "appref-ms"
+            | "bat"
+            | "cmd"
+            | "com"
+            | "cpl"
+            | "exe"
+            | "hta"
+            | "inf"
+            | "js"
+            | "jse"
+            | "lnk"
+            | "msc"
+            | "msi"
+            | "msp"
+            | "ps1"
+            | "reg"
+            | "scr"
+            | "url"
+            | "vb"
+            | "vbe"
+            | "vbs"
+            | "wsf"
+            | "wsh"
+    )
+}
+fn size_text(bytes: u64) -> String {
+    let units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut size = bytes as f64;
+    let mut unit = 0;
+    while size >= 1024.0 && unit + 1 < units.len() {
+        size /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{size:.1} {}", units[unit])
+    }
+}

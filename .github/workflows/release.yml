@@ -1,0 +1,69 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2025
+    env:
+      MITHRILZIP_RELEASE_REPOSITORY: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Conferir a tag
+        shell: pwsh
+        run: |
+          $match = Select-String Cargo.toml -Pattern '^version\s*=\s*"(\d+\.\d+\.\d+)"' | Select-Object -First 1
+          if (!$match -or $env:GITHUB_REF_NAME -cne "v$($match.Matches[0].Groups[1].Value)") {
+              throw 'A tag precisa corresponder à versão estável do Cargo.toml.'
+          }
+      - name: Preparar compilador e dependências
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\scripts\Preparar-7Zip.ps1
+          .\scripts\Preparar-InnoSetup.ps1
+      - name: Testar e empacotar
+        shell: pwsh
+        run: |
+          $env:MITHRILZIP_7ZIP = (Resolve-Path .\.tools\7zip\7z.exe).Path
+          cargo test --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\scripts\Empacotar-Windows.ps1
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-x64-release
+          if-no-files-found: error
+          path: |
+            dist/MithrilZip-Setup-win-x64.exe
+            dist/MithrilZip-Portable-win-x64.zip
+            dist/SHA256SUMS.txt
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: build
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-x64-release
+      - name: Publicar a release com os arquivos prontos
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --latest --generate-notes --title "MithrilZip $GITHUB_REF_NAME" \
+            MithrilZip-Setup-win-x64.exe MithrilZip-Portable-win-x64.zip SHA256SUMS.txt
