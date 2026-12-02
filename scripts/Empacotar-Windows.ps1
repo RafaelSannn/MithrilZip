@@ -3,6 +3,9 @@ param(
     [string]$Cargo = 'cargo',
     [string]$Target,
     [string]$Repository = $env:MITHRILZIP_RELEASE_REPOSITORY,
+    [ValidatePattern('^[0-9A-Fa-f]{40}$')][string]$SigningThumbprint,
+    [uri]$TimestampUrl,
+    [string]$SignTool = 'signtool.exe',
     [switch]$SkipBuild
 )
 
@@ -13,6 +16,12 @@ try {
     $versionLine = Select-String -LiteralPath 'Cargo.toml' -Pattern '^version\s*=\s*"(\d+\.\d+\.\d+)"' | Select-Object -First 1
     if (!$versionLine) { throw 'Expected a stable version in Cargo.toml.' }
     $version = $versionLine.Matches[0].Groups[1].Value
+    if ($SigningThumbprint -and (!$TimestampUrl -or !$TimestampUrl.IsAbsoluteUri -or $TimestampUrl.Scheme -ne 'https')) {
+        throw 'Signing requires an HTTPS RFC 3161 timestamp URL.'
+    }
+    if ($SigningThumbprint) {
+        $signer = (Get-Command $SignTool -CommandType Application -ErrorAction Stop).Source
+    }
     if ($Repository) { $env:MITHRILZIP_RELEASE_REPOSITORY = $Repository }
     if (!$SkipBuild) {
         $arguments = @('build', '--release', '--locked')
@@ -26,7 +35,14 @@ try {
     $package = "dist\MithrilZip-v$version-win-x64"
     $engine = Join-Path $package 'engine'
     New-Item -ItemType Directory -Path $package, $engine -Force | Out-Null
-    Copy-Item -LiteralPath $binary.FullName -Destination (Join-Path $package 'MithrilZip.exe') -Force
+    $application = Join-Path $package 'MithrilZip.exe'
+    Copy-Item -LiteralPath $binary.FullName -Destination $application -Force
+    if ($SigningThumbprint) {
+        & $signer sign /sha1 $SigningThumbprint /fd SHA256 /tr $TimestampUrl.AbsoluteUri /td SHA256 $application
+        if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed for MithrilZip.exe.' }
+        & $signer verify /pa /tw $application
+        if ($LASTEXITCODE -ne 0) { throw 'Signature verification failed for MithrilZip.exe.' }
+    }
     Copy-Item -LiteralPath 'assets\mithrilzip.ico', 'assets\mithrilzip-rar.ico', 'README.md' -Destination $package -Force
     & (Join-Path $PSScriptRoot 'New-ArchiveIcons.ps1') -Package $package
     foreach ($file in '7z.exe', '7z.dll', 'License.txt', '7z2606-src.7z', 'DOC\copying.txt') {
@@ -40,10 +56,21 @@ try {
     $registryData = Join-Path $output 'explorer-entries.iss'
     $registryLines = @(& (Join-Path $PSScriptRoot 'Menu-Explorer.ps1') -Action InstallerEntries)
     [IO.File]::WriteAllLines($registryData, [string[]]$registryLines, [Text.UTF8Encoding]::new($true))
-    & $compiler "/DAppVersion=$version" "/DPayload=$payload" "/DRegistryData=$registryData" "/O$output" '/Q' 'integration\windows\MithrilZip.iss'
+    $setupArguments = @("/DAppVersion=$version", "/DPayload=$payload", "/DRegistryData=$registryData", "/O$output", '/Q')
+    if ($SigningThumbprint) {
+        $escapedSigner = $signer.Replace('$', '$$')
+        $escapedTimestamp = $TimestampUrl.AbsoluteUri.Replace('$', '$$')
+        $signingCommand = '$q{0}$q sign /sha1 {1} /fd SHA256 /tr $q{2}$q /td SHA256 $f' -f $escapedSigner, $SigningThumbprint, $escapedTimestamp
+        $setupArguments += @('/DSignArtifacts=1', "-sMithrilZipRelease=$signingCommand")
+    }
+    & $compiler @setupArguments 'integration\windows\MithrilZip.iss'
     if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
 
     $files = Get-Item -LiteralPath 'dist\MithrilZip-Setup-win-x64.exe'
+    if ($SigningThumbprint) {
+        & $signer verify /pa /tw $files.FullName
+        if ($LASTEXITCODE -ne 0) { throw 'Signature verification failed for the installer.' }
+    }
     $checksums = foreach ($file in $files) {
         '{0}  {1}' -f (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $file.Name
     }

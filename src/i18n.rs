@@ -117,6 +117,10 @@ fn system_language() -> Option<Lang> {
 }
 
 fn config() -> Option<PathBuf> {
+    settings_dir().map(|root| root.join("language"))
+}
+
+pub(crate) fn settings_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {
@@ -124,7 +128,7 @@ fn config() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
     }
-    .map(|root| root.join("MithrilZip").join("language"))
+    .map(|root| root.join("MithrilZip"))
 }
 
 #[cfg(test)]

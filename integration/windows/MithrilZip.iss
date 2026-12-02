@@ -12,6 +12,12 @@ es.ExplorerMenu=Añadir el submenú MithrilZip al Explorador
 ptbr.BatchSendTo=MithrilZip - Extrair em lote
 en.BatchSendTo=MithrilZip - Batch extract
 es.BatchSendTo=MithrilZip - Extraer en lote
+ptbr.QuickZipSendTo=MithrilZip - Compactar em ZIP
+en.QuickZipSendTo=MithrilZip - Compress to ZIP
+es.QuickZipSendTo=MithrilZip - Comprimir en ZIP
+ptbr.Quick7zSendTo=MithrilZip - Compactar em 7z
+en.Quick7zSendTo=MithrilZip - Compress to 7z
+es.Quick7zSendTo=MithrilZip - Comprimir en 7z
 
 [Setup]
 AppId={{D8CA96F3-C5FD-4482-96D8-A050B4DE7FCD}
@@ -39,6 +45,10 @@ AppMutex=Local\MithrilZip.Application
 SetupMutex=Local\MithrilZip.Setup
 ChangesAssociations=yes
 LanguageDetectionMethod=uilanguage
+#ifdef SignArtifacts
+SignTool=MithrilZipRelease
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
@@ -60,6 +70,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 Name: "{userprograms}\MithrilZip"; Filename: "{app}\MithrilZip.exe"; IconFilename: "{app}\mithrilzip.ico"
 Name: "{userdesktop}\MithrilZip"; Filename: "{app}\MithrilZip.exe"; IconFilename: "{app}\mithrilzip.ico"; Tasks: desktopicon
 Name: "{usersendto}\{cm:BatchSendTo}"; Filename: "{app}\MithrilZip.exe"; Parameters: "--extract-batch --"; IconFilename: "{app}\mithrilzip.ico"; Tasks: explorer
+Name: "{usersendto}\{cm:QuickZipSendTo}"; Filename: "{app}\MithrilZip.exe"; Parameters: "--quick-zip --"; IconFilename: "{app}\mithrilzip.ico"; Tasks: explorer
+Name: "{usersendto}\{cm:Quick7zSendTo}"; Filename: "{app}\MithrilZip.exe"; Parameters: "--quick-7z --"; IconFilename: "{app}\mithrilzip.ico"; Tasks: explorer
 
 [Run]
 Filename: "{app}\MithrilZip.exe"; Description: "MithrilZip"; Flags: nowait postinstall skipifsilent

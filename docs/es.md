@@ -12,4 +12,6 @@ Selecciona el submenú del Explorador durante la instalación. En Windows 11, ap
 
 A partir de la versión 0.3.4, el selector de idioma ofrece la opción **Del sistema** y el Explorador puede mostrar iconos por formato. El Explorador muestra estos iconos cuando MithrilZip es la aplicación predeterminada para ese formato.
 
+En la versión 0.4.0 puedes arrastrar varios archivos comprimidos o elegir **Extraer en lote**. Escoge un destino para que cada archivo se extraiga en su propia carpeta. El menú **Enviar a** del Explorador también ofrece extracción en lote y compresión rápida en ZIP y 7z.
+
 [Página del proyecto](https://rafaelsannn.github.io/MithrilZip/es.html) · [Português](pt-br.md) · [English](../README.md) · [Compilación y desarrollo](dev.md)

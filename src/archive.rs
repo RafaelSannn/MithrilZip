@@ -223,6 +223,13 @@ pub struct CreateOptions<'a> {
     pub headers: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct CreateSettings {
+    pub verify: bool,
+    pub solid: Option<bool>,
+    pub volume_bytes: Option<u64>,
+}
+
 pub fn parent(path: &str) -> &str {
     path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("")
 }
@@ -508,6 +515,18 @@ impl Engine {
         options: CreateOptions<'_>,
         cancel: &AtomicBool,
     ) -> Result<()> {
+        self.create_with_settings(target, sources, options, CreateSettings::default(), cancel)
+            .map(|_| ())
+    }
+
+    pub fn create_with_settings(
+        &self,
+        target: &Path,
+        sources: &[PathBuf],
+        options: CreateOptions<'_>,
+        settings: CreateSettings,
+        cancel: &AtomicBool,
+    ) -> Result<PathBuf> {
         validate_password(options.password)?;
         if options.password.is_some() && !options.format.password() {
             return Err(Error::new(
@@ -522,11 +541,28 @@ impl Engine {
         }
         let sources = inputs(sources, target)?;
         let stage = temporary(target.parent())?;
-        let include = write_list(stage.path(), sources.iter().map(String::as_str))?;
+        let list_dir = temporary(None)?;
+        let include = write_list(list_dir.path(), sources.iter().map(String::as_str))?;
         let name = target
             .file_name()
             .ok_or_else(|| Error::new("Missing destination file name."))?;
         let output = stage.path().join(name);
+        let volume_destination = if let Some(bytes) = settings.volume_bytes {
+            if bytes == 0 || !matches!(options.format.kind, "zip" | "7z") {
+                return Err(Error::new(
+                    "Split volumes require ZIP or 7z and a positive volume size.",
+                ));
+            }
+            let mut name = name.to_os_string();
+            name.push(".volumes");
+            let folder = target.with_file_name(name);
+            if fs::symlink_metadata(&folder).is_ok() {
+                return Err(Error::new("The volume output folder already exists."));
+            }
+            Some((folder, bytes))
+        } else {
+            None
+        };
         let inner = if options.format.wrapper.is_some() {
             stage.path().join("contents.tar")
         } else {
@@ -541,6 +577,14 @@ impl Engine {
         ];
         if options.format.password() {
             flags.push(arg(format!("-mx={}", options.level)));
+        }
+        if options.format.kind == "7z"
+            && let Some(solid) = settings.solid
+        {
+            flags.push(arg(if solid { "-ms=on" } else { "-ms=off" }));
+        }
+        if let Some((_, bytes)) = &volume_destination {
+            flags.push(arg(format!("-v{bytes}b")));
         }
         if options.password.is_some() {
             flags.push(arg("-p"));
@@ -570,9 +614,42 @@ impl Engine {
                 cancel,
             )?;
         }
+        let staged_archive = if volume_destination.is_some() {
+            let mut first = output.as_os_str().to_os_string();
+            first.push(".001");
+            PathBuf::from(first)
+        } else {
+            output
+        };
+        if settings.verify {
+            self.run(
+                "t",
+                &[
+                    arg("-y"),
+                    arg("--"),
+                    staged_archive.clone().into_os_string(),
+                ],
+                options.password,
+                None,
+                cancel,
+            )?;
+        }
         check(cancel)?;
-        move_new(&output, target)?;
-        Ok(())
+        if let Some((folder, _)) = volume_destination {
+            if !staged_archive.is_file() {
+                return Err(Error::new("The first split volume is missing."));
+            }
+            let first = folder.join(
+                staged_archive
+                    .file_name()
+                    .ok_or_else(|| Error::new("Invalid volume name."))?,
+            );
+            move_new(stage.path(), &folder)?;
+            Ok(first)
+        } else {
+            move_new(&staged_archive, target)?;
+            Ok(target.to_path_buf())
+        }
     }
 
     pub fn add(
@@ -765,6 +842,14 @@ impl Engine {
             return Ok(stdout.into_owned());
         }
         let stderr = String::from_utf8_lossy(&stderr);
+        if password.is_none()
+            && stderr.lines().any(|line| line.trim() == "Break signaled")
+            && stdout
+                .lines()
+                .any(|line| line.trim() == "Enter password (will not be echoed):")
+        {
+            return Err(Error::password());
+        }
         let details = format!("{stderr}\n{stdout}").to_ascii_lowercase();
         if [
             "wrong password",

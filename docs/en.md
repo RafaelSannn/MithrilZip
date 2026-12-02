@@ -25,6 +25,20 @@ Download and run the Windows x64 Setup, then open **MithrilZip** from Start. Sel
 - **Extract to a folder** creates a folder based on the archive name.
 - Use **Test integrity** if you only want to verify the archive or its password.
 
+## Extract several archives in 0.4.0
+
+Drag the archives into the app or click **Batch extract**. Choose an existing destination folder. MithrilZip validates each archive in temporary storage and publishes completed folders one at a time. **Skip archive** continues the queue when you choose to skip a password prompt.
+
+To start the same queue from a script, pass paths after `--`. Omit `--dest` to show the destination picker. `--threads` caps the threads requested from the engine for compatible formats. The report shows elapsed time per item.
+
+```powershell
+MithrilZip.exe --extract-batch --dest 'D:\Extracted' --threads 4 -- 'D:\Parts\Photos.zip' 'D:\Parts\Notes.7z'
+```
+
+Use **Send to → MithrilZip - Compress to ZIP** or **Compress to 7z** in File Explorer for one-click compression using the selected files. For a split archive, keep its volumes together and open `.001`.
+
+For unattended jobs, run `--batch-cli` with an explicit destination. The command exits with `0` on success, `1` if an archive failed, or `2` if the queue was canceled. Password-protected archives that require input can be resumed individually through the app. The output reports time spent listing, extracting and validating, and publishing each archive in milliseconds.
+
 ## Troubleshoot
 
 - **The Explorer submenu is missing.** Open **Show more options** on Windows 11. Run Setup again with the Explorer integration selected if the submenu is absent there.

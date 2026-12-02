@@ -204,3 +204,49 @@ fn batch_extracts_mixed_archives_without_overwriting_or_publishing_failures() {
     );
     assert_eq!(fs::read_dir(&destination).unwrap().count(), 4);
 }
+
+#[test]
+fn creates_and_verifies_zip_and_7z_volumes_before_publishing() {
+    use mithrilzip::archive::CreateSettings;
+
+    let engine = engine();
+    let cancel = AtomicBool::new(false);
+    let work = temporary(None).unwrap();
+    let source = work.path().join("media.bin");
+    let bytes = vec![42; 12_000];
+    fs::write(&source, &bytes).unwrap();
+    for format in [FORMATS[0], FORMATS[1]] {
+        let target = work.path().join(format!("session.{}", format.suffix));
+        let first = engine
+            .create_with_settings(
+                &target,
+                std::slice::from_ref(&source),
+                CreateOptions {
+                    format,
+                    level: 0,
+                    password: None,
+                    headers: false,
+                },
+                CreateSettings {
+                    verify: true,
+                    solid: Some(false),
+                    volume_bytes: Some(4_096),
+                },
+                &cancel,
+            )
+            .unwrap();
+        let folder = first.parent().unwrap();
+        assert_eq!(
+            folder.file_name().unwrap().to_string_lossy(),
+            format!("session.{}.volumes", format.suffix)
+        );
+        assert!(!target.exists());
+        assert!(fs::read_dir(folder).unwrap().count() >= 3);
+        let archive = engine.open(&first, None, &cancel).unwrap();
+        let output = temporary(None).unwrap();
+        engine
+            .extract(&archive, output.path(), None, None, &cancel)
+            .unwrap();
+        assert_eq!(fs::read(output.path().join("media.bin")).unwrap(), bytes);
+    }
+}

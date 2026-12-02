@@ -1,10 +1,13 @@
 use crate::{i18n::Lang, platform};
 use eframe::egui::{self, Color32, Key, RichText, Vec2};
-use mithrilzip::archive::{self, Archive, CreateOptions, Engine, Error, FORMATS, Result};
+use mithrilzip::archive::{
+    self, Archive, CreateOptions, CreateSettings, Engine, Error, FORMATS, Result,
+};
 use mithrilzip::batch::{self, extraction_name};
 use std::{
     collections::{BTreeSet, VecDeque},
     ffi::OsString,
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -39,6 +42,7 @@ pub(crate) enum Launch {
     Test(PathBuf),
     Hash(PathBuf),
     Add(Vec<PathBuf>),
+    QuickCreate(Vec<PathBuf>, usize),
     Batch(BatchRequest),
     Error(String),
 }
@@ -103,6 +107,80 @@ impl BatchRequest {
     }
 }
 
+pub(crate) fn run_batch_cli(args: impl Iterator<Item = OsString>) -> i32 {
+    static STOP: AtomicBool = AtomicBool::new(false);
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, System::Console::*};
+        unsafe extern "system" fn on_console_event(event: u32) -> i32 {
+            if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
+                STOP.store(true, Ordering::Relaxed);
+                1
+            } else {
+                0
+            }
+        }
+        // Prefer inherited redirections. A GUI-subsystem executable may need its parent's console.
+        unsafe {
+            let stdout = GetStdHandle(STD_OUTPUT_HANDLE);
+            let stderr = GetStdHandle(STD_ERROR_HANDLE);
+            if (stdout.is_null() || stdout == INVALID_HANDLE_VALUE)
+                && (stderr.is_null() || stderr == INVALID_HANDLE_VALUE)
+            {
+                AttachConsole(ATTACH_PARENT_PROCESS);
+            }
+            SetConsoleCtrlHandler(Some(on_console_event), 1);
+        }
+    }
+
+    let result = (|| -> Result<i32> {
+        let request = BatchRequest::parse(args)?;
+        let destination = request
+            .destination
+            .ok_or_else(|| Error::new("--batch-cli requires --dest."))?
+            .canonicalize()?;
+        if !destination.is_dir() {
+            return Err(Error::new("Choose an existing destination folder."));
+        }
+        let engine =
+            Engine::discover()?.with_extract_threads(batch::thread_budget(request.threads));
+        let mut seen = BTreeSet::new();
+        let mut failed = false;
+        for path in request
+            .paths
+            .into_iter()
+            .filter(|path| seen.insert(path.clone()))
+        {
+            match batch::extract_archive(&engine, &path, &destination, None, &STOP) {
+                Ok(output) => {
+                    let _ = writeln!(
+                        std::io::stdout().lock(),
+                        "OK\t{}\t{}\t{}\t{:?}",
+                        output.list_time.as_millis(),
+                        output.extract_time.as_millis(),
+                        output.publish_time.as_millis(),
+                        output.destination
+                    );
+                }
+                Err(error) if error.canceled => return Ok(2),
+                Err(error) => {
+                    failed = true;
+                    let _ = writeln!(std::io::stderr().lock(), "ERROR\t{path:?}\t{error}");
+                }
+            }
+        }
+        Ok(if STOP.load(Ordering::Relaxed) {
+            2
+        } else {
+            i32::from(failed)
+        })
+    })();
+    result.unwrap_or_else(|error| {
+        let _ = writeln!(std::io::stderr().lock(), "{error}");
+        1
+    })
+}
+
 impl Launch {
     pub fn parse(mut args: impl Iterator<Item = OsString>) -> Self {
         let Some(first) = args.next() else {
@@ -110,6 +188,14 @@ impl Launch {
         };
         if first == "--add" {
             return Self::Add(args.map(PathBuf::from).collect());
+        }
+        if first == "--quick-zip" || first == "--quick-7z" {
+            let format = usize::from(first == "--quick-7z");
+            let paths = args
+                .skip_while(|arg| arg == "--")
+                .map(PathBuf::from)
+                .collect();
+            return Self::QuickCreate(paths, format);
         }
         if first == "--extract-batch" {
             return match BatchRequest::parse(args) {
@@ -227,7 +313,7 @@ impl Task {
         match self {
             Self::Open { path, .. } => Ok(Answer::Opened(engine.open(path, password, cancel)?)),
             Self::Create { path, form } => {
-                engine.create(
+                let output = engine.create_with_settings(
                     path,
                     &form.paths,
                     CreateOptions {
@@ -236,10 +322,16 @@ impl Task {
                         password,
                         headers: form.headers,
                     },
+                    CreateSettings {
+                        verify: form.verify,
+                        solid: form.solid,
+                        volume_bytes: (form.volume_mib > 0)
+                            .then_some(u64::from(form.volume_mib) * 1024 * 1024),
+                    },
                     cancel,
                 )?;
                 Ok(Answer::Opened(engine.open(
-                    path,
+                    &output,
                     password,
                     &AtomicBool::new(false),
                 )?))
@@ -353,6 +445,10 @@ struct Sources {
     password: String,
     again: String,
     headers: bool,
+    verify: bool,
+    solid: Option<bool>,
+    volume_mib: u32,
+    profile_status: Option<bool>,
     adding: bool,
 }
 
@@ -365,8 +461,59 @@ impl Sources {
             password: String::new(),
             again: String::new(),
             headers: false,
+            verify: false,
+            solid: None,
+            volume_mib: 0,
+            profile_status: None,
             adding,
         }
+    }
+
+    fn save_profile(&self) -> Option<()> {
+        let dir = crate::i18n::settings_dir()?;
+        std::fs::create_dir_all(&dir).ok()?;
+        let mut file = tempfile::NamedTempFile::new_in(&dir).ok()?;
+        writeln!(
+            file,
+            "{} {} {} {} {}",
+            FORMATS[self.format].suffix,
+            self.level,
+            self.verify,
+            self.solid
+                .map_or("auto", |value| if value { "on" } else { "off" }),
+            self.volume_mib
+        )
+        .ok()?;
+        file.persist(dir.join("compression-profile")).ok()?;
+        Some(())
+    }
+
+    fn load_profile(&mut self) -> Option<()> {
+        let file = crate::i18n::settings_dir()?.join("compression-profile");
+        let settings = std::fs::read_to_string(file).ok()?;
+        let [suffix, level, verify, solid, volume] = settings
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .try_into()
+            .ok()?;
+        let format = FORMATS.iter().position(|format| format.suffix == suffix)?;
+        let level = level.parse::<u8>().ok().filter(|level| *level <= 9)?;
+        let volume = volume
+            .parse::<u32>()
+            .ok()
+            .filter(|volume| *volume <= 1_048_576)?;
+        let solid = match solid {
+            "auto" => None,
+            "on" => Some(true),
+            "off" => Some(false),
+            _ => return None,
+        };
+        self.verify = verify.parse().ok()?;
+        self.format = format;
+        self.level = level;
+        self.solid = solid;
+        self.volume_mib = volume;
+        Some(())
     }
 }
 
@@ -383,7 +530,12 @@ enum Sheet {
     },
     Delete(Vec<usize>),
     OpenProgram(usize),
-    Hash(String),
+    Hash {
+        digest: String,
+        expected: String,
+        file: String,
+        import_failed: bool,
+    },
     Error(String),
 }
 
@@ -492,6 +644,7 @@ impl Desktop {
             Some(Launch::Add(paths)) => {
                 self.sheet = Some(Sheet::Sources(Sources::new(paths, false)))
             }
+            Some(Launch::QuickCreate(paths, format)) => self.quick_create(ctx, paths, format),
             Some(Launch::Batch(request)) if request.destination.is_some() => {
                 self.start_batch(ctx, request)
             }
@@ -499,6 +652,41 @@ impl Desktop {
             Some(Launch::Error(detail)) => self.error(Error::new(detail)),
             _ => {}
         }
+    }
+
+    fn quick_create(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, format: usize) {
+        let Some(first) = paths.first() else {
+            self.error(Error::new("Select at least one item to compress."));
+            return;
+        };
+        let first = match std::path::absolute(first) {
+            Ok(path) => path,
+            Err(error) => {
+                self.error(error.into());
+                return;
+            }
+        };
+        let Some(parent) = first.parent() else {
+            self.error(Error::new("Choose files or folders inside a drive."));
+            return;
+        };
+        let stem = if paths.len() == 1 {
+            if first.is_dir() {
+                file_name(&first)
+            } else {
+                extraction_name(&first)
+            }
+        } else {
+            parent.file_name().map_or_else(
+                || "archive".into(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+        };
+        let suffix = FORMATS[format].suffix;
+        let path = parent.join(format!("{stem}.{suffix}"));
+        let mut form = Sources::new(paths, false);
+        form.format = format;
+        self.start(ctx, Task::Create { path, form }, None);
     }
 
     fn start_batch(&mut self, ctx: &egui::Context, request: BatchRequest) {
@@ -713,7 +901,12 @@ impl Desktop {
                         "SHA-256 calculado",
                     )
                     .into();
-                self.sheet = Some(Sheet::Hash(digest));
+                self.sheet = Some(Sheet::Hash {
+                    digest,
+                    expected: String::new(),
+                    file: file_name(task.path()),
+                    import_failed: false,
+                });
             }
             Answer::Extracted(folder) => {
                 self.output = Some(folder);
@@ -1635,6 +1828,57 @@ impl Desktop {
                             }
                         }
                     }
+                    if !form.adding {
+                        ui.collapsing(lang.text("Opções avançadas", "Advanced options", "Opciones avanzadas"), |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button(lang.text("ZIP rápido", "Fast ZIP", "ZIP rápido")).clicked() {
+                                    form.format = 0;
+                                    form.level = 1;
+                                    form.solid = None;
+                                    form.volume_mib = 0;
+                                }
+                                if ui.button(lang.text("7z compacto", "Compact 7z", "7z compacto")).clicked() {
+                                    form.format = 1;
+                                    form.level = 9;
+                                    form.solid = Some(true);
+                                    form.volume_mib = 0;
+                                }
+                                if ui.button(lang.text("Salvar perfil", "Save profile", "Guardar perfil")).clicked() {
+                                    form.profile_status = Some(form.save_profile().is_some());
+                                }
+                                if ui.button(lang.text("Carregar perfil", "Load profile", "Cargar perfil")).clicked() {
+                                    form.profile_status = Some(form.load_profile().is_some());
+                                }
+                            });
+                            if let Some(ok) = form.profile_status {
+                                ui.label(if ok { lang.text("Perfil aplicado ao comando.", "Profile action completed.", "Acción del perfil completada.") }
+                                    else { lang.text("Não foi possível acessar o perfil.", "Could not access the profile.", "No se pudo acceder al perfil.") });
+                            }
+                            ui.checkbox(&mut form.verify, lang.text("Testar após criar", "Test after creating", "Probar después de crear"));
+                            if FORMATS[form.format].kind == "7z" {
+                                let auto = lang.text("Automático", "Automatic", "Automático");
+                                let on = lang.text("Ligado", "On", "Activado");
+                                let off = lang.text("Desligado", "Off", "Desactivado");
+                                egui::ComboBox::from_id_salt("solid-mode")
+                                    .selected_text(if let Some(solid) = form.solid { if solid { on } else { off } } else { auto })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut form.solid, None, auto);
+                                        ui.selectable_value(&mut form.solid, Some(true), on);
+                                        ui.selectable_value(&mut form.solid, Some(false), off);
+                                    });
+                                ui.label(lang.text("Modo sólido (7z)", "Solid mode (7z)", "Modo sólido (7z)"));
+                            }
+                            if matches!(FORMATS[form.format].kind, "zip" | "7z") {
+                                ui.horizontal(|ui| {
+                                    ui.label(lang.text("Tamanho do volume", "Volume size", "Tamaño del volumen"));
+                                    ui.add(egui::DragValue::new(&mut form.volume_mib).range(0..=1_048_576).suffix(" MiB"));
+                                    ui.label(lang.text("0 para arquivo único", "0 for a single file", "0 para un solo archivo"));
+                                });
+                            } else {
+                                form.volume_mib = 0;
+                            }
+                        });
+                    }
                     let mismatch = !form.adding
                         && FORMATS[form.format].password()
                         && form.password != form.again;
@@ -1825,9 +2069,26 @@ impl Desktop {
                         }
                     });
                 }
-                Sheet::Hash(digest) => {
+                Sheet::Hash { digest, expected, file, import_failed } => {
                     ui.heading("SHA-256");
                     ui.code(digest.as_str());
+                    ui.add(egui::TextEdit::singleline(expected).hint_text(lang.text(
+                        "Cole o SHA-256 esperado", "Paste the expected SHA-256", "Pega el SHA-256 esperado",
+                    )).desired_width(f32::INFINITY));
+                    if !expected.trim().is_empty() {
+                        let input = expected.trim();
+                        let message = if !is_sha256(input) {
+                            lang.text("Use 64 dígitos hexadecimais.", "Enter 64 hexadecimal digits.", "Introduce 64 dígitos hexadecimales.")
+                        } else if input.eq_ignore_ascii_case(digest) {
+                            lang.text("SHA-256 confere", "SHA-256 matches", "SHA-256 coincide")
+                        } else {
+                            lang.text("SHA-256 diferente", "SHA-256 mismatch", "SHA-256 distinto")
+                        };
+                        ui.label(message);
+                    }
+                    if *import_failed {
+                        ui.label(lang.text("O arquivo não contém um SHA-256 para este pacote.", "The file has no SHA-256 for this archive.", "El archivo no contiene un SHA-256 para este paquete."));
+                    }
                     ui.horizontal(|ui| {
                         close = ui.button(lang.text("Fechar", "Close", "Cerrar")).clicked();
                         if ui
@@ -1835,6 +2096,16 @@ impl Desktop {
                             .clicked()
                         {
                             ctx.copy_text(digest.clone());
+                        }
+                        if ui.button(lang.text("Abrir checksums…", "Open checksums…", "Abrir checksums…")).clicked()
+                            && let Some(path) = rfd::FileDialog::new().pick_file()
+                        {
+                            if let Some(hash) = load_sha256(&path, file) {
+                                *expected = hash;
+                                *import_failed = false;
+                            } else {
+                                *import_failed = true;
+                            }
                         }
                     });
                 }
@@ -2061,6 +2332,41 @@ fn file_name(path: &Path) -> String {
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
         .into_owned()
+}
+
+fn is_sha256(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn load_sha256(path: &Path, file: &str) -> Option<String> {
+    use std::io::Read;
+    let mut contents = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(65_537)
+        .read_to_string(&mut contents)
+        .ok()?;
+    if contents.len() > 65_536 {
+        return None;
+    }
+    let contents = contents.trim_start_matches('\u{feff}').trim();
+    if is_sha256(contents) {
+        return Some(contents.to_owned());
+    }
+    contents.lines().find_map(|line| {
+        let (hash, name) = line.trim_start().split_once(char::is_whitespace)?;
+        let name = name
+            .trim_start()
+            .trim_start_matches('*')
+            .strip_prefix("./")
+            .unwrap_or_else(|| name.trim_start().trim_start_matches('*'));
+        let same = if cfg!(windows) {
+            name.eq_ignore_ascii_case(file)
+        } else {
+            name == file
+        };
+        (is_sha256(hash) && same).then(|| hash.to_owned())
+    })
 }
 fn is_archive_path(path: &Path) -> bool {
     let extension = path

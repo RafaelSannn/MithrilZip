@@ -142,6 +142,35 @@ jobs:
           }
           & (Join-Path $installDir 'engine\7z.exe') i | Out-Null
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $sendTo = [Environment]::GetFolderPath([Environment+SpecialFolder]::SendTo)
+          $expectedShortcuts = @('--extract-batch --', '--quick-zip --', '--quick-7z --')
+          $shell = New-Object -ComObject WScript.Shell
+          $shortcuts = Get-ChildItem -LiteralPath $sendTo -Filter 'MithrilZip - *.lnk' | ForEach-Object {
+            $shell.CreateShortcut($_.FullName)
+          }
+          foreach ($parameters in $expectedShortcuts) {
+            if (!($shortcuts | Where-Object { $_.TargetPath -eq $exe -and $_.Arguments -eq $parameters })) {
+              throw "Missing Send to shortcut for $parameters."
+            }
+          }
+          $sample = Join-Path $env:RUNNER_TEMP 'batch-fixture'
+          $destination = Join-Path $sample 'Extracted Files'
+          New-Item -ItemType Directory -Path $destination -Force | Out-Null
+          $source = Join-Path $sample 'notes.txt'
+          Set-Content -LiteralPath $source -Value 'MithrilZip batch fixture'
+          $sampleZip = Join-Path $sample 'Example Archive.zip'
+          $sample7z = Join-Path $sample 'Example Archive.7z'
+          $sevenZip = Join-Path $installDir 'engine\7z.exe'
+          & $sevenZip a -tzip -- $sampleZip $source | Out-Null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $sevenZip a -t7z -- $sample7z $source | Out-Null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $batchArguments = @('--batch-cli', '--dest', ('"{0}"' -f $destination), '--threads', '2', '--', ('"{0}"' -f $sampleZip), ('"{0}"' -f $sample7z))
+          $batch = Start-Process -FilePath $exe -ArgumentList $batchArguments -WindowStyle Hidden -Wait -PassThru
+          if ($batch.ExitCode -ne 0 -or !(Test-Path -LiteralPath (Join-Path $destination 'Example Archive\notes.txt')) -or
+              !(Test-Path -LiteralPath (Join-Path $destination 'Example Archive (2)\notes.txt'))) {
+            throw 'Unattended batch extraction failed.'
+          }
       - uses: actions/upload-artifact@v6
         with:
           name: windows-x64-release
@@ -149,6 +178,12 @@ jobs:
           path: |
             dist/MithrilZip-Setup-win-x64.exe
             dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v6
+        if: env.RELEASE_TAG == ''
+        with:
+          name: windows-x64-test-app
+          if-no-files-found: error
+          path: dist/MithrilZip-v*-win-x64/MithrilZip.exe
 
   publish:
     if: github.ref_type == 'tag' || inputs.release_tag != ''

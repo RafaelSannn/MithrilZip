@@ -18,9 +18,13 @@ A versão instalada consulta a última release estável do repositório oficial 
 
 Abra o **MithrilZip** no menu Iniciar ou escolha-o em **Abrir com** para os formatos disponíveis.
 
+![MithrilZip em português com um ZIP de demonstração aberto e um item selecionado](media/app-pt-br.jpg)
+
 Para ver o ícone RAR nos arquivos `.rar`, escolha o MithrilZip como aplicativo padrão para esse formato. O aplicativo padrão pode ser alterado em **Abrir com → Escolher outro aplicativo** ou nas **Configurações** do Windows.
 
 A partir da versão 0.3.4, o seletor de idioma oferece a opção **Do sistema** e o Explorer pode exibir miniaturas por formato. Para arquivos associados a uma versão anterior do MithrilZip, selecione o aplicativo novamente nas configurações do Windows se o ícone genérico ainda aparecer.
+
+Na 0.4.0, arraste vários arquivos compactados ou clique em **Extrair em lote**. Escolha a pasta de destino uma vez. Cada pacote recebe uma pasta própria e o resumo mostra erros e tempos de extração. No Explorer, as opções de lote, ZIP e 7z aparecem em **Enviar para** quando a integração está ativa.
 
 | Função | Onde encontrar |
 | --- | --- |

@@ -20,6 +20,8 @@ The installed app checks GitHub for a newer stable release when it opens. It dow
 2. Select the files or folders you need and press `Ctrl+C`. Wait for the status bar to confirm the copy.
 3. Open the destination folder in File Explorer and press `Ctrl+V`.
 
+![MithrilZip in English with a sample ZIP open and the extraction tools visible](docs/media/app-en.jpg)
+
 MithrilZip prepares the selected items in a temporary folder. A file copied from a subfolder lands directly in the destination. A selected folder keeps its internal structure. File Explorer handles paste conflicts.
 
 | Task | Where to find it |
@@ -37,6 +39,13 @@ MithrilZip prepares the selected items in a temporary folder. A file copied from
 Select **Add the MithrilZip submenu to Explorer** in Setup. On Windows 11, right-click an archive and choose **Show more options** or press `Shift+F10`. The submenu provides **Open archive**, **Test integrity**, **SHA-256**, and extraction commands. **Extract here (smart)** extracts a single top-level item directly and creates a named folder for an archive with several top-level items.
 
 **Compress with MithrilZip…** appears separately for files and folders. **Open with** lets you open supported files or choose MithrilZip as the default for a format. Explorer uses MithrilZip file-type icons when it uses its association. [Windows file associations](https://learn.microsoft.com/en-us/windows/win32/shell/fa-file-types)
+
+## Batch extraction and advanced options in 0.4.0
+
+- Drag several archives into MithrilZip or click **Batch extract**. Choose the destination once. Each archive goes into a separate folder, with numbered names for collisions. The queue continues after individual failures and reports the result of each archive.
+- In Explorer, select several archive files and use **Show more options → Send to → MithrilZip - Batch extract**. The same menu offers quick ZIP and 7z creation for selected files and folders.
+- In **Create archive → Advanced options**, reuse compression settings, choose solid mode for 7z, split ZIP or 7z into volumes, and test a new archive before publishing it to the destination. Split volumes are kept together in a `.volumes` folder. Open the `.001` file first.
+- In the **SHA-256** dialog, paste an expected digest or open a checksum file to verify the archive.
 
 ## Formats and passwords
 

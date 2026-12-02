@@ -71,7 +71,17 @@ Open **Actions → Release Windows → Run workflow**. Leave the tag field blank
 
 To publish, update `Cargo.toml` and `Cargo.lock` to the same stable version and push a matching tag such as `v0.3.4`. An existing release tag can also be supplied through **Run workflow**. The workflow audits Rust dependencies, runs the tests, installs the package in a test directory, checks Explorer associations and file icons, and starts the bundled 7-Zip. After those checks pass, the publish job uploads the installer and checksum. [GitHub release CLI](https://cli.github.com/manual/gh_release_create)
 
-The updater verifies HTTPS downloads using the digest in the official release metadata. The Windows installer currently has no Authenticode signature. Close all MithrilZip windows before an update can replace the running executable.
+The updater verifies HTTPS downloads using the digest in the official release metadata. Close all MithrilZip windows before an update can replace the running executable.
+
+### Authenticode signing
+
+On a Windows signing machine with the Windows SDK and a trusted code-signing certificate in the current user's certificate store, pass the certificate thumbprint and the issuer's HTTPS RFC 3161 timestamp URL.
+
+```powershell
+.\scripts\Empacotar-Windows.ps1 -SigningThumbprint $publisherThumbprint -TimestampUrl $publisherTimestampUrl
+```
+
+The script signs and verifies the app before packaging. Inno Setup signs the installer and uninstaller. The script verifies the final Setup before writing its checksum. The public release workflow currently runs without a signing identity. Keep the private key on the signing device or with its managed provider. [SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool) · [Inno Setup signing](https://jrsoftware.org/inno-setup/documentation/topic_setup_signtool.htm)
 
 GitHub Pages serves `docs/index.html` in English from `main` and the `/docs` directory. Portuguese and Spanish have dedicated pages. [GitHub Pages publishing sources](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
@@ -89,7 +99,6 @@ A future test release can use a version such as `0.4.0-beta.1`. The integrated u
 
 ## Roadmap
 
-- Batch Explorer actions for creating a single archive from several selections or extracting several archives in one operation.
-- Integration with the first level of the Windows 11 context menu.
-- Authenticode signing for the Windows executable and installer.
+- Integration with the first level of the Windows 11 context menu, using the same batch commands as the Send to shortcuts. [Windows Explorer package integration](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/integrate-packaged-app-with-file-explorer)
+- Sign public releases through a trusted signing identity in the release workflow.
 - Official Linux packages and automated testing for Linux desktop integration.
