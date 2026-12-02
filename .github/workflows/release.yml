@@ -26,6 +26,7 @@ jobs:
     runs-on: windows-2025
     env:
       MITHRILZIP_RELEASE_REPOSITORY: ${{ github.repository }}
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v6
         with:
@@ -50,9 +51,9 @@ jobs:
         shell: pwsh
         run: |
           $env:MITHRILZIP_7ZIP = (Resolve-Path .\.tools\7zip\7z.exe).Path
-          cargo test --locked
+          cargo test --locked --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          .\scripts\Empacotar-Windows.ps1
+          .\scripts\Empacotar-Windows.ps1 -Target x86_64-pc-windows-msvc
       - uses: actions/upload-artifact@v6
         with:
           name: windows-x64-release
