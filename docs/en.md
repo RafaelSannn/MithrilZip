@@ -37,7 +37,7 @@ MithrilZip.exe --extract-batch --dest 'D:\Extracted' --threads 4 -- 'D:\Parts\Ph
 
 Use **Send to → MithrilZip - Compress to ZIP** or **Compress to 7z** in File Explorer for one-click compression using the selected files. For a split archive, keep its volumes together and open `.001`.
 
-For unattended jobs, run `--batch-cli` with an explicit destination. The command exits with `0` on success, `1` if an archive failed, or `2` if the queue was canceled. Password-protected archives that require input can be resumed individually through the app. The output reports time spent listing, extracting and validating, and publishing each archive in milliseconds.
+For unattended jobs, run `--batch-cli` with an explicit destination. The command exits with `0` on success, `1` if an archive failed, or `2` if the queue was canceled. Password-protected archives that require input can be retried in the app. The output reports time spent listing, extracting and validating, and publishing each archive in milliseconds.
 
 ## Troubleshoot
 

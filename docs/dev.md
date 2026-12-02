@@ -91,16 +91,16 @@ The benchmark script creates synthetic ZIP and 7z archives, alternates the order
 .\scripts\Measure-Extraction.ps1 -MithrilZip $installedApp -SevenZip $bundledEngine -Runs 3 -Threads 2
 ```
 
-Pass installed executables in `-NanaZip` and `-WinRAR` to add those tools to the same run. The benchmark measures wall time on the current disk and test corpus. For product-wide performance claims, repeat on representative archives, storage devices, and CPU configurations.
+Pass installed executables in `-NanaZip` and `-WinRAR` to add those tools to the same run. The benchmark measures wall time and peak committed memory on the current disk and test corpus. Memory readings cover the job's processes when Windows grants job assignment. For product-wide performance claims, repeat on representative archives, storage devices, and CPU configurations.
 
-The initial Windows x64 run used a synthetic corpus with 257 files, including a 64 MiB file. The numbers below are medians of three runs per format with two threads requested. Verification hashes were measured outside the timed interval.
+The initial Windows x64 run used a synthetic corpus with 257 files, including a 64 MiB file. The table uses the median time and highest peak commit of three runs per format with two threads requested. Verification hashes were measured outside the timed interval.
 
-| Extractor | ZIP | 7z |
-| --- | ---: | ---: |
-| MithrilZip 0.4.0 | 261 ms | 270 ms |
-| 7-Zip 26.06 | 147 ms | 154 ms |
-| NanaZip 7.0 | 154 ms | 163 ms |
-| WinRAR 7.23 | 480 ms | 1,200 ms |
+| Extractor | ZIP time | ZIP peak commit | 7z time | 7z peak commit |
+| --- | ---: | ---: | ---: | ---: |
+| MithrilZip 0.4.0 | 259 ms | 5.9 MiB | 262 ms | 53.7 MiB |
+| 7-Zip 26.06 | 146 ms | 3.8 MiB | 157 ms | 51.6 MiB |
+| NanaZip 7.0 | 157 ms | 4.2 MiB | 161 ms | 52.0 MiB |
+| WinRAR 7.23 | 460 ms | 8.1 MiB | 398 ms | 105.0 MiB |
 
 The MithrilZip measurements include archive listing, staged extraction, validation, and publishing. The baseline makes those additional stages measurable. All four tools produced the expected files for both formats.
 

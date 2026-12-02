@@ -18,6 +18,56 @@ $extractors = @(
 if ($NanaZip) { $extractors += @{ Name = 'NanaZip'; Executable = (Resolve-Path -LiteralPath $NanaZip).ProviderPath } }
 if ($WinRAR) { $extractors += @{ Name = 'WinRAR'; Executable = (Resolve-Path -LiteralPath $WinRAR).ProviderPath } }
 
+if (!('MithrilZipBenchmarkJob' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public sealed class MithrilZipBenchmarkJob : IDisposable {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BasicLimits {
+        public long ProcessTime, JobTime;
+        public uint Flags;
+        public UIntPtr MinWorkingSet, MaxWorkingSet;
+        public uint ProcessLimit;
+        public UIntPtr Affinity;
+        public uint Priority, SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoCounters {
+        public ulong Reads, Writes, Other, ReadBytes, WriteBytes, OtherBytes;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ExtendedLimits {
+        public BasicLimits Basic;
+        public IoCounters Io;
+        public UIntPtr ProcessLimit, JobLimit, PeakProcessMemory, PeakJobMemory;
+    }
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode)]
+    private static extern IntPtr CreateJobObject(IntPtr attributes, string name);
+    [DllImport("kernel32.dll")]
+    private static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    [DllImport("kernel32.dll")]
+    private static extern bool QueryInformationJobObject(IntPtr job, int infoClass, out ExtendedLimits limits, uint size, IntPtr returnedLength);
+    [DllImport("kernel32.dll")]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    private IntPtr handle;
+    public MithrilZipBenchmarkJob(IntPtr process) {
+        handle = CreateJobObject(IntPtr.Zero, null);
+        if (handle != IntPtr.Zero && !AssignProcessToJobObject(handle, process)) Dispose();
+    }
+    public double? PeakCommitMiB() {
+        if (handle == IntPtr.Zero || !QueryInformationJobObject(handle, 9, out var limits, (uint)Marshal.SizeOf<ExtendedLimits>(), IntPtr.Zero)) return null;
+        return Math.Round(limits.PeakJobMemory.ToUInt64() / 1048576.0, 1);
+    }
+    public void Dispose() {
+        if (handle != IntPtr.Zero) { CloseHandle(handle); handle = IntPtr.Zero; }
+    }
+}
+'@
+}
+
 function Invoke-BenchmarkProcess([string]$Executable, [string[]]$Arguments) {
     $info = [Diagnostics.ProcessStartInfo]::new($Executable)
     $info.UseShellExecute = $false
@@ -28,7 +78,9 @@ function Invoke-BenchmarkProcess([string]$Executable, [string[]]$Arguments) {
     foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $process = [Diagnostics.Process]::Start($info)
+    $job = $null
     try {
+        $job = [MithrilZipBenchmarkJob]::new($process.Handle)
         $output = $process.StandardOutput.ReadToEndAsync()
         $errors = $process.StandardError.ReadToEndAsync()
         if (!$process.WaitForExit(30000)) {
@@ -40,8 +92,9 @@ function Invoke-BenchmarkProcess([string]$Executable, [string[]]$Arguments) {
         if ($process.ExitCode -ne 0) {
             throw "$Executable exited with $($process.ExitCode). $($errors.GetAwaiter().GetResult()) $($output.GetAwaiter().GetResult())"
         }
-        [pscustomobject]@{ WallMs = [Math]::Round($timer.Elapsed.TotalMilliseconds, 1); Output = $output.GetAwaiter().GetResult() }
+        [pscustomobject]@{ WallMs = [Math]::Round($timer.Elapsed.TotalMilliseconds, 1); PeakCommitMiB = $job.PeakCommitMiB(); Output = $output.GetAwaiter().GetResult() }
     } finally {
+        if ($job) { $job.Dispose() }
         $process.Dispose()
     }
 }
@@ -91,7 +144,7 @@ try {
                         throw "$($extractor.Name) did not restore the expected contents of $($item.Name)."
                     }
                 }
-                [pscustomobject]@{ Format = $format; Run = $run; Extractor = $extractor.Name; Threads = $Threads; WallMs = $measure.WallMs; Files = $extracted.Count }
+                [pscustomobject]@{ Format = $format; Run = $run; Extractor = $extractor.Name; Threads = $Threads; WallMs = $measure.WallMs; PeakCommitMiB = $measure.PeakCommitMiB; Files = $extracted.Count }
             }
         }
     }
