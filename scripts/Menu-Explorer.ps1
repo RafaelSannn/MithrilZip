@@ -76,6 +76,7 @@ if ($Action -eq 'InstallerEntries') {
         foreach ($entry in $translations.GetEnumerator()) {
             'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "MUIVerb"; ValueData: "{1}"; Flags: uninsdeletekey; Tasks: explorer; Languages: {2}' -f $key, $entry.Value[7], $locale[$entry.Key]
         }
+        'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "Icon"; ValueData: "{{app}}\mithrilzip.ico"; Tasks: explorer' -f $key
         'Root: HKCU; Subkey: "{0}\command"; ValueType: string; ValueData: """{{app}}\MithrilZip.exe"" --add ""%1"""; Tasks: explorer' -f $key
     }
     return
