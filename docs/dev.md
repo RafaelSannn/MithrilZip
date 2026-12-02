@@ -62,3 +62,15 @@ Antes de publicar, a máquina virtual Windows do GitHub Actions executa o `cargo
 Para executar a publicação de uma tag existente, abra o workflow **Release Windows** na aba **Actions** e acione **Run workflow**, informando `release_tag`.
 
 A atualização usa HTTPS e confia na release do repositório incorporado ao binário. O SHA-256 verifica a integridade do arquivo via metadados da mesma origem. A compilação atual gera um instalador sem assinatura Authenticode. O instalador espera o processo sair e, se outra instância continuar aberta, o Windows mantém a instalação anterior em uso para a próxima tentativa.
+
+## Versionamento
+
+O MithrilZip usa `MAIOR.MENOR.CORREÇÃO` e adota a seguinte convenção durante a série `0.x`. [Versionamento semântico](https://semver.org/)
+
+| Exemplo | Quando usar |
+| --- | --- |
+| `0.3.3` e `0.3.4` | Correções de estabilidade, segurança, interface, traduções e instalação dentro da mesma série. |
+| `0.4.0` | Nova função principal, como compactar uma seleção múltipla em um único arquivo ou extrair vários pacotes em lote. |
+| `1.0.0` | Primeiro marco de compatibilidade estável para o instalador, a atualização e os comandos documentados. |
+
+Uma futura versão de testes pode usar `0.4.0-beta.1`. O atualizador integrado acompanha as releases estáveis. Cada instalador publicado fica associado à sua própria tag.
