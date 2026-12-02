@@ -1711,7 +1711,7 @@ dependencies = [
 
 [[package]]
 name = "mithrilzip"
-version = "0.3.2"
+version = "0.3.3"
 dependencies = [
  "clipboard-win",
  "eframe",

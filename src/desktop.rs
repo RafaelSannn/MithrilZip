@@ -273,6 +273,7 @@ impl Sources {
 }
 
 enum Sheet {
+    About,
     Sources(Sources),
     Password {
         task: Task,
@@ -762,6 +763,12 @@ impl Desktop {
                 if let Some(updater) = &mut self.updater {
                     updater.ui(ui, ctx, self.lang);
                 }
+                if ui
+                    .button(self.text("Sobre", "About", "Acerca de"))
+                    .clicked()
+                {
+                    self.sheet = Some(Sheet::About);
+                }
             });
         });
     }
@@ -1163,6 +1170,40 @@ impl Desktop {
         let modal = egui::Modal::new(egui::Id::new("mithril-dialog")).show(ctx, |ui| {
             ui.set_width(455.0);
             match &mut sheet {
+                Sheet::About => {
+                    ui.horizontal(|ui| {
+                        brand(ui, 34.0);
+                        ui.heading(concat!("MithrilZip ", env!("CARGO_PKG_VERSION")));
+                    });
+                    ui.label(lang.text(
+                        "Gerenciador de arquivos compactados em Rust. Projeto independente.",
+                        "Archive manager written in Rust. Independent project.",
+                        "Gestor de archivos comprimidos en Rust. Proyecto independiente.",
+                    ));
+                    ui.hyperlink_to("RafaelSannn", "https://github.com/RafaelSannn");
+                    ui.separator();
+                    ui.label(lang.text(
+                        "O 7-Zip de Igor Pavlov fornece o motor de compactação. O pacote Windows inclui o código-fonte correspondente e os avisos de licença em engine.",
+                        "7-Zip by Igor Pavlov powers compression. The Windows package includes the corresponding source code and license notices in engine.",
+                        "7-Zip de Igor Pavlov proporciona el motor de compresión. El paquete Windows incluye el código fuente correspondiente y los avisos de licencia en engine.",
+                    ));
+                    ui.hyperlink_to(
+                        lang.text("Licença do 7-Zip", "7-Zip license", "Licencia de 7-Zip"),
+                        "https://www.7-zip.org/license.txt",
+                    );
+                    ui.add_space(6.0);
+                    ui.label(lang.text(
+                        "NanaZip, da M2-Team e colaboradores, foi uma referência para ações no Explorer.",
+                        "NanaZip by M2-Team and contributors was a reference for Explorer actions.",
+                        "NanaZip, de M2-Team y colaboradores, sirvió de referencia para las acciones del Explorador.",
+                    ));
+                    ui.hyperlink_to(
+                        lang.text("Repositório do NanaZip", "NanaZip repository", "Repositorio de NanaZip"),
+                        "https://github.com/M2Team/NanaZip",
+                    );
+                    ui.add_space(8.0);
+                    close = ui.button(lang.text("Fechar", "Close", "Cerrar")).clicked();
+                }
                 Sheet::Sources(form) => {
                     let title = if form.adding {
                         lang.text(
@@ -1759,5 +1800,52 @@ fn size_text(bytes: u64) -> String {
         format!("{bytes} B")
     } else {
         format!("{size:.1} {}", units[unit])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn displays_text(shape: &egui::Shape, text: &str) -> bool {
+        match shape {
+            egui::Shape::Text(shape) => shape.galley.text().contains(text),
+            egui::Shape::Vec(shapes) => shapes.iter().any(|shape| displays_text(shape, text)),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn about_dialog_displays_credits_in_all_languages() {
+        for lang in Lang::ALL {
+            let ctx = egui::Context::default();
+            let mut desktop = Desktop::new(Launch::Empty);
+            desktop.lang = lang;
+            desktop.sheet = Some(Sheet::About);
+            let screen = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(860.0, 505.0),
+                )),
+                ..Default::default()
+            };
+            ctx.run_ui(screen.clone(), |ui| desktop.dialog(ui.ctx()));
+            let output = ctx.run_ui(screen, |ui| desktop.dialog(ui.ctx()));
+            for text in [
+                "RafaelSannn",
+                "Igor Pavlov",
+                "M2-Team",
+                lang.text("Fechar", "Close", "Cerrar"),
+            ] {
+                assert!(
+                    output
+                        .shapes
+                        .iter()
+                        .any(|shape| displays_text(&shape.shape, text)),
+                    "Missing {text} in the {} credits dialog",
+                    lang.code()
+                );
+            }
+        }
     }
 }

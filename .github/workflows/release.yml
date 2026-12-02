@@ -74,16 +74,29 @@ jobs:
         run: |
           $installDir = Join-Path $env:RUNNER_TEMP 'MithrilZip Setup Test'
           $log = Join-Path $env:RUNNER_TEMP 'mithrilzip-setup.log'
+          $classes = 'HKCU:\Software\Classes'
+          $rarOpenWith = "$classes\.rar\OpenWithProgIds"
+          $legacyKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Classes\.rar\OpenWithProgIds')
+          try {
+            $legacyKey.SetValue('MithrilZip.Archive', '')
+          } finally {
+            $legacyKey.Dispose()
+          }
           $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=explorer', ('/DIR="{0}"' -f $installDir), ('/LOG="{0}"' -f $log))
           $setup = Start-Process -FilePath '.\dist\MithrilZip-Setup-win-x64.exe' -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
           if ($setup.ExitCode -ne 0) {
             if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 30 }
             throw "O instalador retornou o código $($setup.ExitCode)."
           }
+          $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{D8CA96F3-C5FD-4482-96D8-A050B4DE7FCD}_is1'
+          if ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name Publisher) -ne 'RafaelSannn') {
+            throw 'O fornecedor em Programas e Recursos está incorreto.'
+          }
           $exe = Join-Path $installDir 'MithrilZip.exe'
           $icon = Join-Path $installDir 'mithrilzip.ico'
-          if (!(Test-Path -LiteralPath $exe -PathType Leaf) -or !(Test-Path -LiteralPath $icon -PathType Leaf)) {
-            throw 'A instalação não criou o aplicativo e o ícone.'
+          $rarIcon = Join-Path $installDir 'mithrilzip-rar.ico'
+          foreach ($path in $exe, $icon, $rarIcon, (Join-Path $installDir 'engine\License.txt'), (Join-Path $installDir 'engine\copying.txt'), (Join-Path $installDir 'engine\7z2606-src.7z')) {
+            if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Arquivo ausente na instalação: $path" }
           }
           Add-Type -TypeDefinition @'
           using System;
@@ -95,6 +108,17 @@ jobs:
           '@
           if ([MithrilZipIconCheck]::ExtractIconEx($exe, -1, [IntPtr]::Zero, [IntPtr]::Zero, 0) -ne 1) {
             throw 'O executável instalado não tem um ícone nativo reconhecido pelo Windows.'
+          }
+          if ((Get-Item -LiteralPath "$classes\Applications\MithrilZip.exe\DefaultIcon").GetValue('') -ne "$icon,0") {
+            throw 'O aplicativo está sem ícone no registro de Abrir com.'
+          }
+          $rarHandlers = (Get-Item -LiteralPath $rarOpenWith).GetValueNames()
+          $capabilities = Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\RegisteredApplications' -Name 'MithrilZip'
+          if ('MithrilZip.Rar' -notin $rarHandlers -or 'MithrilZip.Archive' -in $rarHandlers -or
+              (Get-ItemPropertyValue -LiteralPath "HKCU:\$capabilities\FileAssociations" -Name '.rar') -ne 'MithrilZip.Rar' -or
+              (Get-Item -LiteralPath "$classes\MithrilZip.Rar\DefaultIcon").GetValue('') -ne "$rarIcon,0" -or
+              (Get-Item -LiteralPath "$classes\MithrilZip.Rar\shell\open\command").GetValue('') -ne ('"{0}" -- "%1"' -f $exe)) {
+            throw 'A opção RAR do MithrilZip está incompleta no Explorer.'
           }
           foreach ($type in '*', 'Directory') {
             $key = "HKCU:\Software\Classes\$type\shell\MithrilZip.Compress.Setup"

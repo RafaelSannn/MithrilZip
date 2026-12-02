@@ -44,15 +44,35 @@ if ($Action -eq 'Plan') {
 if ($Action -eq 'InstallerEntries') {
     $installed = 'MithrilZip.InstalledActions'
     $application = "$classes\Applications\MithrilZip.exe"
-    $archiveType = "$classes\MithrilZip.Archive"
+    $capabilities = 'Software\MithrilZip\Capabilities'
+    $archiveType = 'MithrilZip.Archive'
+    $rarType = 'MithrilZip.Rar'
     'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "MithrilZip"; Flags: uninsdeletekey' -f $application
+    'Root: HKCU; Subkey: "{0}\DefaultIcon"; ValueType: string; ValueData: "{{app}}\mithrilzip.ico,0"' -f $application
     'Root: HKCU; Subkey: "{0}\shell\open\command"; ValueType: string; ValueData: """{{app}}\MithrilZip.exe"" -- ""%1"""' -f $application
-    'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueData: "MithrilZip"; Flags: uninsdeletekey' -f $archiveType
-    'Root: HKCU; Subkey: "{0}\DefaultIcon"; ValueType: string; ValueData: "{{app}}\mithrilzip.ico"' -f $archiveType
-    'Root: HKCU; Subkey: "{0}\shell\open\command"; ValueType: string; ValueData: """{{app}}\MithrilZip.exe"" -- ""%1"""' -f $archiveType
+    $fileTypes = @(
+        @{ ProgId = $archiveType; Label = 'MithrilZip'; Icon = 'mithrilzip.ico' }
+        @{ ProgId = $rarType; Label = 'RAR (MithrilZip)'; Icon = 'mithrilzip-rar.ico' }
+    )
+    foreach ($fileType in $fileTypes) {
+        $key = "$classes\$($fileType.ProgId)"
+        'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueData: "{1}"; Flags: uninsdeletekey' -f $key, $fileType.Label
+        'Root: HKCU; Subkey: "{0}\DefaultIcon"; ValueType: string; ValueData: "{{app}}\{1},0"' -f $key, $fileType.Icon
+        'Root: HKCU; Subkey: "{0}\shell\open\command"; ValueType: string; ValueData: """{{app}}\MithrilZip.exe"" -- ""%1"""' -f $key
+    }
+    'Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "MithrilZip"; ValueData: "{0}"; Flags: uninsdeletevalue' -f $capabilities
+    'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "ApplicationName"; ValueData: "MithrilZip"; Flags: uninsdeletekey' -f $capabilities
+    'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{{app}}\mithrilzip.ico,0"' -f $capabilities
+    $descriptions = @{ ptbr = 'Gerenciador de arquivos compactados'; en = 'Archive manager'; es = 'Gestor de archivos comprimidos' }
+    foreach ($entry in $descriptions.GetEnumerator()) {
+        'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "{1}"; Languages: {2}' -f $capabilities, $entry.Value, $entry.Key
+    }
+    'Root: HKCU; Subkey: "{0}\.rar\OpenWithProgIds"; ValueType: none; ValueName: "{1}"; Flags: deletevalue' -f $classes, $archiveType
     foreach ($extension in $extensions) {
+        $type = if ($extension -eq '.rar') { $rarType } else { $archiveType }
+        'Root: HKCU; Subkey: "{0}\FileAssociations"; ValueType: string; ValueName: "{1}"; ValueData: "{2}"' -f $capabilities, $extension, $type
         'Root: HKCU; Subkey: "{0}\SupportedTypes"; ValueType: string; ValueName: "{1}"; ValueData: ""' -f $application, $extension
-        'Root: HKCU; Subkey: "{0}\{1}\OpenWithProgIds"; ValueType: string; ValueName: "MithrilZip.Archive"; ValueData: ""; Flags: uninsdeletevalue' -f $classes, $extension
+        'Root: HKCU; Subkey: "{0}\{1}\OpenWithProgIds"; ValueType: string; ValueName: "{2}"; ValueData: ""; Flags: uninsdeletevalue' -f $classes, $extension, $type
     }
     $locale = @{ 'pt-BR' = 'ptbr'; 'en' = 'en'; 'es' = 'es' }
     foreach ($key in $entries) {

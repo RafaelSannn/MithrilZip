@@ -2,7 +2,7 @@
 
 # MithrilZip
 
-Gerenciador de arquivos compactados escrito em Rust. Abra um arquivo, selecione o que precisa e cole no Explorer com `Ctrl+V`. O nome vem do mithril, o metal leve e resistente de *O Senhor dos Anéis*.
+Gerenciador de arquivos compactados escrito em Rust. Abra um arquivo, selecione o que precisa e cole no Explorer com `Ctrl+V`.
 
 [Página do projeto](docs/index.html) · [English](docs/en.md) · [Español](docs/es.md) · [Arquitetura e contribuição](docs/dev.md)
 
@@ -18,6 +18,8 @@ A versão instalada consulta a última release estável do repositório oficial 
 
 Abra o **MithrilZip** no menu Iniciar ou escolha-o em **Abrir com** para os formatos disponíveis.
 
+Para ver o ícone RAR nos arquivos `.rar`, escolha o MithrilZip como aplicativo padrão para esse formato. O aplicativo padrão pode ser alterado em **Abrir com → Escolher outro aplicativo** ou nas **Configurações** do Windows.
+
 | Função | Onde encontrar |
 | --- | --- |
 | Abrir um arquivo compactado | **Abrir arquivo** no topo, `Ctrl+O` ou arraste um pacote para a janela. |
@@ -29,6 +31,7 @@ Abra o **MithrilZip** no menu Iniciar ou escolha-o em **Abrir com** para os form
 | Testar integridade | **Testar integridade** na barra de ações ou no menu do Explorer. |
 | Abrir um item | Clique duas vezes no item ou use **Abrir item** no menu da lista. |
 | Idioma | Seletor no topo com português do Brasil, inglês e espanhol. |
+| Créditos | **Sobre** no topo mostra a versão e os links dos projetos de referência. |
 
 O `Ctrl+C` prepara em uma pasta temporária apenas os itens selecionados. Ao colar um arquivo que estava dentro de uma subpasta, ele vai diretamente para o destino. Ao colar uma pasta, a estrutura interna é preservada. O cache antigo é limpo quando o aplicativo é aberto novamente, respeitando os arquivos ainda apontados pela área de transferência.
 
@@ -58,4 +61,7 @@ A interface e o núcleo Rust foram preparados para Linux com a CLI `7zz`. O repo
 
 ## Créditos
 
-O 7-Zip 26.06 de Igor Pavlov fornece os codecs. O pacote inclui seus arquivos de licença e o código-fonte oficial correspondente. A organização do menu, a extração inteligente, a ação de abrir o destino e o SHA-256 têm como referência o repositório do NanaZip. O código Rust e a identidade visual são do MithrilZip. [7-Zip 26.06](https://github.com/ip7z/7zip/releases/tag/26.06) · [M2Team/NanaZip](https://github.com/M2Team/NanaZip#features)
+O MithrilZip é um projeto independente mantido por RafaelSannn. A interface em Rust e os ícones foram desenvolvidos para o aplicativo. [Perfil do mantenedor no GitHub](https://github.com/RafaelSannn)
+
+- **7-Zip, de Igor Pavlov.** O MithrilZip usa o 7-Zip como processo separado. O instalador inclui os binários oficiais, o arquivo `7z2606-src.7z` com o código-fonte correspondente e os avisos `engine/License.txt` e `engine/copying.txt`. Os avisos detalham a GNU LGPL, as partes sob licenças BSD e a restrição unRAR do código de Alexander Roshal. [Licença do 7-Zip](https://www.7-zip.org/license.txt) · [Código-fonte da versão 26.06](https://github.com/ip7z/7zip/releases/tag/26.06)
+- **NanaZip, da M2-Team e colaboradores.** A organização do menu do Explorer e ações como a extração inteligente serviram de referência de comportamento. [Projeto NanaZip](https://github.com/M2Team/NanaZip) · [Licença do NanaZip](https://github.com/M2Team/NanaZip/blob/main/License.md)
