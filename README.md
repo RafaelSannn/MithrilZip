@@ -47,6 +47,8 @@ Select **Add the MithrilZip submenu to Explorer** in Setup. On Windows 11, right
 - In **Create archive → Advanced options**, reuse compression settings, choose solid mode for 7z, split ZIP or 7z into volumes, and test a new archive before publishing it to the destination. Split volumes are kept together in a `.volumes` folder. Open the `.001` file first.
 - In the **SHA-256** dialog, paste an expected digest or open a checksum file to verify the archive.
 
+![MithrilZip showing a completed batch with a sample RAR and ZIP](docs/media/batch-en.jpg)
+
 ## Formats and passwords
 
 - **Create:** ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, and WIM.

@@ -171,6 +171,15 @@ jobs:
               !(Test-Path -LiteralPath (Join-Path $destination 'Example Archive (2)\notes.txt'))) {
             throw 'Unattended batch extraction failed.'
           }
+          $uninstaller = Join-Path $installDir 'unins000.exe'
+          $cleanup = Start-Process -FilePath $uninstaller -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') -WindowStyle Hidden -Wait -PassThru
+          $uninstallLeftovers = Get-ChildItem -LiteralPath $sendTo -Filter 'MithrilZip - *.lnk' | Where-Object {
+            $shell.CreateShortcut($_.FullName).TargetPath -eq $exe
+          }
+          if ($cleanup.ExitCode -ne 0 -or (Test-Path -LiteralPath $uninstallKey) -or $uninstallLeftovers -or
+              (Test-Path -LiteralPath "$classes\Applications\MithrilZip.exe")) {
+            throw 'MithrilZip left an application registration or Send to shortcut after uninstalling.'
+          }
       - uses: actions/upload-artifact@v6
         with:
           name: windows-x64-release

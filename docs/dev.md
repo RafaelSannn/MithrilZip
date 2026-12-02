@@ -93,6 +93,17 @@ The benchmark script creates synthetic ZIP and 7z archives, alternates the order
 
 Pass installed executables in `-NanaZip` and `-WinRAR` to add those tools to the same run. The benchmark measures wall time on the current disk and test corpus. For product-wide performance claims, repeat on representative archives, storage devices, and CPU configurations.
 
+The initial Windows x64 run used a synthetic corpus with 257 files, including a 64 MiB file. The numbers below are medians of three runs per format with two threads requested. Verification hashes were measured outside the timed interval.
+
+| Extractor | ZIP | 7z |
+| --- | ---: | ---: |
+| MithrilZip 0.4.0 | 261 ms | 270 ms |
+| 7-Zip 26.06 | 147 ms | 154 ms |
+| NanaZip 7.0 | 154 ms | 163 ms |
+| WinRAR 7.23 | 480 ms | 1,200 ms |
+
+The MithrilZip measurements include archive listing, staged extraction, validation, and publishing. The baseline makes those additional stages measurable. All four tools produced the expected files for both formats.
+
 GitHub Pages serves `docs/index.html` in English from `main` and the `/docs` directory. Portuguese and Spanish have dedicated pages. [GitHub Pages publishing sources](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
 ## Versioning

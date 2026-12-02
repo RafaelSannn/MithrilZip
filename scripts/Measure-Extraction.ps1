@@ -31,7 +31,11 @@ function Invoke-BenchmarkProcess([string]$Executable, [string[]]$Arguments) {
     try {
         $output = $process.StandardOutput.ReadToEndAsync()
         $errors = $process.StandardError.ReadToEndAsync()
-        $process.WaitForExit()
+        if (!$process.WaitForExit(30000)) {
+            $process.Kill($true)
+            $process.WaitForExit()
+            throw "$Executable did not complete the sample within 30 seconds."
+        }
         $timer.Stop()
         if ($process.ExitCode -ne 0) {
             throw "$Executable exited with $($process.ExitCode). $($errors.GetAwaiter().GetResult()) $($output.GetAwaiter().GetResult())"
