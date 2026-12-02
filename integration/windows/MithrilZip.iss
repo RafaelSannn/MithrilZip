@@ -52,8 +52,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 #include RegistryData
 
 [Icons]
-Name: "{userprograms}\MithrilZip"; Filename: "{app}\MithrilZip.exe"
-Name: "{userdesktop}\MithrilZip"; Filename: "{app}\MithrilZip.exe"; Tasks: desktopicon
+Name: "{userprograms}\MithrilZip"; Filename: "{app}\MithrilZip.exe"; IconFilename: "{app}\mithrilzip.ico"
+Name: "{userdesktop}\MithrilZip"; Filename: "{app}\MithrilZip.exe"; IconFilename: "{app}\mithrilzip.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\MithrilZip.exe"; Description: "MithrilZip"; Flags: nowait postinstall skipifsilent

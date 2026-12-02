@@ -1,6 +1,6 @@
 [package]
 name = "mithrilzip"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 description = "Gerenciador de arquivos compactados com cópia seletiva para o Explorer"
 
@@ -12,6 +12,9 @@ desktop = ["dep:eframe", "dep:rfd", "dep:clipboard-win", "dep:raw-window-handle"
 tempfile = "3.23"
 eframe = { version = "0.34.2", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"], optional = true }
 rfd = { version = "0.16", optional = true }
+
+[build-dependencies]
+embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

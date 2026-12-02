@@ -47,6 +47,21 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\scripts\Preparar-7Zip.ps1
           .\scripts\Preparar-InnoSetup.ps1
+      - name: Auditar dependências Rust
+        shell: pwsh
+        run: |
+          $auditDir = Join-Path $env:RUNNER_TEMP 'rustsec-audit'
+          New-Item -ItemType Directory -Path $auditDir | Out-Null
+          $archive = Join-Path $auditDir 'cargo-audit.zip'
+          $url = 'https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-pc-windows-msvc-v0.23.0.zip'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne 'aafeb61206730029601a72e669a12231f8674427e6248d02f6cb382cb36d56b4') {
+            throw 'O SHA-256 do cargo-audit não confere.'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $auditDir
+          $audit = Get-ChildItem -LiteralPath $auditDir -Recurse -File -Filter cargo-audit.exe | Select-Object -First 1
+          & $audit.FullName audit --db (Join-Path $auditDir 'advisory-db') --file Cargo.lock
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Testar e empacotar
         shell: pwsh
         run: |
@@ -54,6 +69,42 @@ jobs:
           cargo test --release --locked --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\scripts\Empacotar-Windows.ps1 -Target x86_64-pc-windows-msvc
+      - name: Verificar instalação e menu do Explorer
+        shell: pwsh
+        run: |
+          $installDir = Join-Path $env:RUNNER_TEMP 'MithrilZip Setup Test'
+          $log = Join-Path $env:RUNNER_TEMP 'mithrilzip-setup.log'
+          $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=explorer', ('/DIR="{0}"' -f $installDir), ('/LOG="{0}"' -f $log))
+          $setup = Start-Process -FilePath '.\dist\MithrilZip-Setup-win-x64.exe' -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
+          if ($setup.ExitCode -ne 0) {
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 30 }
+            throw "O instalador retornou o código $($setup.ExitCode)."
+          }
+          $exe = Join-Path $installDir 'MithrilZip.exe'
+          $icon = Join-Path $installDir 'mithrilzip.ico'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf) -or !(Test-Path -LiteralPath $icon -PathType Leaf)) {
+            throw 'A instalação não criou o aplicativo e o ícone.'
+          }
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class MithrilZipIconCheck {
+              [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+              public static extern uint ExtractIconEx(string path, int index, IntPtr large, IntPtr small, uint count);
+          }
+          '@
+          if ([MithrilZipIconCheck]::ExtractIconEx($exe, -1, [IntPtr]::Zero, [IntPtr]::Zero, 0) -ne 1) {
+            throw 'O executável instalado não tem um ícone nativo reconhecido pelo Windows.'
+          }
+          foreach ($type in '*', 'Directory') {
+            $key = "HKCU:\Software\Classes\$type\shell\MithrilZip.Compress.Setup"
+            $command = (Get-Item -LiteralPath "$key\command").GetValue('')
+            if ((Get-ItemPropertyValue -LiteralPath $key -Name Icon) -ne $icon -or $command -ne ('"{0}" --add "%1"' -f $exe)) {
+              throw "A ação de compactar no Explorer está incompleta para $type."
+            }
+          }
+          & (Join-Path $installDir 'engine\7z.exe') i | Out-Null
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v6
         with:
           name: windows-x64-release

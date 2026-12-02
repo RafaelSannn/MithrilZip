@@ -57,6 +57,8 @@ O `README.md` é a página principal do código. A página do produto está em `
 
 Para lançar uma nova versão, incremente a versão do `Cargo.toml`, atualize o `Cargo.lock`, faça o commit e envie a tag no formato `vX.Y.Z`. O workflow `.github/workflows/release.yml` confere a correspondência da tag, testa em Windows, gera o instalador e o checksum e publica uma release estável. Apenas o job de publicação tem permissão de escrita. [Comando `gh release create`](https://cli.github.com/manual/gh_release_create)
 
+Antes de publicar, a máquina virtual Windows do GitHub Actions executa o `cargo-audit` com a base RustSec atualizada. Também instala o Setup em uma pasta de teste, verifica o ícone nativo do executável e as ações de compactação no Explorer e inicia o 7-Zip incluído no pacote.
+
 Para executar a publicação de uma tag existente, abra o workflow **Release Windows** na aba **Actions** e acione **Run workflow**, informando `release_tag`.
 
 A atualização usa HTTPS e confia na release do repositório incorporado ao binário. O SHA-256 verifica a integridade do arquivo via metadados da mesma origem. A compilação atual gera um instalador sem assinatura Authenticode. O instalador espera o processo sair e, se outra instância continuar aberta, o Windows mantém a instalação anterior em uso para a próxima tentativa.
