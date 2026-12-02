@@ -10,6 +10,6 @@ También puedes extraer el contenido completo o la selección, crear un archivo 
 
 Selecciona el submenú del Explorador durante la instalación. En Windows 11, aparece en **Mostrar más opciones**. Puedes desinstalar MithrilZip desde **Configuración → Aplicaciones → Aplicaciones instaladas** para quitar también el submenú.
 
-La próxima versión, 0.3.4, añade la opción **Del sistema** al selector de idioma e iconos por formato. El Explorador muestra estos iconos cuando MithrilZip es la aplicación predeterminada para ese formato.
+A partir de la versión 0.3.4, el selector de idioma ofrece la opción **Del sistema** y el Explorador puede mostrar iconos por formato. El Explorador muestra estos iconos cuando MithrilZip es la aplicación predeterminada para ese formato.
 
 [Página del proyecto](https://rafaelsannn.github.io/MithrilZip/es.html) · [Português](pt-br.md) · [English](../README.md) · [Compilación y desarrollo](dev.md)

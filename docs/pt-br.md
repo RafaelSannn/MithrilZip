@@ -20,7 +20,7 @@ Abra o **MithrilZip** no menu Iniciar ou escolha-o em **Abrir com** para os form
 
 Para ver o ícone RAR nos arquivos `.rar`, escolha o MithrilZip como aplicativo padrão para esse formato. O aplicativo padrão pode ser alterado em **Abrir com → Escolher outro aplicativo** ou nas **Configurações** do Windows.
 
-A próxima versão, 0.3.4, adiciona a opção **Do sistema** no seletor de idioma e miniaturas por formato. Para arquivos associados a uma versão anterior do MithrilZip, selecione o aplicativo novamente nas configurações do Windows se o ícone genérico ainda aparecer.
+A partir da versão 0.3.4, o seletor de idioma oferece a opção **Do sistema** e o Explorer pode exibir miniaturas por formato. Para arquivos associados a uma versão anterior do MithrilZip, selecione o aplicativo novamente nas configurações do Windows se o ícone genérico ainda aparecer.
 
 | Função | Onde encontrar |
 | --- | --- |

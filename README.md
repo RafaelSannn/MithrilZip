@@ -47,7 +47,7 @@ Select **Add the MithrilZip submenu to Explorer** in Setup. On Windows 11, right
 
 ## Languages and Linux
 
-Setup offers English, Brazilian Portuguese, and Spanish. The language selector in the app lets you choose independently. The upcoming 0.3.4 installer adds the **System language** option, English fallback, and icons for each Explorer format family. [Build and development guide](docs/dev.md)
+Setup offers English, Brazilian Portuguese, and Spanish. Starting with 0.3.4, the app can follow the **System language** or use the language selected in its top bar. The installer includes icons for each Explorer format family. [Build and development guide](docs/dev.md)
 
 ![Preview of the RAR, ZIP, 7Z, TAR, ISO, CAB, and VHDX file icons](docs/media/format-icons-preview.png)
 

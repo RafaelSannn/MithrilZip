@@ -54,7 +54,7 @@ Dolphin can require executable permissions on the service file. The selective pa
 
 ## Language selection
 
-The next build supports English, Brazilian Portuguese, and Spanish. The app chooses its language from the first available source in this order.
+The app supports English, Brazilian Portuguese, and Spanish. Starting with 0.3.4, it chooses the language from the first available source in this order.
 
 1. A supported `MITHRILZIP_LANG` override, such as `pt-BR`, `en`, or `es`.
 2. A choice saved through the language selector. Choose **System language** to clear the saved choice.
