@@ -4,12 +4,21 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Tag estável existente, por exemplo v0.3.0
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -19,11 +28,13 @@ jobs:
       MITHRILZIP_RELEASE_REPOSITORY: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - name: Conferir a tag
         shell: pwsh
         run: |
           $match = Select-String Cargo.toml -Pattern '^version\s*=\s*"(\d+\.\d+\.\d+)"' | Select-Object -First 1
-          if (!$match -or $env:GITHUB_REF_NAME -cne "v$($match.Matches[0].Groups[1].Value)") {
+          if (!$match -or $env:RELEASE_TAG -cne "v$($match.Matches[0].Groups[1].Value)") {
               throw 'A tag precisa corresponder à versão estável do Cargo.toml.'
           }
       - name: Preparar compilador e dependências
@@ -64,6 +75,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --latest --generate-notes --title "MithrilZip $GITHUB_REF_NAME" \
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --latest --generate-notes --title "MithrilZip $RELEASE_TAG" \
             MithrilZip-Setup-win-x64.exe MithrilZip-Portable-win-x64.zip SHA256SUMS.txt
