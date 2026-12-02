@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Tag estável existente, por exemplo v0.3.0
+        description: Tag estável existente, por exemplo v0.3.1
         required: true
         type: string
 
@@ -51,7 +51,7 @@ jobs:
         shell: pwsh
         run: |
           $env:MITHRILZIP_7ZIP = (Resolve-Path .\.tools\7zip\7z.exe).Path
-          cargo test --locked --target x86_64-pc-windows-msvc
+          cargo test --release --locked --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           .\scripts\Empacotar-Windows.ps1 -Target x86_64-pc-windows-msvc
       - uses: actions/upload-artifact@v6
@@ -60,7 +60,6 @@ jobs:
           if-no-files-found: error
           path: |
             dist/MithrilZip-Setup-win-x64.exe
-            dist/MithrilZip-Portable-win-x64.zip
             dist/SHA256SUMS.txt
 
   publish:
@@ -78,4 +77,4 @@ jobs:
         run: |
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --latest --generate-notes --title "MithrilZip $RELEASE_TAG" \
-            MithrilZip-Setup-win-x64.exe MithrilZip-Portable-win-x64.zip SHA256SUMS.txt
+            MithrilZip-Setup-win-x64.exe SHA256SUMS.txt

@@ -15,6 +15,8 @@ AppId={{D8CA96F3-C5FD-4482-96D8-A050B4DE7FCD}
 AppName=MithrilZip
 AppVersion={#AppVersion}
 AppPublisher=MithrilZip
+VersionInfoVersion={#AppVersion}
+VersionInfoProductName=MithrilZip
 DefaultDirName={localappdata}\Programs\MithrilZip
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
@@ -31,6 +33,7 @@ CloseApplications=no
 RestartApplications=no
 AppMutex=Local\MithrilZip.Application
 SetupMutex=Local\MithrilZip.Setup
+ChangesAssociations=yes
 
 [Languages]
 Name: "ptbr"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
@@ -43,12 +46,14 @@ Source: "managed-install"; DestDir: "{app}"; Flags: ignoreversion
 
 [Tasks]
 Name: "explorer"; Description: "{cm:ExplorerMenu}"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Registry]
 #include RegistryData
 
 [Icons]
 Name: "{userprograms}\MithrilZip"; Filename: "{app}\MithrilZip.exe"
+Name: "{userdesktop}\MithrilZip"; Filename: "{app}\MithrilZip.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\MithrilZip.exe"; Description: "MithrilZip"; Flags: nowait postinstall skipifsilent

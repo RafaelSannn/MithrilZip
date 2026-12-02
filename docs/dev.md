@@ -15,7 +15,7 @@ cargo test --locked --no-default-features
 .\scripts\Empacotar-Windows.ps1
 ```
 
-A pasta `dist` recebe `MithrilZip-Setup-win-x64.exe`, `MithrilZip-Portable-win-x64.zip` e `SHA256SUMS.txt`. Com um compilador diferente do padrão, use `-Cargo`, `-Target` ou `-SkipBuild`. Use `-Repository dono/repositorio` para compilar apontando a atualização para um repositório público específico. A hospedagem oficial é definida pelo GitHub Actions durante o build.
+A pasta `dist` recebe `MithrilZip-Setup-win-x64.exe` e `SHA256SUMS.txt`. Com um compilador diferente do padrão, use `-Cargo`, `-Target` ou `-SkipBuild`. Use `-Repository dono/repositorio` para compilar apontando a atualização para um repositório público específico. A hospedagem oficial é definida pelo GitHub Actions durante o build. Para instalação silenciosa em testes ou administração, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`.
 
 ## Componentes
 
@@ -55,7 +55,7 @@ O seletor no topo altera a interface. `MITHRILZIP_LANG=pt-BR`, `en` ou `es` pode
 
 O `README.md` é a página principal do código. A página do produto está em `docs/index.html`. Para servi-la com GitHub Pages, selecione a branch de publicação e a pasta `/docs` nas configurações. [Origem de publicação no GitHub Pages](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
-Para lançar uma nova versão, incremente a versão do `Cargo.toml`, atualize o `Cargo.lock`, faça o commit e envie a tag no formato `vX.Y.Z`. O workflow `.github/workflows/release.yml` confere a correspondência da tag, testa em Windows, gera os três arquivos e publica uma release estável. Apenas o job de publicação tem permissão de escrita. [Comando `gh release create`](https://cli.github.com/manual/gh_release_create)
+Para lançar uma nova versão, incremente a versão do `Cargo.toml`, atualize o `Cargo.lock`, faça o commit e envie a tag no formato `vX.Y.Z`. O workflow `.github/workflows/release.yml` confere a correspondência da tag, testa em Windows, gera o instalador e o checksum e publica uma release estável. Apenas o job de publicação tem permissão de escrita. [Comando `gh release create`](https://cli.github.com/manual/gh_release_create)
 
 Para executar a publicação de uma tag existente, abra o workflow **Release Windows** na aba **Actions** e acione **Run workflow**, informando `release_tag`.
 

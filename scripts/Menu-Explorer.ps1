@@ -43,6 +43,17 @@ if ($Action -eq 'Plan') {
 
 if ($Action -eq 'InstallerEntries') {
     $installed = 'MithrilZip.InstalledActions'
+    $application = "$classes\Applications\MithrilZip.exe"
+    $archiveType = "$classes\MithrilZip.Archive"
+    'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "MithrilZip"; Flags: uninsdeletekey' -f $application
+    'Root: HKCU; Subkey: "{0}\shell\open\command"; ValueType: string; ValueData: """{{app}}\MithrilZip.exe"" -- ""%1"""' -f $application
+    'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueData: "MithrilZip"; Flags: uninsdeletekey' -f $archiveType
+    'Root: HKCU; Subkey: "{0}\DefaultIcon"; ValueType: string; ValueData: "{{app}}\mithrilzip.ico"' -f $archiveType
+    'Root: HKCU; Subkey: "{0}\shell\open\command"; ValueType: string; ValueData: """{{app}}\MithrilZip.exe"" -- ""%1"""' -f $archiveType
+    foreach ($extension in $extensions) {
+        'Root: HKCU; Subkey: "{0}\SupportedTypes"; ValueType: string; ValueName: "{1}"; ValueData: ""' -f $application, $extension
+        'Root: HKCU; Subkey: "{0}\{1}\OpenWithProgIds"; ValueType: string; ValueName: "MithrilZip.Archive"; ValueData: ""; Flags: uninsdeletevalue' -f $classes, $extension
+    }
     $locale = @{ 'pt-BR' = 'ptbr'; 'en' = 'en'; 'es' = 'es' }
     foreach ($key in $entries) {
         $key += '.Setup'

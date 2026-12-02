@@ -8,15 +8,15 @@ Gerenciador de arquivos compactados escrito em Rust. Abra um arquivo, selecione 
 
 ## Baixar para Windows x64
 
-[Instalador do Windows](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe) · [ZIP portátil](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Portable-win-x64.zip) · [SHA-256 dos downloads](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/SHA256SUMS.txt)
+[Baixar MithrilZip para Windows x64](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe)
 
-O instalador configura o aplicativo para o usuário atual, oferece um atalho no menu Iniciar e registra a desinstalação. Para instalar de forma silenciosa, execute `MithrilZip-Setup-win-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`.
+Abra o arquivo baixado, siga as telas do instalador e clique em **Concluir**. O instalador inclui o 7-Zip, adiciona o MithrilZip ao menu Iniciar e oferece um atalho na área de trabalho. Para remover o programa, use **Configurações → Aplicativos → Aplicativos instalados**.
 
-A versão instalada consulta a última release estável do repositório oficial ao abrir. Quando houver uma versão mais nova, o aplicativo baixa o instalador em segundo plano, confere o SHA-256 publicado pela API do GitHub e aplica a atualização ao fechar, com as operações de arquivo concluídas. O menu **Atualizações** permite conferir agora ou desativar o comportamento. No ZIP portátil, a instalação de uma nova versão é manual. [API de releases do GitHub](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
+A versão instalada consulta a última release estável do repositório oficial ao abrir. Quando houver uma versão mais nova, o aplicativo baixa o instalador em segundo plano, confere o SHA-256 publicado pela API do GitHub e aplica a atualização ao fechar, com as operações de arquivo concluídas. O menu **Atualizações** permite conferir agora ou desativar o comportamento. [API de releases do GitHub](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
 
 ## Primeiros passos
 
-Para usar o ZIP portátil, extraia `MithrilZip-Portable-win-x64.zip` e abra `MithrilZip.exe`. Mantenha a pasta `engine` junto do executável. As duas opções incluem o 7-Zip e dispensam a instalação do .NET, do Rust ou do Git.
+Abra o **MithrilZip** no menu Iniciar ou escolha-o em **Abrir com** para os formatos disponíveis.
 
 | Função | Onde encontrar |
 | --- | --- |
@@ -34,11 +34,7 @@ O `Ctrl+C` prepara em uma pasta temporária apenas os itens selecionados. Ao col
 
 ## Menu do Explorer
 
-O instalador inclui a opção de adicionar o submenu. No ZIP portátil, configure-o pelo PowerShell com o comando abaixo. A integração é por usuário e dispensa administrador.
-
-```powershell
-.\Menu-Explorer.ps1 -Action Install -Language pt-BR
-```
+Deixe marcada a opção **Adicionar o submenu MithrilZip ao Explorer** no instalador. A integração é por usuário e dispensa administrador.
 
 Clique com o botão direito em um arquivo compactado e abra **MithrilZip**. No Windows 11, o submenu fica em **Mostrar mais opções** ou `Shift+F10`.
 
@@ -47,7 +43,7 @@ Clique com o botão direito em um arquivo compactado e abra **MithrilZip**. No W
 - **Extrair aqui (inteligente)** mantém o item na pasta atual quando o pacote tem um único item na raiz. Com vários itens, cria uma pasta com o nome do pacote.
 - **Compactar com MithrilZip…** aparece ao clicar com o botão direito em um arquivo ou pasta comum.
 
-Para remover o menu, rode `.\Menu-Explorer.ps1 -Action Remove`. Para trocar o idioma do menu, repita a instalação com `-Language en` ou `-Language es`. A integração usa os comandos estáticos por usuário do Windows. [Documentação da Microsoft](https://learn.microsoft.com/en-us/windows/win32/shell/creating-static-cascading-menus)
+A desinstalação remove o submenu. Os rótulos seguem o idioma selecionado no instalador. [Documentação da Microsoft](https://learn.microsoft.com/en-us/windows/win32/shell/creating-static-cascading-menus)
 
 ## Formatos e senhas
 
