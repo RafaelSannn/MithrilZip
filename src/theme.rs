@@ -75,6 +75,11 @@ impl Theme {
             Self::Light => ThemePreference::Light,
             _ => ThemePreference::Dark,
         });
+        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(match self {
+            Self::System => egui::SystemTheme::SystemDefault,
+            Self::Light => egui::SystemTheme::Light,
+            _ => egui::SystemTheme::Dark,
+        }));
         ctx.global_style_mut(|style| {
             style.spacing.item_spacing = Vec2::new(8.0, 4.0);
             style.spacing.button_padding = Vec2::new(10.0, 5.0);
@@ -115,6 +120,8 @@ fn visuals(theme: Theme) -> egui::Visuals {
     style.panel_fill = rgb(background);
     style.window_fill = rgb(panel);
     style.window_stroke.color = rgb(border);
+    style.window_corner_radius = 12.into();
+    style.menu_corner_radius = 9.into();
     style.extreme_bg_color = rgb(background);
     style.faint_bg_color = rgb(control);
     style.override_text_color = Some(rgb(text));

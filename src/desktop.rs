@@ -1,4 +1,9 @@
-use crate::{i18n::Lang, platform, theme::Theme};
+use crate::{
+    chrome::{self, ButtonStyle, Icon, brand},
+    i18n::Lang,
+    platform,
+    theme::Theme,
+};
 use eframe::egui::{self, Color32, Key, RichText, Vec2};
 use mithrilzip::archive::{
     self, Archive, CreateOptions, CreateSettings, Engine, Error, FORMATS, Result,
@@ -18,9 +23,6 @@ use std::{
     thread,
 };
 use tempfile::TempDir;
-
-const BRAND_GREEN: Color32 = Color32::from_rgb(165, 230, 201);
-const BRAND_INK: Color32 = Color32::from_rgb(24, 43, 36);
 
 #[derive(Clone, Copy)]
 pub(crate) enum Destination {
@@ -1087,7 +1089,7 @@ impl Desktop {
                         self.clipboard = Some(crate::clipboard::Clipboard::new()?);
                     }
                     if let Some(clipboard) = &mut self.clipboard {
-                        clipboard.copy(selection)?;
+                        clipboard.copy(selection, self.lang)?;
                     }
                     Ok(())
                 })();
@@ -1095,9 +1097,9 @@ impl Desktop {
                     Ok(()) => {
                         self.status = self
                             .text(
-                                "Seleção copiada. Cole no Explorer com o MithrilZip aberto.",
-                                "Selection copied. Paste in Explorer while MithrilZip is open.",
-                                "Selección copiada. Pega en el Explorador con MithrilZip abierto.",
+                                "Seleção pronta. Cole no Explorador com o MithrilZip aberto.",
+                                "Selection ready. Paste in File Explorer while MithrilZip is open.",
+                                "Selección lista. Pega en el Explorador con MithrilZip abierto.",
                             )
                             .into();
                     }
@@ -1309,62 +1311,77 @@ impl Desktop {
 
     fn header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let idle = self.running.is_none();
+        let compact = ui.available_width() < 990.0;
+        let utility = if compact {
+            ButtonStyle::Compact
+        } else {
+            ButtonStyle::Plain
+        };
         ui.horizontal(|ui| {
-            brand(ui, 34.0);
-            ui.label(RichText::new("MithrilZip").size(24.0).strong());
+            brand(ui, 37.0);
+            ui.label(RichText::new("MithrilZip").size(22.0).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add_enabled(
-                        idle,
-                        primary(
-                            ui,
-                            self.text("Abrir arquivo", "Open archive", "Abrir archivo"),
-                        ),
-                    )
-                    .clicked()
+                if chrome::action(
+                    ui,
+                    Icon::Open,
+                    self.text("Abrir arquivo", "Open archive", "Abrir archivo"),
+                    idle,
+                    ButtonStyle::Primary,
+                )
+                .on_hover_text("Ctrl+O")
+                .clicked()
                 {
                     self.choose_archive(ctx);
                 }
-                if ui
-                    .add_enabled(
-                        idle,
-                        egui::Button::new(self.text(
-                            "Criar arquivo",
-                            "Create archive",
-                            "Crear archivo",
-                        )),
-                    )
-                    .clicked()
+                if chrome::action(
+                    ui,
+                    Icon::New,
+                    self.text("Criar arquivo", "Create archive", "Crear archivo"),
+                    idle,
+                    ButtonStyle::Plain,
+                )
+                .on_hover_text("Ctrl+N")
+                .clicked()
                 {
                     self.sheet = Some(Sheet::Sources(Sources::new(Vec::new(), false)));
                 }
                 let batch_label = self.text("Extrair em lote", "Batch extract", "Extraer en lote");
-                if ui
-                    .add_enabled(idle, egui::Button::new(batch_label))
-                    .clicked()
+                if chrome::action(ui, Icon::Stack, batch_label, idle, ButtonStyle::Plain).clicked()
                     && let Some(paths) = rfd::FileDialog::new().set_title(batch_label).pick_files()
                 {
                     self.sheet = Some(Sheet::Batch(BatchRequest::new(paths)));
                 }
                 let previous = self.language_preference;
                 let automatic = self.text("Do sistema", "System language", "Del sistema");
-                egui::ComboBox::from_id_salt("language")
-                    .selected_text(self.lang.code())
-                    .width(63.0)
-                    .show_ui(ui, |ui| {
-                        ui.add_enabled_ui(idle, |ui| {
-                            ui.selectable_value(&mut self.language_preference, None, automatic);
-                            for lang in Lang::ALL {
-                                ui.selectable_value(
-                                    &mut self.language_preference,
-                                    Some(lang),
-                                    lang.name(),
-                                );
-                            }
-                        });
-                    })
-                    .response
-                    .on_hover_text(self.text("Idioma", "Language", "Idioma"));
+                let language = chrome::action(
+                    ui,
+                    Icon::Globe,
+                    self.lang.code(),
+                    idle,
+                    ButtonStyle::Dropdown,
+                )
+                .on_hover_text(self.text("Idioma", "Language", "Idioma"));
+                egui::Popup::menu(&language).show(|ui| {
+                    ui.set_min_width(148.0);
+                    if ui
+                        .selectable_value(&mut self.language_preference, None, automatic)
+                        .clicked()
+                    {
+                        ui.close();
+                    }
+                    for lang in Lang::ALL {
+                        if ui
+                            .selectable_value(
+                                &mut self.language_preference,
+                                Some(lang),
+                                lang.name(),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                        }
+                    }
+                });
                 if self.language_preference != previous {
                     self.lang = self.language_preference.unwrap_or_else(Lang::system);
                     Lang::save_preference(self.language_preference);
@@ -1372,54 +1389,58 @@ impl Desktop {
                 }
                 #[cfg(windows)]
                 if idle && let Some(updater) = &mut self.updater {
-                    updater.ui(ui, ctx, self.lang);
+                    updater.ui(ui, ctx, self.lang, utility);
                 }
-                ui.menu_button(
+                let settings = chrome::action(
+                    ui,
+                    Icon::Settings,
                     self.text("Configurações", "Settings", "Configuración"),
-                    |ui| {
-                        self.performance_menu(ui, ctx);
-                        ui.menu_button(self.text("Tema", "Theme", "Tema"), |ui| {
-                            for theme in Theme::ALL {
-                                if ui
-                                    .selectable_label(self.theme == theme, theme.label(self.lang))
-                                    .clicked()
-                                {
-                                    self.theme = theme;
-                                    theme.apply(ctx);
-                                    theme.save();
-                                    ui.close();
-                                }
-                            }
-                        });
-                        #[cfg(windows)]
-                        if ui
-                            .add_enabled(
-                                idle,
-                                egui::Button::new(self.text(
-                                    "Associações de arquivos…",
-                                    "File associations…",
-                                    "Asociaciones de archivos…",
-                                )),
-                            )
-                            .clicked()
-                        {
-                            ui.close();
-                            if let Err(error) = platform::open_file_associations() {
-                                self.error(error);
-                            }
-                        }
-                        if ui
-                            .add_enabled(
-                                idle,
-                                egui::Button::new(self.text("Sobre", "About", "Acerca de")),
-                            )
-                            .clicked()
-                        {
-                            ui.close();
-                            self.sheet = Some(Sheet::About);
-                        }
-                    },
+                    true,
+                    utility,
                 );
+                egui::Popup::menu(&settings).show(|ui| {
+                    self.performance_menu(ui, ctx);
+                    ui.menu_button(self.text("Tema", "Theme", "Tema"), |ui| {
+                        for theme in Theme::ALL {
+                            if ui
+                                .selectable_label(self.theme == theme, theme.label(self.lang))
+                                .clicked()
+                            {
+                                self.theme = theme;
+                                theme.apply(ctx);
+                                theme.save();
+                                ui.close();
+                            }
+                        }
+                    });
+                    #[cfg(windows)]
+                    if ui
+                        .add_enabled(
+                            idle,
+                            egui::Button::new(self.text(
+                                "Associações de arquivos…",
+                                "File associations…",
+                                "Asociaciones de archivos…",
+                            )),
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                        if let Err(error) = platform::open_file_associations() {
+                            self.error(error);
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            idle,
+                            egui::Button::new(self.text("Sobre", "About", "Acerca de")),
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                        self.sheet = Some(Sheet::About);
+                    }
+                });
             });
         });
     }
@@ -1474,72 +1495,73 @@ impl Desktop {
         let selected = !self.selected.is_empty();
         let editable = archive.as_ref().is_some_and(|archive| archive.editable);
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    archive.is_some(),
-                    egui::Button::new(self.text("Extrair tudo", "Extract all", "Extraer todo")),
-                )
-                .clicked()
+            if chrome::action(
+                ui,
+                Icon::Extract,
+                self.text("Extrair tudo", "Extract all", "Extraer todo"),
+                archive.is_some(),
+                ButtonStyle::Plain,
+            )
+            .clicked()
             {
                 self.extract(ctx, false, Destination::Chosen);
             }
-            if ui
-                .add_enabled(
-                    selected,
-                    egui::Button::new(self.text(
-                        "Extrair seleção",
-                        "Extract selection",
-                        "Extraer selección",
-                    )),
-                )
-                .clicked()
+            if chrome::action(
+                ui,
+                Icon::Selection,
+                self.text("Extrair seleção", "Extract selection", "Extraer selección"),
+                selected,
+                ButtonStyle::Plain,
+            )
+            .on_hover_text("Ctrl+E")
+            .clicked()
             {
                 self.extract(ctx, true, Destination::Chosen);
             }
             if cfg!(windows)
-                && ui
-                    .add_enabled(
-                        selected,
-                        egui::Button::new(self.text("Copiar", "Copy", "Copiar")),
-                    )
-                    .on_hover_text("Ctrl+C")
-                    .clicked()
+                && chrome::action(
+                    ui,
+                    Icon::Copy,
+                    self.text("Copiar", "Copy", "Copiar"),
+                    selected,
+                    ButtonStyle::Plain,
+                )
+                .on_hover_text("Ctrl+C")
+                .clicked()
             {
                 self.row_action(ctx, RowAction::Copy);
             }
             ui.separator();
-            if ui
-                .add_enabled(
-                    editable,
-                    egui::Button::new(self.text(
-                        "Adicionar à raiz",
-                        "Add to root",
-                        "Añadir a la raíz",
-                    )),
-                )
-                .clicked()
+            if chrome::action(
+                ui,
+                Icon::Plus,
+                self.text("Adicionar à raiz", "Add to root", "Añadir a la raíz"),
+                editable,
+                ButtonStyle::Plain,
+            )
+            .clicked()
             {
                 self.sheet = Some(Sheet::Sources(Sources::new(Vec::new(), true)));
             }
-            if ui
-                .add_enabled(
-                    editable && selected,
-                    egui::Button::new(self.text("Excluir", "Delete", "Eliminar")),
-                )
-                .clicked()
+            if chrome::action(
+                ui,
+                Icon::Trash,
+                self.text("Excluir", "Delete", "Eliminar"),
+                editable && selected,
+                ButtonStyle::Plain,
+            )
+            .clicked()
             {
                 self.row_action(ctx, RowAction::Delete);
             }
-            if ui
-                .add_enabled(
-                    archive.is_some(),
-                    egui::Button::new(self.text(
-                        "Testar integridade",
-                        "Test integrity",
-                        "Probar integridad",
-                    )),
-                )
-                .clicked()
+            if chrome::action(
+                ui,
+                Icon::Shield,
+                self.text("Testar integridade", "Test integrity", "Probar integridad"),
+                archive.is_some(),
+                ButtonStyle::Plain,
+            )
+            .clicked()
                 && let Some(archive) = archive
             {
                 self.start(ctx, Task::Test(archive), self.password.clone());
@@ -1548,16 +1570,23 @@ impl Desktop {
     }
 
     fn info(&self, ui: &mut egui::Ui, archive: &Archive) {
-        ui.label(
-            RichText::new(self.text("Arquivo", "Archive", "Archivo"))
-                .color(ui.visuals().weak_text_color()),
-        );
+        ui.horizontal(|ui| {
+            brand(ui, 30.0);
+            ui.label(
+                RichText::new(self.text("Arquivo", "Archive", "Archivo"))
+                    .color(ui.visuals().weak_text_color())
+                    .strong(),
+            );
+        });
+        ui.add_space(6.0);
         ui.add(
-            egui::Label::new(RichText::new(file_name(&archive.path)).size(18.0).strong())
+            egui::Label::new(RichText::new(file_name(&archive.path)).size(17.0).strong())
                 .truncate(),
         )
         .on_hover_text(archive.path.display().to_string());
-        ui.add_space(16.0);
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(8.0);
         for (caption, value) in [
             (
                 self.text("Formato", "Format", "Formato"),
@@ -1634,30 +1663,71 @@ impl Desktop {
             "Filtrar en esta carpeta",
         );
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!self.folder.is_empty(), egui::Button::new("↑"))
-                .on_hover_text("Alt+↑")
-                .clicked()
+            if chrome::action(
+                ui,
+                Icon::Up,
+                self.text("Pasta superior", "Parent folder", "Carpeta superior"),
+                !self.folder.is_empty(),
+                ButtonStyle::Compact,
+            )
+            .on_hover_text("Alt+↑")
+            .clicked()
             {
                 self.navigate(archive::parent(&self.folder).to_owned());
             }
-            let path = if self.folder.is_empty() {
-                self.text("Raiz do arquivo", "Archive root", "Raíz del archivo")
-                    .into()
-            } else {
-                self.folder.replace('/', "  ›  ")
-            };
-            let width = (ui.available_width() - 189.0).max(80.0);
-            ui.add_sized([width, 27.0], egui::Label::new(&path).truncate())
-                .on_hover_text(path.clone());
-            if ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.filter)
-                        .id(egui::Id::new("archive-filter"))
-                        .hint_text(hint)
-                        .desired_width(175.0),
-                )
-                .changed()
+            let search_width = (ui.available_width() * 0.34).clamp(152.0, 216.0);
+            let path_width =
+                (ui.available_width() - search_width - ui.spacing().item_spacing.x).max(0.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(path_width, 34.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(path_width);
+                    let root = self.text("Raiz do arquivo", "Archive root", "Raíz del archivo");
+                    if self.folder.is_empty() {
+                        ui.label(RichText::new(root).strong());
+                    } else {
+                        if ui
+                            .add(egui::Button::new(root).frame_when_inactive(false))
+                            .clicked()
+                        {
+                            self.navigate(String::new());
+                        }
+                        if !self.folder.is_empty() {
+                            let path = self.folder.replace('/', "  ›  ");
+                            ui.label("›");
+                            ui.add(egui::Label::new(path.as_str()).truncate())
+                                .on_hover_text(self.folder.as_str());
+                        }
+                    }
+                },
+            );
+            let filter_id = egui::Id::new("archive-filter");
+            let mut search = chrome::frame(ui, egui::Margin::symmetric(8, 0), 8)
+                .fill(ui.visuals().extreme_bg_color);
+            if ctx.memory(|memory| memory.has_focus(filter_id)) {
+                search = search.stroke(egui::Stroke::new(1.0_f32, ui.visuals().hyperlink_color));
+            }
+            if search
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let width = (search_width - 42.0).max(72.0);
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(15.0), egui::Sense::hover());
+                        Icon::Search.paint(ui.painter(), rect, ui.visuals().weak_text_color());
+                        ui.add_sized(
+                            [width, 32.0],
+                            egui::TextEdit::singleline(&mut self.filter)
+                                .id(filter_id)
+                                .hint_text(hint)
+                                .vertical_align(egui::Align::Center)
+                                .frame(egui::Frame::NONE),
+                        )
+                        .changed()
+                    })
+                    .inner
+                })
+                .inner
             {
                 self.refresh();
             }
@@ -1672,8 +1742,8 @@ impl Desktop {
         let row_width = ui.available_width();
         let (head, _) = ui.allocate_exact_size(Vec2::new(row_width, 33.0), egui::Sense::hover());
         ui.painter()
-            .rect_filled(head, 5.0, ui.visuals().faint_bg_color);
-        columns(ui, head, labels, ui.visuals().weak_text_color());
+            .rect_filled(head, 7.0, ui.visuals().faint_bg_color);
+        columns(ui, head, labels, ui.visuals().weak_text_color(), false);
 
         if self.rows.is_empty() {
             ui.add_space(40.0);
@@ -1701,7 +1771,15 @@ impl Desktop {
                     );
                     if self.selected.contains(&id) {
                         ui.painter()
-                            .rect_filled(rect, 4.0, ui.visuals().selection.bg_fill);
+                            .rect_filled(rect, 6.0, ui.visuals().selection.bg_fill);
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(
+                                rect.left_top() + egui::vec2(0.0, 6.0),
+                                egui::vec2(2.0, rect.height() - 12.0),
+                            ),
+                            1.0,
+                            ui.visuals().hyperlink_color,
+                        );
                     } else if response.hovered() {
                         ui.painter()
                             .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
@@ -1712,18 +1790,16 @@ impl Desktop {
                         ui.visuals().weak_text_color()
                     };
                     let center = rect.left_center() + Vec2::new(15.0, 0.0);
-                    let icon = egui::Rect::from_center_size(
-                        center,
-                        Vec2::new(11.0, if entry.directory { 8.0 } else { 12.0 }),
+                    let icon = if entry.directory {
+                        Icon::Folder
+                    } else {
+                        Icon::File
+                    };
+                    icon.paint(
+                        ui.painter(),
+                        egui::Rect::from_center_size(center, Vec2::splat(17.0)),
+                        color,
                     );
-                    ui.painter().rect_stroke(
-                        icon,
-                        2.0,
-                        egui::Stroke::new(1.0_f32, color),
-                        egui::StrokeKind::Inside,
-                    );
-                    let lock = if entry.encrypted { "  *" } else { "" };
-                    let name = format!("{}{lock}", entry.name());
                     let size = if entry.directory {
                         "—".into()
                     } else {
@@ -1733,8 +1809,9 @@ impl Desktop {
                     columns(
                         ui,
                         rect,
-                        [&name, &size, modified],
+                        [entry.name(), &size, modified],
                         ui.visuals().text_color(),
+                        entry.encrypted,
                     );
                     let response = response.on_hover_text(entry.name());
                     if response.clicked() {
@@ -1798,46 +1875,53 @@ impl Desktop {
     }
 
     fn empty(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        egui::Frame::new()
-            .fill(ui.visuals().window_fill)
-            .stroke(egui::Stroke::new(1.0_f32, ui.visuals().window_stroke.color))
-            .corner_radius(8)
-            .show(ui, |ui| {
-                ui.set_min_size(ui.available_size());
-                ui.vertical_centered(|ui| {
-                    ui.add_space((ui.available_height() * 0.33).max(18.0));
-                    brand(ui, 66.0);
-                    ui.add_space(12.0);
-                    ui.label(
-                        RichText::new(self.text(
-                            "Abra um arquivo compactado",
-                            "Open an archive",
-                            "Abre un archivo comprimido",
-                        ))
-                        .size(27.0)
-                        .strong(),
-                    );
-                    ui.add_space(5.0);
-                    ui.label(
-                        RichText::new(self.text(
-                            "Arraste um arquivo até aqui ou escolha um no seu computador.",
-                            "Drop an archive here or choose one from your computer.",
-                            "Arrastra un archivo aquí o elige uno de tu equipo.",
-                        ))
-                        .color(ui.visuals().weak_text_color()),
-                    );
-                    ui.add_space(18.0);
-                    if ui
-                        .add(primary(
-                            ui,
-                            self.text("Escolher arquivo", "Choose a file", "Elegir archivo"),
-                        ))
-                        .clicked()
-                    {
-                        self.choose_archive(ctx);
-                    }
-                });
+        let dragging = ctx.input(|input| !input.raw.hovered_files.is_empty());
+        let fill = ui.visuals().window_fill;
+        let mut surface = chrome::frame(ui, egui::Margin::same(12), 18).fill(
+            Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 156),
+        );
+        if dragging {
+            surface = surface.stroke(egui::Stroke::new(1.5_f32, ui.visuals().hyperlink_color));
+        }
+        surface.show(ui, |ui| {
+            ui.set_min_size(ui.available_size());
+            ui.vertical_centered(|ui| {
+                ui.add_space(((ui.available_height() - 214.0) / 2.0).max(14.0));
+                brand(ui, 78.0);
+                ui.add_space(18.0);
+                ui.label(
+                    RichText::new(self.text(
+                        "Abra um arquivo compactado",
+                        "Open an archive",
+                        "Abre un archivo comprimido",
+                    ))
+                    .size(29.0)
+                    .strong(),
+                );
+                ui.add_space(5.0);
+                ui.label(
+                    RichText::new(self.text(
+                        "Arraste um arquivo compactado até aqui ou escolha no computador.",
+                        "Drop an archive here or choose one from your computer.",
+                        "Arrastra un archivo aquí o elige uno de tu equipo.",
+                    ))
+                    .color(ui.visuals().weak_text_color()),
+                );
+                ui.add_space(18.0);
+                if chrome::action(
+                    ui,
+                    Icon::Open,
+                    self.text("Escolher arquivo", "Choose a file", "Elegir archivo"),
+                    true,
+                    ButtonStyle::Primary,
+                )
+                .on_hover_text("Ctrl+O")
+                .clicked()
+                {
+                    self.choose_archive(ctx);
+                }
             });
+        });
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) {
@@ -2484,41 +2568,39 @@ impl eframe::App for Desktop {
                 _ => self.sheet = Some(Sheet::Sources(Sources::new(drops, false))),
             }
         }
+        chrome::backdrop(ui);
         egui::Panel::top("header")
-            .frame(bar(ui, 16))
+            .frame(bar(ui, 13))
             .show_inside(ui, |ui| self.header(ui, &ctx));
-        egui::Panel::top("toolbar")
-            .frame(bar(ui, 9))
-            .show_inside(ui, |ui| {
-                ui.add_enabled_ui(self.running.is_none(), |ui| self.toolbar(ui, &ctx));
-            });
+        if self.archive.is_some() {
+            egui::Panel::top("toolbar")
+                .frame(bar(ui, 7))
+                .show_inside(ui, |ui| {
+                    ui.add_enabled_ui(self.running.is_none(), |ui| self.toolbar(ui, &ctx));
+                });
+        }
         egui::Panel::bottom("status")
             .frame(bar(ui, 8))
             .show_inside(ui, |ui| self.footer(ui));
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(ui.visuals().panel_fill)
-                    .inner_margin(18),
-            )
+            .frame(egui::Frame::new().inner_margin(18))
             .show_inside(ui, |ui| {
                 ui.add_enabled_ui(self.running.is_none(), |ui| {
                     if let Some(archive) = self.archive.clone() {
-                        let panel = egui::Frame::new()
-                            .fill(ui.visuals().window_fill)
-                            .inner_margin(15)
-                            .corner_radius(7)
-                            .stroke(egui::Stroke::new(1.0_f32, ui.visuals().window_stroke.color));
+                        let panel = chrome::frame(ui, egui::Margin::same(15), 12);
                         egui::Panel::right("archive-info")
                             .resizable(false)
                             .exact_size(222.0)
                             .frame(panel)
                             .show_inside(ui, |ui| self.info(ui, &archive));
-                        egui::CentralPanel::default()
-                            .frame(egui::Frame::new().inner_margin(egui::Margin {
+                        let files = chrome::frame(ui, egui::Margin::same(12), 12).outer_margin(
+                            egui::Margin {
                                 right: 13,
                                 ..egui::Margin::ZERO
-                            }))
+                            },
+                        );
+                        egui::CentralPanel::default()
+                            .frame(files)
                             .show_inside(ui, |ui| self.contents(ui, &ctx, &archive));
                     } else {
                         self.empty(ui, &ctx);
@@ -2530,10 +2612,7 @@ impl eframe::App for Desktop {
 }
 
 fn bar(ui: &egui::Ui, padding: i8) -> egui::Frame {
-    egui::Frame::new()
-        .fill(ui.visuals().window_fill)
-        .inner_margin(egui::Margin::symmetric(18, padding))
-        .stroke(egui::Stroke::new(1.0_f32, ui.visuals().window_stroke.color))
+    chrome::frame(ui, egui::Margin::symmetric(18, padding), 0)
 }
 
 fn primary<'a>(ui: &egui::Ui, text: &'a str) -> egui::Button<'a> {
@@ -2545,34 +2624,18 @@ fn primary<'a>(ui: &egui::Ui, text: &'a str) -> egui::Button<'a> {
     };
     egui::Button::new(RichText::new(text).strong().color(ink))
         .fill(visuals.hyperlink_color)
-        .min_size(Vec2::new(95.0, 30.0))
+        .corner_radius(8)
+        .min_size(Vec2::new(95.0, 34.0))
 }
 
-fn brand(ui: &mut egui::Ui, size: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, size * 0.22, BRAND_INK);
-    let position = |x: f32, y: f32| rect.min + Vec2::new(x, y) * size;
-    let stroke = egui::Stroke::new(size * 0.046, BRAND_GREEN);
-    for (a, b) in [
-        ((0.5, 0.18), (0.82, 0.35)),
-        ((0.82, 0.35), (0.5, 0.53)),
-        ((0.5, 0.53), (0.18, 0.35)),
-        ((0.18, 0.35), (0.5, 0.18)),
-        ((0.18, 0.35), (0.18, 0.65)),
-        ((0.18, 0.65), (0.5, 0.82)),
-        ((0.5, 0.82), (0.82, 0.65)),
-        ((0.82, 0.65), (0.82, 0.35)),
-        ((0.5, 0.53), (0.5, 0.82)),
-        ((0.34, 0.44), (0.66, 0.27)),
-        ((0.5, 0.66), (0.64, 0.58)),
-    ] {
-        painter.line_segment([position(a.0, a.1), position(b.0, b.1)], stroke);
+fn columns(ui: &egui::Ui, rect: egui::Rect, labels: [&str; 3], color: Color32, locked: bool) {
+    let mut left = rect.left() + 31.0;
+    if locked {
+        let area =
+            egui::Rect::from_min_size(egui::pos2(left, rect.center().y - 7.0), Vec2::splat(14.0));
+        Icon::Lock.paint(ui.painter(), area, ui.visuals().hyperlink_color);
+        left += 19.0;
     }
-}
-
-fn columns(ui: &egui::Ui, rect: egui::Rect, labels: [&str; 3], color: Color32) {
-    let left = rect.left() + 29.0;
     let size = (rect.right() - 247.0).max(left + 105.0);
     let date = (rect.right() - 139.0).max(size + 62.0);
     for (index, (x, right, text)) in [

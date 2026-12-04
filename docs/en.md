@@ -12,7 +12,7 @@ Download and run the Windows x64 Setup, then open **MithrilZip** from Start. Sel
 | --- | --- |
 | `Ctrl+O` | Open an archive. |
 | `Ctrl+N` | Create an archive. |
-| `Ctrl+C` | Copy the selection. Keep MithrilZip open and press `Ctrl+V` in File Explorer to start extraction. |
+| `Ctrl+C` | Copy the selection. Keep MithrilZip open and press `Ctrl+V` in File Explorer to start extraction. A progress window offers **Cancel** during longer extractions. |
 | `Ctrl+E` | Extract the selection to a folder you choose. |
 | `Alt+↑` | Browse to the parent folder in the archive. |
 | `Delete` | Remove selected entries from an editable archive after confirmation. |

@@ -20,9 +20,9 @@ The installed app checks GitHub for a newer stable release when it opens. It dow
 2. Select the files or folders you need and press `Ctrl+C`. Wait for the status bar to confirm the copy.
 3. Keep MithrilZip open, navigate to the destination in File Explorer, and press `Ctrl+V`.
 
-![MithrilZip in English with a sample ZIP open and the extraction tools visible](docs/media/app-en.jpg)
+![MithrilZip 0.5.1 in English with a file selected in a sample 7z archive](docs/media/app-en.jpg)
 
-MithrilZip lists the selected items on the clipboard and extracts their contents when File Explorer requests them. File Explorer writes the files into the destination and handles name conflicts. A selected folder keeps its internal structure.
+MithrilZip starts extracting the selection when you paste. For longer extractions, a progress window shows the percentage and offers **Cancel**. File Explorer then writes the files to the destination and handles name conflicts. A selected folder keeps its internal structure.
 
 | Task | Where to find it |
 | --- | --- |

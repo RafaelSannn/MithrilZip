@@ -18,7 +18,7 @@ A versão instalada consulta a última release estável do repositório oficial 
 
 Abra o **MithrilZip** no menu Iniciar ou escolha-o em **Abrir com** para os formatos disponíveis.
 
-![MithrilZip em português com um ZIP de demonstração aberto e um item selecionado](media/app-pt-br.jpg)
+![MithrilZip 0.5.1 em português com um item selecionado em um RAR de demonstração](media/app-pt-br.jpg)
 
 Para ver o ícone RAR nos arquivos `.rar`, escolha o MithrilZip como aplicativo padrão para esse formato. O aplicativo padrão pode ser alterado em **Abrir com → Escolher outro aplicativo** ou nas **Configurações** do Windows.
 
@@ -39,7 +39,7 @@ Na 0.4.0, arraste vários arquivos compactados ou clique em **Extrair em lote**.
 | Idioma | Seletor no topo com português do Brasil, inglês e espanhol. |
 | Créditos | **Sobre** no topo mostra a versão e os links dos projetos de referência. |
 
-O `Ctrl+C` registra a seleção. A extração começa quando o Explorer solicita os dados ao colar. Um arquivo selecionado dentro de uma subpasta vai para o destino e uma pasta selecionada preserva sua estrutura.
+O `Ctrl+C` registra a seleção. A extração começa quando o Explorador solicita os dados ao colar. Durante extrações mais demoradas, uma janela mostra o percentual e oferece o botão **Cancelar**. Um arquivo selecionado dentro de uma subpasta vai para o destino e uma pasta selecionada preserva sua estrutura.
 
 Em **Configurações → Tema**, escolha Do sistema, Claro, Escuro, Dracula ou Nord. **Configurações → Associações de arquivos** abre a tela de aplicativos padrão do Windows, onde você escolhe o MithrilZip para cada extensão.
 

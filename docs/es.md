@@ -4,7 +4,7 @@ MithrilZip es un gestor de archivos comprimidos escrito en Rust. Ejecuta el inst
 
 1. Pulsa **Abrir archivo** o `Ctrl+O`.
 2. Selecciona los archivos o carpetas que quieras copiar y pulsa `Ctrl+C`.
-3. Después de la confirmación, deja MithrilZip abierto y pega con `Ctrl+V` en una carpeta del Explorador. La extracción empieza cuando el Explorador solicita el contenido.
+3. Después de la confirmación, deja MithrilZip abierto y pega con `Ctrl+V` en una carpeta del Explorador. La extracción empieza al pegar. Si tarda, una ventana muestra el porcentaje y ofrece el botón **Cancelar**.
 
 También puedes extraer el contenido completo o la selección, crear un archivo y comprobar su integridad. Los ZIP, 7z y TAR comunes admiten edición. RAR y otros formatos compatibles con 7-Zip admiten lectura y extracción.
 

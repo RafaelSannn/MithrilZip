@@ -8,8 +8,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     thread,
     time::{Duration, SystemTime},
@@ -73,6 +73,7 @@ pub fn check(cancel: &AtomicBool) -> Result<()> {
 pub struct Engine {
     executable: PathBuf,
     extract_threads: Option<usize>,
+    extract_progress: Option<Arc<AtomicU8>>,
     performance: Option<Controller>,
 }
 
@@ -293,12 +294,18 @@ impl Engine {
         Self {
             executable,
             extract_threads: None,
+            extract_progress: None,
             performance: None,
         }
     }
 
     pub fn with_extract_threads(mut self, threads: usize) -> Self {
         self.extract_threads = Some(threads.max(1));
+        self
+    }
+
+    pub fn with_extract_progress(mut self, percent: Arc<AtomicU8>) -> Self {
+        self.extract_progress = Some(percent);
         self
     }
 
@@ -883,10 +890,12 @@ impl Engine {
     ) -> Result<String> {
         check(cancel)?;
         validate_password(password)?;
+        let progress = self.extract_progress.as_deref().filter(|_| command == "x");
         let mut process = Command::new(&self.executable);
         process
             .arg(command)
-            .args(["-sccUTF-8", "-scsUTF-8", "-bsp0", "-bb0"])
+            .args(["-sccUTF-8", "-scsUTF-8", "-bb0"])
+            .arg(if progress.is_some() { "-bsp2" } else { "-bsp0" })
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -926,6 +935,9 @@ impl Engine {
                 out.read_to_end(&mut data).map(|_| data)
             });
             let errors = scope.spawn(move || {
+                if let Some(percent) = progress {
+                    return read_extract_progress(err, percent);
+                }
                 let mut data = Vec::new();
                 err.read_to_end(&mut data).map(|_| data)
             });
@@ -1017,6 +1029,67 @@ impl Engine {
         };
         Err(Error::new(log.chars().take(1100).collect::<String>()))
     }
+}
+
+fn read_extract_progress(mut input: impl Read, percent: &AtomicU8) -> io::Result<Vec<u8>> {
+    let mut buffer = [0; 8192];
+    let mut frame = Vec::new();
+    let mut diagnostics = Vec::new();
+    let mut progress_frame = false;
+    loop {
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            if !progress_frame {
+                diagnostics.extend(frame);
+            }
+            return Ok(diagnostics);
+        }
+        for &byte in &buffer[..count] {
+            match byte {
+                b'\r' | b'\n' | 8 => {
+                    let scanning = frame.strip_suffix(b"M Scan").is_some_and(|prefix| {
+                        prefix
+                            .iter()
+                            .all(|byte| byte.is_ascii_digit() || *byte == b' ')
+                    });
+                    if !progress_frame && !scanning && frame.iter().any(|byte| *byte != b' ') {
+                        diagnostics.append(&mut frame);
+                        diagnostics.push(b'\n');
+                    }
+                    frame.clear();
+                    progress_frame = false;
+                }
+                b'%' if !progress_frame && frame.len() <= 4 => {
+                    // 7-Zip writes a right-aligned percentage before the optional filename.
+                    if let Some(value) = std::str::from_utf8(&frame)
+                        .ok()
+                        .and_then(|prefix| prefix.trim_start_matches(' ').parse::<u8>().ok())
+                        .filter(|value| *value <= 100)
+                    {
+                        percent.fetch_max(value, Ordering::Relaxed);
+                        progress_frame = true;
+                    } else {
+                        frame.push(byte);
+                    }
+                }
+                _ if !progress_frame => frame.push(byte),
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn extraction_progress_handles_split_frames_and_keeps_errors() {
+    let first = b"  0M Scan\r         \r  0%\r    \r 7";
+    let rest = b"2% - 99% report.txt\r 40% - earlier file\rERROR: Data error in 98%.txt\r\n";
+    let percent = AtomicU8::new(0);
+    let diagnostics =
+        read_extract_progress(first.as_slice().chain(rest.as_slice()), &percent).unwrap();
+
+    assert_eq!(percent.load(Ordering::Relaxed), 72);
+    assert_eq!(diagnostics, b"ERROR: Data error in 98%.txt\n");
 }
 
 struct Listing {

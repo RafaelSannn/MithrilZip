@@ -1,4 +1,8 @@
-use crate::{i18n::Lang, platform};
+use crate::{
+    chrome::{self, ButtonStyle, Icon},
+    i18n::Lang,
+    platform,
+};
 use eframe::egui;
 use semver::Version;
 use serde::Deserialize;
@@ -239,7 +243,7 @@ impl Updater {
         });
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, lang: Lang) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, lang: Lang, style: ButtonStyle) {
         let t = |pt, en, es| lang.text(pt, en, es);
         let active = !self.disabled.exists();
         if active && matches!(self.state, State::Idle) {
@@ -261,7 +265,18 @@ impl Updater {
         } else {
             t("Atualizações", "Updates", "Actualizaciones")
         };
-        ui.menu_button(label, |ui| {
+        let button = chrome::action(ui, Icon::Update, label, true, style);
+        if matches!(style, ButtonStyle::Compact)
+            && active
+            && matches!(self.state, State::Pending(_))
+        {
+            ui.painter().circle_filled(
+                button.rect.right_top() + egui::vec2(-5.0, 5.0),
+                2.5,
+                ui.visuals().hyperlink_color,
+            );
+        }
+        egui::Popup::menu(&button).show(|ui| {
             ui.label(format!("MithrilZip {}", env!("CARGO_PKG_VERSION")));
             let mut enable = active;
             if ui

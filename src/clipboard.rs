@@ -1,37 +1,46 @@
-use crate::platform;
-use mithrilzip::archive::{Archive, Engine, Error, Result};
+use crate::{i18n::Lang, platform};
+use mithrilzip::archive::{self, Archive, Engine, Error, Result};
 use std::{
     cell::RefCell,
     mem::{ManuallyDrop, size_of},
     os::windows::ffi::OsStrExt,
     ptr,
-    sync::{Arc, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
 };
 use tempfile::TempDir;
 use windows::{
     Win32::{
         Foundation::{
             DV_E_DVASPECT, DV_E_FORMATETC, DV_E_LINDEX, DV_E_TYMED, E_NOTIMPL, E_POINTER,
-            GlobalFree, HGLOBAL, OLE_E_ADVISENOTSUPPORTED, S_OK, STG_E_READFAULT,
+            ERROR_CANCELLED, GlobalFree, HGLOBAL, HWND, OLE_E_ADVISENOTSUPPORTED, S_OK,
+            STG_E_READFAULT,
         },
         Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL},
         System::{
             Com::{
-                DATADIR_GET, DVASPECT_CONTENT, FORMATETC, IAdviseSink, IDataObject,
-                IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, IStream, STGM_READ,
-                STGM_SHARE_DENY_WRITE, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL, TYMED_ISTREAM,
+                CLSCTX_INPROC_SERVER, CoCreateInstance, DATADIR_GET, DVASPECT_CONTENT, FORMATETC,
+                IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, IStream,
+                STGM_READ, STGM_SHARE_DENY_WRITE, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
+                TYMED_ISTREAM,
             },
             DataExchange::RegisterClipboardFormatW,
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
             Ole::{DROPEFFECT_COPY, OleInitialize, OleSetClipboard, OleUninitialize},
         },
         UI::Shell::{
-            CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CFSTR_PREFERREDDROPEFFECT, FD_ATTRIBUTES,
-            FD_FILESIZE, FD_UNICODE, FILEDESCRIPTORW, SHCreateMemStream, SHCreateStdEnumFmtEtc,
+            CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CFSTR_PREFERREDDROPEFFECT,
+            CLSID_ProgressDialog, FD_ATTRIBUTES, FD_FILESIZE, FD_UNICODE, FILEDESCRIPTORW,
+            IProgressDialog, PROGDLG_NOTIME, SHCreateMemStream, SHCreateStdEnumFmtEtc,
             SHCreateStreamOnFileEx,
         },
     },
-    core::{BOOL, HRESULT, Interface, PCWSTR, Ref, implement},
+    core::{BOOL, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, Ref, implement},
 };
 
 pub(crate) struct Selection {
@@ -155,12 +164,13 @@ impl Clipboard {
         Ok(Self { current: None })
     }
 
-    pub(crate) fn copy(&mut self, selection: Selection) -> Result<()> {
+    pub(crate) fn copy(&mut self, selection: Selection, lang: Lang) -> Result<()> {
         let result = (|| -> windows::core::Result<()> {
             let object: IDataObject = VirtualFiles {
                 selection,
                 formats: Formats::register()?,
                 storage: RefCell::new(None),
+                lang,
             }
             .into();
             // Register metadata now. The data object supplies bytes only on a contents request.
@@ -203,6 +213,7 @@ struct VirtualFiles {
     selection: Selection,
     formats: Formats,
     storage: RefCell<Option<TempDir>>,
+    lang: Lang,
 }
 
 impl VirtualFiles {
@@ -252,18 +263,14 @@ impl VirtualFiles {
         }
         let mut storage = self.storage.try_borrow_mut().map_err(|_| STG_E_READFAULT)?;
         if storage.is_none() {
-            let staged = (|| -> Result<TempDir> {
-                let stage = platform::staging("clipboard")?;
-                self.selection.engine.extract(
-                    &self.selection.archive,
-                    stage.path(),
-                    Some(&self.selection.ids),
-                    self.selection.password.as_deref(),
-                    &AtomicBool::new(false),
-                )?;
-                Ok(stage)
-            })()
-            .map_err(|err| windows::core::Error::new(STG_E_READFAULT, err.to_string()))?;
+            let staged = self.prepare_selection().map_err(|err| {
+                let code = if err.canceled {
+                    HRESULT::from_win32(ERROR_CANCELLED.0)
+                } else {
+                    STG_E_READFAULT
+                };
+                windows::core::Error::new(code, err.to_string())
+            })?;
             *storage = Some(staged);
         }
         let stage = storage.as_ref().ok_or(STG_E_READFAULT)?;
@@ -281,6 +288,114 @@ impl VirtualFiles {
                 false,
                 None::<&IStream>,
             )
+        }
+    }
+
+    fn prepare_selection(&self) -> Result<TempDir> {
+        // Capture the paste target before the user can switch windows during extraction.
+        let owner =
+            HWND(unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() });
+        let selection = &self.selection;
+        let cancel = &AtomicBool::new(false);
+        let percent = Arc::new(AtomicU8::new(0));
+        let engine = selection
+            .engine
+            .clone()
+            .with_extract_progress(percent.clone());
+        let (running, completion) = mpsc::channel::<()>();
+        thread::scope(|scope| {
+            let worker = scope.spawn(move || -> Result<TempDir> {
+                let _running = running;
+                let stage = platform::staging("clipboard")?;
+                engine.extract(
+                    &selection.archive,
+                    stage.path(),
+                    Some(&selection.ids),
+                    selection.password.as_deref(),
+                    cancel,
+                )?;
+                Ok(stage)
+            });
+
+            // GetData blocks the app's event loop. The shell draws its dialog on another thread.
+            let dialog = if completion.recv_timeout(Duration::from_millis(300))
+                == Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                PasteProgress::new(self.lang, owner).ok()
+            } else {
+                None
+            };
+            if let Some(dialog) = &dialog {
+                let mut last_percent = None;
+                let mut finished = false;
+                loop {
+                    if unsafe { dialog.0.HasUserCancelled() }.as_bool() {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                    if finished {
+                        break;
+                    }
+                    let value = percent.load(Ordering::Relaxed).min(99);
+                    if last_percent != Some(value) {
+                        last_percent = Some(value);
+                        dialog.update(value);
+                    }
+                    finished = completion.recv_timeout(Duration::from_millis(50))
+                        != Err(mpsc::RecvTimeoutError::Timeout);
+                }
+            }
+            let stage = worker
+                .join()
+                .map_err(|_| Error::new("Clipboard extraction worker failed."))??;
+            archive::check(cancel)?;
+            if let Some(dialog) = dialog {
+                dialog.update(100);
+            }
+            Ok(stage)
+        })
+    }
+}
+
+struct PasteProgress(IProgressDialog);
+
+impl PasteProgress {
+    fn new(lang: Lang, owner: HWND) -> windows::core::Result<Self> {
+        unsafe {
+            let dialog: IProgressDialog = CoCreateInstance(
+                &CLSID_ProgressDialog,
+                None::<&IUnknown>,
+                CLSCTX_INPROC_SERVER,
+            )?;
+            dialog.SetTitle(windows::core::w!("MithrilZip"))?;
+            let message = HSTRING::from(lang.text(
+                "Preparando arquivos para colar no Explorador…",
+                "Preparing files to paste in File Explorer…",
+                "Preparando archivos para pegar en el Explorador…",
+            ));
+            dialog.SetLine(1, &message, false, None)?;
+            dialog.StartProgressDialog(
+                (!owner.0.is_null()).then_some(owner),
+                None::<&IUnknown>,
+                PROGDLG_NOTIME,
+                None,
+            )?;
+            Ok(Self(dialog))
+        }
+    }
+
+    fn update(&self, percent: u8) {
+        let label = HSTRING::from(format!("{percent}%"));
+        unsafe {
+            let _ = self.0.SetProgress(u32::from(percent), 100);
+            let _ = self.0.SetLine(2, &label, false, None);
+        }
+    }
+}
+
+impl Drop for PasteProgress {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.0.StopProgressDialog();
         }
     }
 }
@@ -420,6 +535,7 @@ mod tests {
             selection: Selection::new(engine, archive, vec![id], "", None).unwrap(),
             formats: Formats::register().unwrap(),
             storage: RefCell::new(None),
+            lang: Lang::En,
         };
         let [descriptor, content, _] = files.formats.advertised();
         assert_eq!(files.validate(&descriptor), S_OK);
