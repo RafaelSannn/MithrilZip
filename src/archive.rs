@@ -1,3 +1,4 @@
+use crate::performance::Controller;
 use std::{
     collections::{HashMap, HashSet},
     env,
@@ -6,7 +7,10 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, SystemTime},
 };
@@ -69,6 +73,7 @@ pub fn check(cancel: &AtomicBool) -> Result<()> {
 pub struct Engine {
     executable: PathBuf,
     extract_threads: Option<usize>,
+    performance: Option<Controller>,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +120,45 @@ impl Archive {
     }
     pub fn has_folder(&self, folder: &str) -> bool {
         self.folders.contains_key(folder)
+    }
+
+    #[cfg(all(windows, feature = "desktop"))]
+    pub fn clipboard_entries<'a>(
+        &'a self,
+        roots: &[usize],
+        folder: &str,
+        password: Option<&str>,
+    ) -> Result<Vec<(&'a Entry, &'a str)>> {
+        self.check()?;
+        let mut entries = self.expand(roots)?;
+        if password.is_none() && entries.iter().any(|e| e.encrypted) {
+            return Err(Error::password());
+        }
+        entries.sort_unstable_by_key(|entry| &entry.path);
+        let mut seen = HashSet::new();
+        entries
+            .into_iter()
+            .map(|entry| {
+                let relative = if folder.is_empty() {
+                    entry.path.as_str()
+                } else {
+                    entry
+                        .path
+                        .strip_prefix(folder)
+                        .and_then(|path| path.strip_prefix('/'))
+                        .ok_or_else(|| {
+                            Error::new("Clipboard selection is outside the current folder.")
+                        })?
+                };
+                safe_path(Path::new(""), relative)?;
+                if entry.special || !seen.insert(disk_key(relative)) {
+                    return Err(Error::new(format!(
+                        "Incompatible clipboard entry: {relative}"
+                    )));
+                }
+                Ok((entry, relative))
+            })
+            .collect()
     }
 
     fn check(&self) -> Result<()> {
@@ -249,11 +293,17 @@ impl Engine {
         Self {
             executable,
             extract_threads: None,
+            performance: None,
         }
     }
 
     pub fn with_extract_threads(mut self, threads: usize) -> Self {
         self.extract_threads = Some(threads.max(1));
+        self
+    }
+
+    pub fn with_performance(mut self, performance: Controller) -> Self {
+        self.performance = Some(performance);
         self
     }
 
@@ -577,6 +627,7 @@ impl Engine {
         ];
         if options.format.password() {
             flags.push(arg(format!("-mx={}", options.level)));
+            self.compression_budget(&mut flags, options.format.kind, cancel);
         }
         if options.format.kind == "7z"
             && let Some(solid) = settings.solid
@@ -599,20 +650,18 @@ impl Engine {
         flags.extend([arg("--"), inner.into_os_string()]);
         self.run("a", &flags, options.password, None, cancel)?;
         if let Some(wrapper) = options.format.wrapper {
-            self.run(
-                "a",
-                &[
-                    arg(format!("-t{wrapper}")),
-                    arg(format!("-mx={}", options.level.max(1))),
-                    arg("-y"),
-                    arg("--"),
-                    output.clone().into_os_string(),
-                    arg("contents.tar"),
-                ],
-                None,
-                Some(stage.path()),
-                cancel,
-            )?;
+            let mut flags = vec![
+                arg(format!("-t{wrapper}")),
+                arg(format!("-mx={}", options.level.max(1))),
+                arg("-y"),
+            ];
+            self.compression_budget(&mut flags, wrapper, cancel);
+            flags.extend([
+                arg("--"),
+                output.clone().into_os_string(),
+                arg("contents.tar"),
+            ]);
+            self.run("a", &flags, None, Some(stage.path()), cancel)?;
         }
         let staged_archive = if volume_destination.is_some() {
             let mut first = output.as_os_str().to_os_string();
@@ -661,6 +710,7 @@ impl Engine {
     ) -> Result<()> {
         let items = inputs(sources, &archive.path)?;
         let mut extra = vec![arg("-sse")];
+        self.compression_budget(&mut extra, &archive.format, cancel);
         if archive.encrypted {
             if password.is_none() {
                 return Err(Error::password());
@@ -740,6 +790,48 @@ impl Engine {
         Ok(())
     }
 
+    fn compression_budget(&self, flags: &mut Vec<OsString>, format: &str, cancel: &AtomicBool) {
+        let Some(performance) = &self.performance else {
+            return;
+        };
+        if !matches!(format, "zip" | "7z" | "xz" | "bzip2") {
+            return;
+        }
+        let plan = performance.plan();
+        if matches!(format, "zip" | "7z")
+            && let Some(memory) = plan.compression_memory_mib
+            && self.supports_compression_memory_hint(cancel)
+        {
+            // 7-Zip's "d" suffix lets the encoder reduce the requested threads for its memory budget.
+            flags.push(arg(format!("-mmt={}d", plan.threads)));
+            flags.push(arg(format!("-mmemuse={memory}m")));
+        } else {
+            flags.push(arg(format!("-mmt={}", plan.threads)));
+        }
+    }
+
+    fn supports_compression_memory_hint(&self, cancel: &AtomicBool) -> bool {
+        static CAPABILITY: Mutex<Option<(PathBuf, bool)>> = Mutex::new(None);
+        if let Ok(cache) = CAPABILITY.lock()
+            && let Some((path, supported)) = &*cache
+            && path == &self.executable
+        {
+            return *supported;
+        }
+        let Ok(info) = self.run("i", &[], None, None, cancel) else {
+            return false;
+        };
+        let supported = info
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("7-Zip "))
+            .filter_map(|version| version.split('.').next()?.parse::<u16>().ok())
+            .any(|major| major >= 26);
+        if let Ok(mut cache) = CAPABILITY.lock() {
+            *cache = Some((self.executable.clone(), supported));
+        }
+        supported
+    }
+
     fn extract_files(
         &self,
         path: &Path,
@@ -764,7 +856,14 @@ impl Engine {
         if let Some(list) = list {
             flags.push(flag("-i@", list));
         }
-        if let Some(threads) = self.extract_threads
+        let plan = self.performance.as_ref().map(Controller::plan);
+        let threads = match (self.extract_threads, plan) {
+            (Some(requested), Some(plan)) if plan.background => Some(requested.min(plan.threads)),
+            (Some(requested), _) => Some(requested),
+            (None, Some(plan)) => Some(plan.threads),
+            (None, None) => None,
+        };
+        if let Some(threads) = threads
             && matches!(format, "zip" | "7z" | "rar" | "rar5" | "xz" | "bzip2")
         {
             flags.push(arg(format!("-mmt={threads}")));
@@ -796,9 +895,24 @@ impl Engine {
             process.current_dir(cwd);
         }
         #[cfg(windows)]
+        let mut background = self
+            .performance
+            .as_ref()
+            .is_some_and(|perf| perf.plan().background);
+        #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            use windows_sys::Win32::System::Threading::{
+                BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW,
+            };
+            process.creation_flags(
+                CREATE_NO_WINDOW
+                    | if background {
+                        BELOW_NORMAL_PRIORITY_CLASS
+                    } else {
+                        0
+                    },
+            );
         }
         let mut child = process.spawn()?;
         #[cfg(windows)]
@@ -820,6 +934,8 @@ impl Engine {
             {
                 let _ = writeln!(stdin, "{password}");
             }
+            #[cfg(windows)]
+            let mut priority_checked = std::time::Instant::now();
             let status = loop {
                 if cancel.load(Ordering::Relaxed) {
                     let _ = child.kill();
@@ -828,6 +944,39 @@ impl Engine {
                 if let Some(status) = child.try_wait()? {
                     break status;
                 }
+                #[cfg(windows)]
+                if priority_checked.elapsed() >= Duration::from_millis(750)
+                    && let Some(performance) = &self.performance
+                {
+                    use std::os::windows::io::AsRawHandle;
+                    use windows_sys::Win32::System::Threading::{
+                        BELOW_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, SetPriorityClass,
+                    };
+                    priority_checked = std::time::Instant::now();
+                    let requested = performance.plan().background;
+                    if requested != background
+                        && unsafe {
+                            SetPriorityClass(
+                                child.as_raw_handle(),
+                                if requested {
+                                    BELOW_NORMAL_PRIORITY_CLASS
+                                } else {
+                                    NORMAL_PRIORITY_CLASS
+                                },
+                            )
+                        } != 0
+                    {
+                        background = requested;
+                    }
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::io::AsRawHandle;
+                    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+                    // Wake on exit instead of sleeping through completion of short listings.
+                    unsafe { WaitForSingleObject(child.as_raw_handle(), 12) };
+                }
+                #[cfg(not(windows))]
                 thread::sleep(Duration::from_millis(12));
             };
             Ok((

@@ -1,8 +1,61 @@
 use mithrilzip::archive::{CreateOptions, Engine, FORMATS, temporary};
+use mithrilzip::performance::{Controller, Profile};
 use std::{fs, path::PathBuf, sync::atomic::AtomicBool};
 
 fn engine() -> Engine {
     Engine::discover().expect("set MITHRILZIP_7ZIP to the complete 7-Zip CLI")
+}
+
+#[test]
+fn performance_budget_preserves_compression_and_batch_outputs() {
+    let performance = Controller::new(Profile::Background);
+    let engine = engine().with_performance(performance.clone());
+    let stop = AtomicBool::new(false);
+    let work = temporary(None).unwrap();
+    let sample = work.path().join("first.txt");
+    let another = work.path().join("second.txt");
+    fs::write(&sample, "first payload").unwrap();
+    fs::write(&another, "second payload").unwrap();
+    let zip = work.path().join("zip-test.zip");
+    let seven = work.path().join("seven-test.7z");
+    for (path, format) in [(&zip, FORMATS[0]), (&seven, FORMATS[1])] {
+        engine
+            .create(
+                path,
+                std::slice::from_ref(&sample),
+                CreateOptions {
+                    format,
+                    level: 5,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+        let archive = engine.open(path, None, &stop).unwrap();
+        engine
+            .add(&archive, std::slice::from_ref(&another), None, &stop)
+            .unwrap();
+    }
+    let destination = temporary(None).unwrap();
+    let results = mithrilzip::batch::extract_pair(
+        &engine,
+        [&zip, &seven],
+        destination.path(),
+        &performance,
+        &stop,
+    );
+    for result in results {
+        let output = result.unwrap().destination;
+        assert_eq!(
+            fs::read_to_string(output.join("first.txt")).unwrap(),
+            "first payload"
+        );
+        assert_eq!(
+            fs::read_to_string(output.join("second.txt")).unwrap(),
+            "second payload"
+        );
+    }
 }
 
 #[test]

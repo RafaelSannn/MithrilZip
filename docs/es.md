@@ -4,13 +4,17 @@ MithrilZip es un gestor de archivos comprimidos escrito en Rust. Ejecuta el inst
 
 1. Pulsa **Abrir archivo** o `Ctrl+O`.
 2. Selecciona los archivos o carpetas que quieras copiar y pulsa `Ctrl+C`.
-3. Después de la confirmación, pega con `Ctrl+V` en una carpeta del Explorador.
+3. Después de la confirmación, deja MithrilZip abierto y pega con `Ctrl+V` en una carpeta del Explorador. La extracción empieza cuando el Explorador solicita el contenido.
 
 También puedes extraer el contenido completo o la selección, crear un archivo y comprobar su integridad. Los ZIP, 7z y TAR comunes admiten edición. RAR y otros formatos compatibles con 7-Zip admiten lectura y extracción.
 
 Selecciona el submenú del Explorador durante la instalación. En Windows 11, aparece en **Mostrar más opciones**. Puedes desinstalar MithrilZip desde **Configuración → Aplicaciones → Aplicaciones instaladas** para quitar también el submenú.
 
 A partir de la versión 0.3.4, el selector de idioma ofrece la opción **Del sistema** y el Explorador puede mostrar iconos por formato. El Explorador muestra estos iconos cuando MithrilZip es la aplicación predeterminada para ese formato.
+
+En **Configuración → Tema** puedes seguir al sistema o elegir Claro, Oscuro, Dracula o Nord. **Configuración → Asociaciones de archivos** abre la pantalla de Windows donde puedes elegir MithrilZip como aplicación predeterminada para cada extensión.
+
+En **Configuración → Rendimiento** puedes elegir **Automático**, **Juego / segundo plano** o **Turbo**. En Windows, los perfiles Automático y Turbo pueden extraer dos archivos a la vez cuando la carga del equipo, la memoria y el almacenamiento lo permiten. El perfil de juego reduce la prioridad del motor de extracción.
 
 En la versión 0.4.0 puedes arrastrar varios archivos comprimidos o elegir **Extraer en lote**. Escoge un destino para que cada archivo se extraiga en su propia carpeta. El menú **Enviar a** del Explorador también ofrece extracción en lote y compresión rápida en ZIP y 7z.
 

@@ -12,10 +12,16 @@ Download and run the Windows x64 Setup, then open **MithrilZip** from Start. Sel
 | --- | --- |
 | `Ctrl+O` | Open an archive. |
 | `Ctrl+N` | Create an archive. |
-| `Ctrl+C` | Prepare the selection for File Explorer. Paste in the destination with `Ctrl+V`. |
+| `Ctrl+C` | Copy the selection. Keep MithrilZip open and press `Ctrl+V` in File Explorer to start extraction. |
 | `Ctrl+E` | Extract the selection to a folder you choose. |
 | `Alt+↑` | Browse to the parent folder in the archive. |
 | `Delete` | Remove selected entries from an editable archive after confirmation. |
+
+## Customize MithrilZip
+
+Open **Settings → Theme** to follow the operating system or select Light, Dark, Dracula, or Nord. On Windows, **Settings → File associations** opens Default apps, where you can choose each extension for the installed MithrilZip.
+
+**Settings → Performance** offers **Automatic**, **Game / background**, and **Turbo**. The menu shows current system CPU use, the logical processor count, and available RAM. In Game mode, new archive tasks use fewer threads and Windows lowers the priority of active engine processes. Turbo can request more threads for supported compression methods while resources are available.
 
 ## Choose an extraction mode
 
@@ -25,11 +31,11 @@ Download and run the Windows x64 Setup, then open **MithrilZip** from Start. Sel
 - **Extract to a folder** creates a folder based on the archive name.
 - Use **Test integrity** if you only want to verify the archive or its password.
 
-## Extract several archives in 0.4.0
+## Extract several archives
 
-Drag the archives into the app or click **Batch extract**. Choose an existing destination folder. MithrilZip validates each archive in temporary storage and publishes completed folders one at a time. **Skip archive** continues the queue when you choose to skip a password prompt.
+Drag archives into the app or click **Batch extract** and choose an existing destination. Automatic and Turbo can extract two archives concurrently on Windows when both sources and the destination are on fast storage and CPU, RAM, and output space allow it. Each archive has separate temporary storage and validation before publishing. **Skip archive** continues the queue when a password is unavailable.
 
-To start the same queue from a script, pass paths after `--`. Omit `--dest` to show the destination picker. `--threads` caps the threads requested from the engine for compatible formats. The report shows elapsed time per item.
+To start the same queue from a script, pass paths after `--`. Omit `--dest` to show the destination picker. Use `--profile auto`, `--profile background`, or `--profile turbo` to override the saved preference for that run. With `--threads`, the queue runs sequentially and treats the value as a per-archive thread ceiling. The report shows elapsed time per item.
 
 ```powershell
 MithrilZip.exe --extract-batch --dest 'D:\Extracted' --threads 4 -- 'D:\Parts\Photos.zip' 'D:\Parts\Notes.7z'

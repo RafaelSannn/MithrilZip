@@ -1,8 +1,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod clipboard;
 mod desktop;
 mod i18n;
 mod platform;
+mod theme;
 #[cfg(windows)]
 mod update;
 

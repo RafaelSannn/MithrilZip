@@ -1,12 +1,12 @@
 [package]
 name = "mithrilzip"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 description = "Archive manager with selective copy and paste into File Explorer"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:rfd", "dep:clipboard-win", "dep:raw-window-handle", "dep:semver", "dep:serde", "dep:sha2", "dep:ureq"]
+desktop = ["dep:eframe", "dep:rfd", "dep:clipboard-win", "dep:windows", "dep:windows-core", "dep:semver", "dep:serde", "dep:sha2", "dep:ureq"]
 
 [dependencies]
 tempfile = "3.23"
@@ -20,9 +20,10 @@ embed-resource = "3"
 rustix = { version = "1.1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_JobObjects", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 clipboard-win = { version = "5.4", features = ["std"], optional = true }
-raw-window-handle = { version = "0.6", optional = true }
+windows = { version = "0.62", optional = true, features = ["Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Shell"] }
+windows-core = { version = "0.62", optional = true }
 semver = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 sha2 = { version = "0.10", optional = true }

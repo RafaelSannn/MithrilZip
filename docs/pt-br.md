@@ -30,7 +30,7 @@ Na 0.4.0, arraste vários arquivos compactados ou clique em **Extrair em lote**.
 | --- | --- |
 | Abrir um arquivo compactado | **Abrir arquivo** no topo, `Ctrl+O` ou arraste um pacote para a janela. |
 | Navegar | Clique duas vezes em uma pasta. Use a seta ou `Alt+↑` para subir. Filtre na caixa acima da lista. |
-| Colar no Explorer | Selecione um arquivo ou pasta na lista. Use **Copiar** ou `Ctrl+C`. Quando a barra inferior confirmar a cópia, pressione `Ctrl+V` na pasta de destino. |
+| Colar no Explorer | Selecione um arquivo ou pasta na lista. Use **Copiar** ou `Ctrl+C`. Mantenha o MithrilZip aberto e pressione `Ctrl+V` na pasta de destino. |
 | Extrair | Use **Extrair tudo** ou **Extrair seleção** (`Ctrl+E`) na barra de ações. **Abrir pasta** aparece depois da extração. |
 | Compactar | **Criar arquivo** ou `Ctrl+N`. Escolha arquivos e pastas, formato, nível de compressão e destino. |
 | Adicionar e excluir | **Adicionar à raiz** e **Excluir** na barra de ações. Disponível para ZIP, 7z e TAR comuns. |
@@ -39,7 +39,11 @@ Na 0.4.0, arraste vários arquivos compactados ou clique em **Extrair em lote**.
 | Idioma | Seletor no topo com português do Brasil, inglês e espanhol. |
 | Créditos | **Sobre** no topo mostra a versão e os links dos projetos de referência. |
 
-O `Ctrl+C` prepara em uma pasta temporária apenas os itens selecionados. Ao colar um arquivo que estava dentro de uma subpasta, ele vai diretamente para o destino. Ao colar uma pasta, a estrutura interna é preservada. O cache antigo é limpo quando o aplicativo é aberto novamente, respeitando os arquivos ainda apontados pela área de transferência.
+O `Ctrl+C` registra a seleção. A extração começa quando o Explorer solicita os dados ao colar. Um arquivo selecionado dentro de uma subpasta vai para o destino e uma pasta selecionada preserva sua estrutura.
+
+Em **Configurações → Tema**, escolha Do sistema, Claro, Escuro, Dracula ou Nord. **Configurações → Associações de arquivos** abre a tela de aplicativos padrão do Windows, onde você escolhe o MithrilZip para cada extensão.
+
+Em **Configurações → Desempenho**, escolha **Automático**, **Jogo / segundo plano** ou **Turbo**. O menu mostra o uso da CPU, a quantidade de processadores lógicos e a RAM disponível. No Windows, os perfis Automático e Turbo podem extrair dois arquivos em paralelo quando o armazenamento, a carga da máquina e o espaço livre permitem. Use Jogo / segundo plano para reduzir a concorrência com outros programas.
 
 ## Menu do Explorer
 

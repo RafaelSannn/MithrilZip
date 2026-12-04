@@ -42,39 +42,6 @@ pub fn publish(paths: &[PathBuf], destination: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(windows)]
-pub fn copy_files(frame: &eframe::Frame, paths: &[PathBuf]) -> Result<()> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    let window = frame
-        .window_handle()
-        .map_err(|error| Error::new(error.to_string()))?;
-    let RawWindowHandle::Win32(handle) = window.as_raw() else {
-        return Err(Error::new("Window has no Win32 handle."));
-    };
-    let names = paths
-        .iter()
-        .map(|path| {
-            path.to_str()
-                .ok_or_else(|| Error::new("File path is not Unicode."))
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let _clipboard = clipboard_win::Clipboard::new_attempts_for(handle.hwnd.get() as _, 10)
-        .map_err(|error| Error::new(error.to_string()))?;
-    clipboard_win::raw::set_file_list_with(&names, clipboard_win::options::DoClear)
-        .map_err(|error| Error::new(error.to_string()))?;
-    if let Some(format) = clipboard_win::raw::register_format("Preferred DropEffect") {
-        let _ = clipboard_win::raw::set_without_clear(format.get(), &1_u32.to_le_bytes());
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-pub fn copy_files(_: &eframe::Frame, _: &[PathBuf]) -> Result<()> {
-    Err(Error::new(
-        "File clipboard integration is currently available on Windows.",
-    ))
-}
-
 pub fn prune_cache() {
     #[cfg(windows)]
     let clipboard = {
@@ -116,6 +83,14 @@ pub fn prune_cache() {
             }
         }
     });
+}
+
+#[cfg(windows)]
+pub fn open_file_associations() -> Result<()> {
+    open(Path::new(
+        "ms-settings:defaultapps?registeredAppUser=MithrilZip",
+    ))
+    .or_else(|_| open(Path::new("ms-settings:defaultapps")))
 }
 
 #[cfg(windows)]

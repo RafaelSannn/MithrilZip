@@ -1,9 +1,10 @@
-use crate::{i18n::Lang, platform};
+use crate::{i18n::Lang, platform, theme::Theme};
 use eframe::egui::{self, Color32, Key, RichText, Vec2};
 use mithrilzip::archive::{
     self, Archive, CreateOptions, CreateSettings, Engine, Error, FORMATS, Result,
 };
 use mithrilzip::batch::{self, extraction_name};
+use mithrilzip::performance::{self, Controller, Profile};
 use std::{
     collections::{BTreeSet, VecDeque},
     ffi::OsString,
@@ -18,14 +19,8 @@ use std::{
 };
 use tempfile::TempDir;
 
-const BACKGROUND: Color32 = Color32::from_rgb(16, 22, 25);
-const PANEL: Color32 = Color32::from_rgb(23, 31, 35);
-const CONTROL: Color32 = Color32::from_rgb(31, 43, 47);
-const LINE: Color32 = Color32::from_rgb(46, 61, 66);
-const GREEN: Color32 = Color32::from_rgb(165, 230, 201);
-const INK: Color32 = Color32::from_rgb(24, 43, 36);
-const TEXT: Color32 = Color32::from_rgb(238, 245, 244);
-const MUTED: Color32 = Color32::from_rgb(171, 188, 190);
+const BRAND_GREEN: Color32 = Color32::from_rgb(165, 230, 201);
+const BRAND_INK: Color32 = Color32::from_rgb(24, 43, 36);
 
 #[derive(Clone, Copy)]
 pub(crate) enum Destination {
@@ -51,6 +46,7 @@ pub(crate) struct BatchRequest {
     paths: Vec<PathBuf>,
     destination: Option<PathBuf>,
     threads: Option<usize>,
+    profile: Option<Profile>,
 }
 
 impl BatchRequest {
@@ -59,6 +55,7 @@ impl BatchRequest {
             paths,
             destination: None,
             threads: None,
+            profile: None,
         }
     }
 
@@ -80,6 +77,15 @@ impl BatchRequest {
                             .and_then(|arg| arg.to_str()?.parse().ok())
                             .filter(|count| *count > 0)
                             .ok_or_else(|| Error::new("--threads requires a positive integer."))?,
+                    );
+                }
+                Some("--profile") if request.profile.is_none() => {
+                    request.profile = Some(
+                        args.next()
+                            .and_then(|value| Profile::from_key(value.to_str()?))
+                            .ok_or_else(|| {
+                                Error::new("--profile requires auto, background, or turbo.")
+                            })?,
                     );
                 }
                 Some("--") => {
@@ -104,6 +110,25 @@ impl BatchRequest {
             ));
         }
         Ok(request)
+    }
+}
+
+fn performance_preference() -> Profile {
+    crate::i18n::settings_dir()
+        .and_then(|root| std::fs::read_to_string(root.join("performance")).ok())
+        .and_then(|key| Profile::from_key(key.trim()))
+        .unwrap_or_default()
+}
+
+fn profile_label(profile: Profile, lang: Lang) -> &'static str {
+    match profile {
+        Profile::Auto => lang.text("Automático", "Automatic", "Automático"),
+        Profile::Background => lang.text(
+            "Jogo / segundo plano",
+            "Game / background",
+            "Juego / segundo plano",
+        ),
+        Profile::Turbo => "Turbo",
     }
 }
 
@@ -142,31 +167,60 @@ pub(crate) fn run_batch_cli(args: impl Iterator<Item = OsString>) -> i32 {
         if !destination.is_dir() {
             return Err(Error::new("Choose an existing destination folder."));
         }
-        let engine =
-            Engine::discover()?.with_extract_threads(batch::thread_budget(request.threads));
+        let performance = Controller::new(request.profile.unwrap_or_else(performance_preference));
+        let mut engine = Engine::discover()?.with_performance(performance.clone());
+        if let Some(threads) = request.threads {
+            engine = engine.with_extract_threads(batch::thread_budget(Some(threads)));
+        }
+        let fast_disk = request.threads.is_none() && performance::fast_destination(&destination);
         let mut seen = BTreeSet::new();
         let mut failed = false;
-        for path in request
+        let mut paths: VecDeque<_> = request
             .paths
             .into_iter()
             .filter(|path| seen.insert(path.clone()))
+            .collect();
+        let mut report = |path: &Path, result: Result<batch::Extraction>| match result {
+            Ok(output) => {
+                let _ = writeln!(
+                    std::io::stdout().lock(),
+                    "OK\t{}\t{}\t{}\t{:?}",
+                    output.list_time.as_millis(),
+                    output.extract_time.as_millis(),
+                    output.publish_time.as_millis(),
+                    output.destination
+                );
+            }
+            Err(error) if error.canceled => (),
+            Err(error) => {
+                failed = true;
+                let _ = writeln!(std::io::stderr().lock(), "ERROR\t{path:?}\t{error}");
+            }
+        };
+        while !STOP.load(Ordering::Relaxed)
+            && let Some(first) = paths.pop_front()
         {
-            match batch::extract_archive(&engine, &path, &destination, None, &STOP) {
-                Ok(output) => {
-                    let _ = writeln!(
-                        std::io::stdout().lock(),
-                        "OK\t{}\t{}\t{}\t{:?}",
-                        output.list_time.as_millis(),
-                        output.extract_time.as_millis(),
-                        output.publish_time.as_millis(),
-                        output.destination
-                    );
-                }
-                Err(error) if error.canceled => return Ok(2),
-                Err(error) => {
-                    failed = true;
-                    let _ = writeln!(std::io::stderr().lock(), "ERROR\t{path:?}\t{error}");
-                }
+            if fast_disk
+                && performance.plan().parallel
+                && let Some(second) = paths.pop_front()
+            {
+                let paired_engine = engine
+                    .clone()
+                    .with_extract_threads(performance.plan().threads.min(4));
+                let [a, b] = batch::extract_pair(
+                    &paired_engine,
+                    [&first, &second],
+                    &destination,
+                    &performance,
+                    &STOP,
+                );
+                report(&first, a);
+                report(&second, b);
+            } else {
+                report(
+                    &first,
+                    batch::extract_archive(&engine, &first, &destination, None, &STOP),
+                );
             }
         }
         Ok(if STOP.load(Ordering::Relaxed) {
@@ -243,9 +297,10 @@ pub fn run(launch: Launch) -> eframe::Result {
         "MithrilZip",
         options,
         Box::new(move |cc| {
-            apply_theme(&cc.egui_ctx);
+            let desktop = Desktop::new(launch);
+            desktop.theme.apply(&cc.egui_ctx);
             platform::prune_cache();
-            Ok(Box::new(Desktop::new(launch)))
+            Ok(Box::new(desktop))
         }),
     )
 }
@@ -271,9 +326,11 @@ enum Task {
     },
     Test(Arc<Archive>),
     Hash(PathBuf),
+    #[cfg(windows)]
     Copy {
         archive: Arc<Archive>,
         ids: Vec<usize>,
+        folder: String,
     },
     OpenItem {
         archive: Arc<Archive>,
@@ -288,6 +345,11 @@ enum Task {
     BatchItem {
         source: PathBuf,
         destination: PathBuf,
+        threads: Option<usize>,
+    },
+    BatchPair {
+        sources: [PathBuf; 2],
+        destination: PathBuf,
         threads: usize,
     },
 }
@@ -299,17 +361,24 @@ impl Task {
             | Self::Create { path, .. }
             | Self::Hash(path)
             | Self::BatchItem { source: path, .. } => path,
+            Self::BatchPair { sources, .. } => &sources[0],
             Self::Add { archive, .. }
             | Self::Delete { archive, .. }
             | Self::Test(archive)
-            | Self::Copy { archive, .. }
             | Self::OpenItem { archive, .. }
             | Self::Extract { archive, .. } => &archive.path,
+            #[cfg(windows)]
+            Self::Copy { archive, .. } => &archive.path,
         }
     }
 
-    fn execute(&self, password: Option<&str>, cancel: &AtomicBool) -> Result<Answer> {
-        let engine = Engine::discover()?;
+    fn execute(
+        &self,
+        password: Option<&str>,
+        cancel: &AtomicBool,
+        performance: Controller,
+    ) -> Result<Answer> {
+        let engine = Engine::discover()?.with_performance(performance.clone());
         match self {
             Self::Open { path, .. } => Ok(Answer::Opened(engine.open(path, password, cancel)?)),
             Self::Create { path, form } => {
@@ -361,27 +430,53 @@ impl Task {
                 source,
                 destination,
                 threads,
-            } => Ok(Answer::BatchItem(batch::extract_archive(
-                &engine.with_extract_threads(*threads),
-                source,
-                destination,
-                password,
-                cancel,
-            )?)),
-            Self::Copy { archive, .. } | Self::OpenItem { archive, .. } => {
-                let copy = matches!(self, Self::Copy { .. });
-                let storage = platform::staging(if copy { "clipboard" } else { "open" })?;
-                let ids = match self {
-                    Self::Copy { ids, .. } => ids.as_slice(),
-                    Self::OpenItem { id, .. } => std::slice::from_ref(id),
-                    _ => unreachable!(),
+            } => {
+                let engine = if let Some(threads) = threads {
+                    engine.with_extract_threads(*threads)
+                } else {
+                    engine
                 };
-                let paths = engine.extract(archive, storage.path(), Some(ids), password, cancel)?;
-                Ok(Answer::Transfer {
-                    storage,
-                    paths,
-                    copy,
-                })
+                Ok(Answer::BatchItem(batch::extract_archive(
+                    &engine,
+                    source,
+                    destination,
+                    password,
+                    cancel,
+                )?))
+            }
+            Self::BatchPair {
+                sources,
+                destination,
+                threads,
+            } => Ok(Answer::BatchPair(batch::extract_pair(
+                &engine.with_extract_threads(*threads),
+                [&sources[0], &sources[1]],
+                destination,
+                &performance,
+                cancel,
+            ))),
+            #[cfg(windows)]
+            Self::Copy {
+                archive,
+                ids,
+                folder,
+            } => Ok(Answer::Clipboard(crate::clipboard::Selection::new(
+                engine,
+                archive.clone(),
+                ids.clone(),
+                folder,
+                password.map(str::to_owned),
+            )?)),
+            Self::OpenItem { archive, id } => {
+                let storage = platform::staging("open")?;
+                let paths = engine.extract(
+                    archive,
+                    storage.path(),
+                    Some(std::slice::from_ref(id)),
+                    password,
+                    cancel,
+                )?;
+                Ok(Answer::Transfer { storage, paths })
             }
             Self::Extract {
                 archive,
@@ -414,10 +509,12 @@ enum Answer {
     Hash(String),
     Extracted(PathBuf),
     BatchItem(batch::Extraction),
+    BatchPair([Result<batch::Extraction>; 2]),
+    #[cfg(windows)]
+    Clipboard(crate::clipboard::Selection),
     Transfer {
         storage: TempDir,
         paths: Vec<PathBuf>,
-        copy: bool,
     },
 }
 
@@ -425,7 +522,9 @@ struct BatchQueue {
     remaining: VecDeque<PathBuf>,
     results: Vec<(PathBuf, Result<batch::Extraction>)>,
     destination: PathBuf,
-    threads: usize,
+    threads: Option<usize>,
+    fast_disk: bool,
+    passwords: VecDeque<PathBuf>,
     total: usize,
     canceled: bool,
 }
@@ -549,6 +648,8 @@ enum RowAction {
 
 struct Desktop {
     lang: Lang,
+    theme: Theme,
+    performance: Controller,
     language_preference: Option<Lang>,
     archive: Option<Arc<Archive>>,
     password: Option<String>,
@@ -564,6 +665,8 @@ struct Desktop {
     status: String,
     output: Option<PathBuf>,
     #[cfg(windows)]
+    clipboard: Option<crate::clipboard::Clipboard>,
+    #[cfg(windows)]
     updater: Option<crate::update::Updater>,
 }
 
@@ -573,6 +676,8 @@ impl Desktop {
         let lang = language_preference.unwrap_or_else(Lang::system);
         Self {
             lang,
+            theme: Theme::load(),
+            performance: Controller::new(performance_preference()),
             language_preference,
             archive: None,
             password: None,
@@ -587,6 +692,8 @@ impl Desktop {
             sheet: None,
             status: lang.text("Pronto", "Ready", "Listo").into(),
             output: None,
+            #[cfg(windows)]
+            clipboard: None,
             #[cfg(windows)]
             updater: crate::update::Updater::configured(),
         }
@@ -605,9 +712,10 @@ impl Desktop {
         let worker_task = task.clone();
         let cancel = stop.clone();
         let secret = password.clone();
+        let performance = self.performance.clone();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let result = worker_task.execute(secret.as_deref(), &cancel);
+            let result = worker_task.execute(secret.as_deref(), &cancel, performance);
             let _ = send.send(result);
             ctx.request_repaint();
         });
@@ -709,12 +817,20 @@ impl Desktop {
         if remaining.is_empty() {
             return;
         }
+        if let Some(profile) = request.profile {
+            self.performance.set_profile(profile);
+        }
+        let fast_disk = request.threads.is_none() && performance::fast_destination(&destination);
         self.batch = Some(BatchQueue {
             total: remaining.len(),
             remaining,
             results: Vec::new(),
             destination,
-            threads: batch::thread_budget(request.threads),
+            threads: request
+                .threads
+                .map(|threads| batch::thread_budget(Some(threads))),
+            fast_disk,
+            passwords: VecDeque::new(),
             canceled: false,
         });
         self.next_batch_item(ctx);
@@ -725,6 +841,21 @@ impl Desktop {
             return;
         };
         if !queue.canceled
+            && let Some(source) = queue.passwords.pop_front()
+        {
+            self.sheet = Some(Sheet::Password {
+                task: Task::BatchItem {
+                    source,
+                    destination: queue.destination.clone(),
+                    threads: queue.threads,
+                },
+                value: String::new(),
+                retry: false,
+                focus: true,
+            });
+            return;
+        }
+        if !queue.canceled
             && let Some(source) = queue.remaining.pop_front()
         {
             let status = format!(
@@ -733,10 +864,22 @@ impl Desktop {
                 queue.total,
                 file_name(&source)
             );
-            let task = Task::BatchItem {
-                source,
-                destination: queue.destination.clone(),
-                threads: queue.threads,
+            let plan = self.performance.plan();
+            let task = if queue.fast_disk
+                && plan.parallel
+                && let Some(other) = queue.remaining.pop_front()
+            {
+                Task::BatchPair {
+                    sources: [source, other],
+                    destination: queue.destination.clone(),
+                    threads: plan.threads.min(4),
+                }
+            } else {
+                Task::BatchItem {
+                    source,
+                    destination: queue.destination.clone(),
+                    threads: queue.threads,
+                }
             };
             self.start(ctx, task, None);
             self.status = status;
@@ -767,7 +910,7 @@ impl Desktop {
         self.next_batch_item(ctx);
     }
 
-    fn poll(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+    fn poll(&mut self, ctx: &egui::Context) {
         let Some(running) = &self.running else {
             return;
         };
@@ -784,6 +927,25 @@ impl Desktop {
             stop,
             ..
         } = self.running.take().expect("active operation");
+        if let Task::BatchPair { sources, .. } = task {
+            if let Some(queue) = self.batch.as_mut() {
+                queue.canceled |= stop.load(Ordering::Relaxed);
+                let results = match result {
+                    Ok(Answer::BatchPair(results)) => results,
+                    Err(error) => [Err(Error::new(error.to_string())), Err(error)],
+                    _ => std::array::from_fn(|_| Err(Error::new("Invalid batch result."))),
+                };
+                for (source, result) in sources.into_iter().zip(results) {
+                    if !queue.canceled && result.as_ref().is_err_and(|error| error.needs_password) {
+                        queue.passwords.push_back(source);
+                    } else {
+                        queue.results.push((source, result));
+                    }
+                }
+            }
+            self.next_batch_item(ctx);
+            return;
+        }
         if let Task::BatchItem { source, .. } = &task {
             let canceled = stop.load(Ordering::Relaxed);
             match result {
@@ -845,7 +1007,7 @@ impl Desktop {
             self.password = password.clone();
         }
         match answer {
-            Answer::BatchItem(_) => unreachable!("batch handled above"),
+            Answer::BatchItem(_) | Answer::BatchPair(_) => unreachable!("batch handled above"),
             Answer::Opened(archive) => {
                 let same = self
                     .archive
@@ -918,33 +1080,39 @@ impl Desktop {
                     )
                     .into();
             }
-            Answer::Transfer {
-                storage,
-                paths,
-                copy,
-            } => {
-                let result = if copy {
-                    platform::copy_files(frame, &paths)
-                } else {
-                    platform::open(&paths[0])
-                };
+            #[cfg(windows)]
+            Answer::Clipboard(selection) => {
+                let result = (|| -> Result<()> {
+                    if self.clipboard.is_none() {
+                        self.clipboard = Some(crate::clipboard::Clipboard::new()?);
+                    }
+                    if let Some(clipboard) = &mut self.clipboard {
+                        clipboard.copy(selection)?;
+                    }
+                    Ok(())
+                })();
                 match result {
                     Ok(()) => {
-                        let _retained_path = storage.keep();
-                        self.status = if copy {
-                            self.text(
-                                "Seleção copiada. Cole com Ctrl+V no Explorer.",
-                                "Selection copied. Press Ctrl+V in Explorer.",
-                                "Selección copiada. Pulsa Ctrl+V en el Explorador.",
+                        self.status = self
+                            .text(
+                                "Seleção copiada. Cole no Explorer com o MithrilZip aberto.",
+                                "Selection copied. Paste in Explorer while MithrilZip is open.",
+                                "Selección copiada. Pega en el Explorador con MithrilZip abierto.",
                             )
-                        } else {
-                            self.text("Item aberto", "Item opened", "Elemento abierto")
-                        }
-                        .into();
+                            .into();
                     }
                     Err(error) => self.error(error),
                 }
             }
+            Answer::Transfer { storage, paths } => match platform::open(&paths[0]) {
+                Ok(()) => {
+                    let _retained_path = storage.keep();
+                    self.status = self
+                        .text("Item aberto", "Item opened", "Elemento abierto")
+                        .into();
+                }
+                Err(error) => self.error(error),
+            },
         }
     }
 
@@ -1056,12 +1224,14 @@ impl Desktop {
                     self.start(ctx, Task::OpenItem { archive, id }, self.password.clone());
                 }
             }
-            RowAction::Copy if cfg!(windows) && !self.selected.is_empty() => {
+            #[cfg(windows)]
+            RowAction::Copy if !self.selected.is_empty() => {
                 self.start(
                     ctx,
                     Task::Copy {
                         archive,
                         ids: self.selected.iter().copied().collect(),
+                        folder: self.folder.clone(),
                     },
                     self.password.clone(),
                 );
@@ -1138,28 +1308,40 @@ impl Desktop {
     }
 
     fn header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let idle = self.running.is_none();
         ui.horizontal(|ui| {
             brand(ui, 34.0);
             ui.label(RichText::new("MithrilZip").size(24.0).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add(primary(self.text(
-                        "Abrir arquivo",
-                        "Open archive",
-                        "Abrir archivo",
-                    )))
+                    .add_enabled(
+                        idle,
+                        primary(
+                            ui,
+                            self.text("Abrir arquivo", "Open archive", "Abrir archivo"),
+                        ),
+                    )
                     .clicked()
                 {
                     self.choose_archive(ctx);
                 }
                 if ui
-                    .button(self.text("Criar arquivo", "Create archive", "Crear archivo"))
+                    .add_enabled(
+                        idle,
+                        egui::Button::new(self.text(
+                            "Criar arquivo",
+                            "Create archive",
+                            "Crear archivo",
+                        )),
+                    )
                     .clicked()
                 {
                     self.sheet = Some(Sheet::Sources(Sources::new(Vec::new(), false)));
                 }
                 let batch_label = self.text("Extrair em lote", "Batch extract", "Extraer en lote");
-                if ui.button(batch_label).clicked()
+                if ui
+                    .add_enabled(idle, egui::Button::new(batch_label))
+                    .clicked()
                     && let Some(paths) = rfd::FileDialog::new().set_title(batch_label).pick_files()
                 {
                     self.sheet = Some(Sheet::Batch(BatchRequest::new(paths)));
@@ -1170,14 +1352,16 @@ impl Desktop {
                     .selected_text(self.lang.code())
                     .width(63.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.language_preference, None, automatic);
-                        for lang in Lang::ALL {
-                            ui.selectable_value(
-                                &mut self.language_preference,
-                                Some(lang),
-                                lang.name(),
-                            );
-                        }
+                        ui.add_enabled_ui(idle, |ui| {
+                            ui.selectable_value(&mut self.language_preference, None, automatic);
+                            for lang in Lang::ALL {
+                                ui.selectable_value(
+                                    &mut self.language_preference,
+                                    Some(lang),
+                                    lang.name(),
+                                );
+                            }
+                        });
                     })
                     .response
                     .on_hover_text(self.text("Idioma", "Language", "Idioma"));
@@ -1187,17 +1371,102 @@ impl Desktop {
                     self.status = self.text("Pronto", "Ready", "Listo").into();
                 }
                 #[cfg(windows)]
-                if let Some(updater) = &mut self.updater {
+                if idle && let Some(updater) = &mut self.updater {
                     updater.ui(ui, ctx, self.lang);
                 }
-                if ui
-                    .button(self.text("Sobre", "About", "Acerca de"))
-                    .clicked()
-                {
-                    self.sheet = Some(Sheet::About);
-                }
+                ui.menu_button(
+                    self.text("Configurações", "Settings", "Configuración"),
+                    |ui| {
+                        self.performance_menu(ui, ctx);
+                        ui.menu_button(self.text("Tema", "Theme", "Tema"), |ui| {
+                            for theme in Theme::ALL {
+                                if ui
+                                    .selectable_label(self.theme == theme, theme.label(self.lang))
+                                    .clicked()
+                                {
+                                    self.theme = theme;
+                                    theme.apply(ctx);
+                                    theme.save();
+                                    ui.close();
+                                }
+                            }
+                        });
+                        #[cfg(windows)]
+                        if ui
+                            .add_enabled(
+                                idle,
+                                egui::Button::new(self.text(
+                                    "Associações de arquivos…",
+                                    "File associations…",
+                                    "Asociaciones de archivos…",
+                                )),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            if let Err(error) = platform::open_file_associations() {
+                                self.error(error);
+                            }
+                        }
+                        if ui
+                            .add_enabled(
+                                idle,
+                                egui::Button::new(self.text("Sobre", "About", "Acerca de")),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            self.sheet = Some(Sheet::About);
+                        }
+                    },
+                );
             });
         });
+    }
+
+    fn performance_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.menu_button(
+            self.text("Desempenho", "Performance", "Rendimiento"),
+            |ui| {
+                for profile in Profile::ALL {
+                    if ui
+                        .selectable_label(
+                            self.performance.profile() == profile,
+                            profile_label(profile, self.lang),
+                        )
+                        .clicked()
+                    {
+                        self.performance.set_profile(profile);
+                        if let Some(root) = crate::i18n::settings_dir()
+                            && std::fs::create_dir_all(&root).is_ok()
+                        {
+                            let _ = std::fs::write(root.join("performance"), profile.key());
+                        }
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                let load = self.performance.load();
+                let cpu = load
+                    .cpu_percent
+                    .map_or_else(|| "–".into(), |value| format!("{value}%"));
+                let ram = load.available_ram.map_or_else(|| "–".into(), size_text);
+                ui.label(format!(
+                    "CPU {cpu} · {} {}",
+                    self.performance.logical_cpus(),
+                    self.text(
+                        "processadores lógicos",
+                        "logical processors",
+                        "procesadores lógicos"
+                    )
+                ));
+                ui.label(format!(
+                    "{} {ram}",
+                    self.text("RAM disponível", "Available RAM", "RAM disponible")
+                ));
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            },
+        );
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -1279,7 +1548,10 @@ impl Desktop {
     }
 
     fn info(&self, ui: &mut egui::Ui, archive: &Archive) {
-        ui.label(RichText::new(self.text("Arquivo", "Archive", "Archivo")).color(MUTED));
+        ui.label(
+            RichText::new(self.text("Arquivo", "Archive", "Archivo"))
+                .color(ui.visuals().weak_text_color()),
+        );
         ui.add(
             egui::Label::new(RichText::new(file_name(&archive.path)).size(18.0).strong())
                 .truncate(),
@@ -1304,7 +1576,11 @@ impl Desktop {
                 archive.file_count.to_string(),
             ),
         ] {
-            ui.label(RichText::new(caption).color(MUTED).small());
+            ui.label(
+                RichText::new(caption)
+                    .color(ui.visuals().weak_text_color())
+                    .small(),
+            );
             ui.label(value);
             ui.add_space(10.0);
         }
@@ -1315,7 +1591,7 @@ impl Desktop {
                     "Password protected",
                     "Protegido con contraseña",
                 ))
-                .color(GREEN),
+                .color(ui.visuals().hyperlink_color),
             );
         }
         if !archive.editable {
@@ -1346,7 +1622,7 @@ impl Desktop {
                     "Select and copy with Ctrl+C. Paste in Explorer with Ctrl+V.",
                     "Selecciona y copia con Ctrl+C. Pega con Ctrl+V en el Explorador.",
                 ))
-                .color(MUTED),
+                .color(ui.visuals().weak_text_color()),
             );
         }
     }
@@ -1395,8 +1671,9 @@ impl Desktop {
         ];
         let row_width = ui.available_width();
         let (head, _) = ui.allocate_exact_size(Vec2::new(row_width, 33.0), egui::Sense::hover());
-        ui.painter().rect_filled(head, 5.0, CONTROL);
-        columns(ui, head, labels, MUTED);
+        ui.painter()
+            .rect_filled(head, 5.0, ui.visuals().faint_bg_color);
+        columns(ui, head, labels, ui.visuals().weak_text_color());
 
         if self.rows.is_empty() {
             ui.add_space(40.0);
@@ -1407,7 +1684,7 @@ impl Desktop {
                         "No items in this view",
                         "No hay elementos en esta vista",
                     ))
-                    .color(MUTED),
+                    .color(ui.visuals().weak_text_color()),
                 )
             });
             return;
@@ -1424,11 +1701,16 @@ impl Desktop {
                     );
                     if self.selected.contains(&id) {
                         ui.painter()
-                            .rect_filled(rect, 4.0, Color32::from_rgb(39, 68, 61));
+                            .rect_filled(rect, 4.0, ui.visuals().selection.bg_fill);
                     } else if response.hovered() {
-                        ui.painter().rect_filled(rect, 4.0, CONTROL);
+                        ui.painter()
+                            .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
                     }
-                    let color = if entry.directory { GREEN } else { MUTED };
+                    let color = if entry.directory {
+                        ui.visuals().hyperlink_color
+                    } else {
+                        ui.visuals().weak_text_color()
+                    };
                     let center = rect.left_center() + Vec2::new(15.0, 0.0);
                     let icon = egui::Rect::from_center_size(
                         center,
@@ -1448,7 +1730,12 @@ impl Desktop {
                         entry.size.map(size_text).unwrap_or_else(|| "—".into())
                     };
                     let modified = entry.modified.get(..16).unwrap_or("—");
-                    columns(ui, rect, [&name, &size, modified], TEXT);
+                    columns(
+                        ui,
+                        rect,
+                        [&name, &size, modified],
+                        ui.visuals().text_color(),
+                    );
                     let response = response.on_hover_text(entry.name());
                     if response.clicked() {
                         self.select(row, ctx.input(|input| input.modifiers));
@@ -1512,8 +1799,8 @@ impl Desktop {
 
     fn empty(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         egui::Frame::new()
-            .fill(PANEL)
-            .stroke(egui::Stroke::new(1.0_f32, LINE))
+            .fill(ui.visuals().window_fill)
+            .stroke(egui::Stroke::new(1.0_f32, ui.visuals().window_stroke.color))
             .corner_radius(8)
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
@@ -1537,15 +1824,14 @@ impl Desktop {
                             "Drop an archive here or choose one from your computer.",
                             "Arrastra un archivo aquí o elige uno de tu equipo.",
                         ))
-                        .color(MUTED),
+                        .color(ui.visuals().weak_text_color()),
                     );
                     ui.add_space(18.0);
                     if ui
-                        .add(primary(self.text(
-                            "Escolher arquivo",
-                            "Choose a file",
-                            "Elegir archivo",
-                        )))
+                        .add(primary(
+                            ui,
+                            self.text("Escolher arquivo", "Choose a file", "Elegir archivo"),
+                        ))
                         .clicked()
                     {
                         self.choose_archive(ctx);
@@ -1556,7 +1842,7 @@ impl Desktop {
 
     fn footer(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&self.status).color(MUTED));
+            ui.label(RichText::new(&self.status).color(ui.visuals().weak_text_color()));
             if !self.selected.is_empty() {
                 ui.separator();
                 ui.label(format!(
@@ -1647,7 +1933,7 @@ impl Desktop {
                     ui.horizontal(|ui| {
                         close = ui.button(lang.text("Cancelar", "Cancel", "Cancelar")).clicked();
                         let title = lang.text("Escolher pasta e extrair", "Choose folder and extract", "Elegir carpeta y extraer");
-                        if ui.add(primary(title)).clicked() {
+                        if ui.add(primary(ui, title)).clicked() {
                             let mut picker = rfd::FileDialog::new().set_title(title);
                             if let Some(parent) = self.output.as_deref().or_else(|| request.paths.first()?.parent()) {
                                 picker = picker.set_directory(parent);
@@ -1758,7 +2044,7 @@ impl Desktop {
                                         "Choose files or folders",
                                         "Elige archivos o carpetas",
                                     ))
-                                    .color(MUTED),
+                                    .color(ui.visuals().weak_text_color()),
                                 );
                             }
                         });
@@ -1904,7 +2190,7 @@ impl Desktop {
                             )
                         };
                         if ui
-                            .add_enabled(!form.paths.is_empty() && !mismatch, primary(button))
+                            .add_enabled(!form.paths.is_empty() && !mismatch, primary(ui, button))
                             .clicked()
                         {
                             if form.adding {
@@ -2007,7 +2293,7 @@ impl Desktop {
                         let submit = ui
                             .add_enabled(
                                 !value.is_empty(),
-                                primary(lang.text("Continuar", "Continue", "Continuar")),
+                                primary(ui, lang.text("Continuar", "Continue", "Continuar")),
                             )
                             .clicked()
                             || (input.lost_focus()
@@ -2117,7 +2403,7 @@ impl Desktop {
                         .show(ui, |ui| {
                             ui.label(detail.as_str());
                         });
-                    close = ui.add(primary("OK")).clicked();
+                    close = ui.add(primary(ui, "OK")).clicked();
                 }
             }
         });
@@ -2164,9 +2450,17 @@ impl eframe::App for Desktop {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.poll(&ctx, frame);
+        self.poll(&ctx);
+        #[cfg(windows)]
+        if self
+            .clipboard
+            .as_mut()
+            .is_some_and(crate::clipboard::Clipboard::check_owner)
+        {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
         self.launch(&ctx);
         self.shortcuts(&ctx);
         if self.running.is_none() && self.sheet.is_none() {
@@ -2191,28 +2485,30 @@ impl eframe::App for Desktop {
             }
         }
         egui::Panel::top("header")
-            .frame(bar(16))
-            .show_inside(ui, |ui| {
-                ui.add_enabled_ui(self.running.is_none(), |ui| self.header(ui, &ctx));
-            });
+            .frame(bar(ui, 16))
+            .show_inside(ui, |ui| self.header(ui, &ctx));
         egui::Panel::top("toolbar")
-            .frame(bar(9))
+            .frame(bar(ui, 9))
             .show_inside(ui, |ui| {
                 ui.add_enabled_ui(self.running.is_none(), |ui| self.toolbar(ui, &ctx));
             });
         egui::Panel::bottom("status")
-            .frame(bar(8))
+            .frame(bar(ui, 8))
             .show_inside(ui, |ui| self.footer(ui));
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BACKGROUND).inner_margin(18))
+            .frame(
+                egui::Frame::new()
+                    .fill(ui.visuals().panel_fill)
+                    .inner_margin(18),
+            )
             .show_inside(ui, |ui| {
                 ui.add_enabled_ui(self.running.is_none(), |ui| {
                     if let Some(archive) = self.archive.clone() {
                         let panel = egui::Frame::new()
-                            .fill(PANEL)
+                            .fill(ui.visuals().window_fill)
                             .inner_margin(15)
                             .corner_radius(7)
-                            .stroke(egui::Stroke::new(1.0_f32, LINE));
+                            .stroke(egui::Stroke::new(1.0_f32, ui.visuals().window_stroke.color));
                         egui::Panel::right("archive-info")
                             .resizable(false)
                             .exact_size(222.0)
@@ -2233,25 +2529,31 @@ impl eframe::App for Desktop {
     }
 }
 
-fn bar(padding: i8) -> egui::Frame {
+fn bar(ui: &egui::Ui, padding: i8) -> egui::Frame {
     egui::Frame::new()
-        .fill(PANEL)
+        .fill(ui.visuals().window_fill)
         .inner_margin(egui::Margin::symmetric(18, padding))
-        .stroke(egui::Stroke::new(1.0_f32, LINE))
+        .stroke(egui::Stroke::new(1.0_f32, ui.visuals().window_stroke.color))
 }
 
-fn primary(text: &str) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(text).strong().color(INK))
-        .fill(GREEN)
+fn primary<'a>(ui: &egui::Ui, text: &'a str) -> egui::Button<'a> {
+    let visuals = ui.visuals();
+    let ink = if visuals.dark_mode {
+        Color32::from_rgb(24, 31, 39)
+    } else {
+        Color32::WHITE
+    };
+    egui::Button::new(RichText::new(text).strong().color(ink))
+        .fill(visuals.hyperlink_color)
         .min_size(Vec2::new(95.0, 30.0))
 }
 
 fn brand(ui: &mut egui::Ui, size: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, size * 0.22, INK);
+    painter.rect_filled(rect, size * 0.22, BRAND_INK);
     let position = |x: f32, y: f32| rect.min + Vec2::new(x, y) * size;
-    let stroke = egui::Stroke::new(size * 0.046, GREEN);
+    let stroke = egui::Stroke::new(size * 0.046, BRAND_GREEN);
     for (a, b) in [
         ((0.5, 0.18), (0.82, 0.35)),
         ((0.82, 0.35), (0.5, 0.53)),
@@ -2293,31 +2595,13 @@ fn columns(ui: &egui::Ui, rect: egui::Rect, labels: [&str; 3], color: Color32) {
                 egui::Align2::LEFT_CENTER,
                 text,
                 egui::FontId::proportional(14.0),
-                if index == 0 { color } else { MUTED },
+                if index == 0 {
+                    color
+                } else {
+                    ui.visuals().weak_text_color()
+                },
             );
     }
-}
-
-fn apply_theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.panel_fill = BACKGROUND;
-    visuals.window_fill = PANEL;
-    visuals.extreme_bg_color = BACKGROUND;
-    visuals.faint_bg_color = CONTROL;
-    visuals.override_text_color = Some(TEXT);
-    visuals.selection.bg_fill = Color32::from_rgb(39, 68, 61);
-    visuals.selection.stroke = egui::Stroke::new(1.0_f32, GREEN);
-    visuals.widgets.inactive.bg_fill = CONTROL;
-    visuals.widgets.inactive.weak_bg_fill = CONTROL;
-    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, LINE);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(51, 75, 72);
-    visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
-    visuals.hyperlink_color = GREEN;
-    ctx.set_visuals(visuals);
-    ctx.global_style_mut(|style| {
-        style.spacing.item_spacing = Vec2::new(8.0, 4.0);
-        style.spacing.button_padding = Vec2::new(10.0, 5.0);
-    });
 }
 
 fn add_paths(paths: &mut Vec<PathBuf>, values: Vec<PathBuf>) {
@@ -2480,7 +2764,7 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            ctx.run_ui(screen.clone(), |ui| desktop.dialog(ui.ctx()));
+            let _ = ctx.run_ui(screen.clone(), |ui| desktop.dialog(ui.ctx()));
             let output = ctx.run_ui(screen, |ui| desktop.dialog(ui.ctx()));
             for text in [
                 "RafaelSannn",

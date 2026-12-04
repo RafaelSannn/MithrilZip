@@ -27,7 +27,10 @@ For unattended installation, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. Set
 | --- | --- |
 | `src/archive.rs` | Archive listing, creation, extraction, editing, integrity checks, and SHA-256 through the 7-Zip CLI. |
 | `src/desktop.rs` | The egui interface, dialogs, selection, navigation, and cancellable background work. |
-| `src/platform.rs` | Windows file clipboard, temporary files, and opening items with the OS. |
+| `src/platform.rs` | Temporary storage and OS integration for opening items or settings. |
+| `src/clipboard.rs` | Windows OLE virtual files and extraction on content requests. |
+| `src/theme.rs` | Light and dark palettes, system theme detection, and saved appearance. |
+| `src/performance.rs` | CPU and memory sampling, engine resource budgets, and eligibility checks for parallel extraction. |
 | `src/update.rs` | Stable release detection, URL and checksum validation, and install on close. |
 | `src/i18n.rs` | Language resolution and the stored user preference. |
 | `scripts/Menu-Explorer.ps1` | Supported extensions, context-menu commands, and per-user file associations. Run with `-Action Plan` to preview the commands. |
