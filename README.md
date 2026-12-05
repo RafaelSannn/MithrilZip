@@ -32,7 +32,7 @@ MithrilZip starts extracting the selection when you paste. For longer extraction
 | Edit a ZIP, 7z, or TAR | Use **Add to root** or **Delete**. |
 | Verify an archive | Choose **Test integrity** in the app or the Explorer submenu. Use **SHA-256** in Explorer to calculate a checksum. |
 | Change language | Choose English, Brazilian Portuguese, or Spanish in the top bar. |
-| Change appearance | Open **Settings → Theme** to choose a palette, including Solarized Dark and Okabe-Ito Protanopia. |
+| Change appearance | Open **Settings → Theme** for Solarized Dark, the two Liquid Glass themes, Cyberpunk and Arcane Protanopia Comfort, or Paul Tol – Muted. |
 | See credits | Open **About** in the top bar. |
 
 ## File Explorer integration
@@ -72,4 +72,4 @@ RafaelSannn maintains MithrilZip as an independent project. The Rust interface a
 - **7-Zip by Igor Pavlov.** MithrilZip runs 7-Zip as a separate process. The installer ships the official binaries, corresponding source archive `engine/7z2606-src.7z`, and the notices `engine/License.txt` and `engine/copying.txt`. The notices cover LGPL and BSD components and the unRAR restriction on Alexander Roshal’s code. [7-Zip license](https://www.7-zip.org/license.txt) · [7-Zip 26.06 source](https://github.com/ip7z/7zip/releases/tag/26.06)
 - **NanaZip by M2-Team and contributors.** NanaZip served as a reference for Explorer workflows such as smart extraction. [NanaZip repository](https://github.com/M2Team/NanaZip) · [NanaZip license](https://github.com/M2Team/NanaZip/blob/main/License.md)
 - **Phosphor Icons.** MithrilZip uses Phosphor Icons for interface controls through the `egui-phosphor` library. [Phosphor Icons](https://github.com/phosphor-icons/core) · [egui-phosphor](https://github.com/amPerl/egui-phosphor)
-- **Theme palettes.** Solarized Dark is based on Ethan Schoonover’s Solarized. Okabe-Ito Protanopia uses the colors of Masataka Okabe and Kei Ito’s Color Universal Design palette. [Solarized](https://ethanschoonover.com/solarized/) · [Color Universal Design](https://jfly.uni-koeln.de/color/)
+- **Theme palettes.** Solarized Dark is based on Ethan Schoonover’s Solarized. Paul Tol – Muted adapts Paul Tol’s muted color scheme. [Solarized](https://ethanschoonover.com/solarized/) · [Paul Tol’s colour schemes](https://sronpersonalpages.nl/~pault/)

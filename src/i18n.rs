@@ -33,12 +33,24 @@ impl Lang {
         self.text("Solarized Dark", "Solarized Dark", "Solarized Dark")
     }
 
-    pub fn okabe_ito_protanopia(self) -> &'static str {
+    pub fn cyberpunk_protanopia(self) -> &'static str {
         self.text(
-            "Okabe-Ito Protanopia",
-            "Okabe-Ito Protanopia",
-            "Okabe-Ito Protanopia",
+            "Cyberpunk (Protanopia Comfort)",
+            "Cyberpunk (Protanopia Comfort)",
+            "Cyberpunk (Protanopia Comfort)",
         )
+    }
+
+    pub fn arcane_protanopia(self) -> &'static str {
+        self.text(
+            "Arcane (Protanopia Comfort)",
+            "Arcane (Protanopia Comfort)",
+            "Arcane (Protanopia Comfort)",
+        )
+    }
+
+    pub fn paul_tol_muted(self) -> &'static str {
+        self.text("Paul Tol – Muted", "Paul Tol – Muted", "Paul Tol – Muted")
     }
 
     pub fn phosphor_credit(self) -> &'static str {

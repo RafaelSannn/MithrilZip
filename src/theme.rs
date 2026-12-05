@@ -12,7 +12,9 @@ pub enum Theme {
     NordFrost,
     Mocha,
     SolarizedDark,
-    OkabeItoProtanopia,
+    CyberpunkProtanopia,
+    ArcaneProtanopia,
+    PaulTolMuted,
     LiquidGlass,
     LiquidGlassDark,
 }
@@ -40,7 +42,7 @@ pub(crate) struct Palette {
 }
 
 impl Theme {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::System,
         Self::Light,
         Self::Dark,
@@ -48,7 +50,9 @@ impl Theme {
         Self::NordFrost,
         Self::Mocha,
         Self::SolarizedDark,
-        Self::OkabeItoProtanopia,
+        Self::CyberpunkProtanopia,
+        Self::ArcaneProtanopia,
+        Self::PaulTolMuted,
         Self::LiquidGlass,
         Self::LiquidGlassDark,
     ];
@@ -62,7 +66,9 @@ impl Theme {
             Self::NordFrost => lang.nord_frost(),
             Self::Mocha => "Catppuccin Mocha",
             Self::SolarizedDark => lang.solarized_dark(),
-            Self::OkabeItoProtanopia => lang.okabe_ito_protanopia(),
+            Self::CyberpunkProtanopia => lang.cyberpunk_protanopia(),
+            Self::ArcaneProtanopia => lang.arcane_protanopia(),
+            Self::PaulTolMuted => lang.paul_tol_muted(),
             Self::LiquidGlass => lang.liquid_glass(),
             Self::LiquidGlassDark => lang.liquid_glass_dark(),
         }
@@ -77,18 +83,20 @@ impl Theme {
             Self::NordFrost => "nord-frost",
             Self::Mocha => "catppuccin-mocha",
             Self::SolarizedDark => "solarized-dark",
-            Self::OkabeItoProtanopia => "okabe-ito-protanopia",
+            Self::CyberpunkProtanopia => "cyberpunk-protanopia",
+            Self::ArcaneProtanopia => "arcane-protanopia",
+            Self::PaulTolMuted => "paul-tol-muted",
             Self::LiquidGlass => "liquid-glass",
             Self::LiquidGlassDark => "liquid-glass-dark",
         }
     }
 
     pub(crate) fn from_key(key: &str) -> Option<Self> {
-        let key = key.trim();
-        if key == "nord" {
-            return Some(Self::NordFrost);
+        match key.trim() {
+            "nord" => Some(Self::NordFrost),
+            "okabe-ito-protanopia" => Some(Self::CyberpunkProtanopia),
+            key => Self::ALL.into_iter().find(|theme| theme.key() == key),
         }
-        Self::ALL.into_iter().find(|theme| theme.key() == key)
     }
 
     pub fn load() -> Self {
@@ -157,7 +165,11 @@ impl Theme {
     pub(crate) fn link_color(self) -> Color32 {
         match self {
             Self::SolarizedDark => rgb(0x71c8f6),
-            Self::OkabeItoProtanopia => rgb(0x56b4e9),
+            Self::CyberpunkProtanopia => rgb(0x33bbee),
+            Self::ArcaneProtanopia => rgb(0x5cc8ff),
+            Self::PaulTolMuted => rgb(0x88ccee),
+            Self::LiquidGlass => rgb(0xa2f8ff),
+            Self::LiquidGlassDark => rgb(0xa0f0d3),
             _ => rgb(self.palette().accent),
         }
     }
@@ -166,7 +178,12 @@ impl Theme {
         let p = self.palette();
         match self {
             Self::SolarizedDark => [rgb(0x859900), rgb(p.success)],
-            Self::OkabeItoProtanopia => [rgb(0x009e73), rgb(p.success)],
+            Self::CyberpunkProtanopia => [rgb(0x33bbee), rgb(0x86dcfa)],
+            Self::ArcaneProtanopia => [rgb(0x4db8ff), rgb(0x5cc8ff)],
+            Self::PaulTolMuted => [
+                rgb(0x44aa99),
+                rgb(0x117733).lerp_to_gamma(rgb(0x44aa99), 0.24),
+            ],
             _ => [rgb(p.accent), rgb(p.accent_end)],
         }
     }
@@ -298,25 +315,65 @@ impl Theme {
                 error: 0xfa8a85,
                 warning: 0xe4b840,
             },
-            Self::OkabeItoProtanopia => Palette {
-                base: 0x121417,
-                top: 0x0e1013,
-                depth: 0x0b1117,
-                card: 0x1f242b,
-                list: 0x191c21,
-                control: 0x282f38,
-                hover: 0x525e70,
-                line: 0x3b4452,
-                text: 0xf5f7fa,
-                muted: 0xb9c2cf,
-                accent: 0x0072b2,
-                accent_end: 0x56b4e9,
-                accent_ink: 0x0b1117,
-                selection: 0x213847,
-                selected_line: 0x56b4e9,
-                success: 0x56b4e9,
-                error: 0xe69f00,
-                warning: 0xf0e442,
+            Self::CyberpunkProtanopia => Palette {
+                base: 0x101018,
+                top: 0x101018,
+                depth: 0x0c0e16,
+                card: 0x181a28,
+                list: 0x161824,
+                control: 0x202436,
+                hover: 0x29354d,
+                line: 0x2d364d,
+                text: 0xffffff,
+                muted: 0xb8c7d9,
+                accent: 0x0077bb,
+                accent_end: 0x33bbee,
+                accent_ink: 0x101018,
+                selection: 0x1a3145,
+                selected_line: 0xffcc00,
+                success: 0x33bbee,
+                error: 0xe6a800,
+                warning: 0xffcc00,
+            },
+            Self::ArcaneProtanopia => Palette {
+                base: 0x111320,
+                top: 0x0c0e18,
+                depth: 0x0c0e18,
+                card: 0x1e2338,
+                list: 0x191d30,
+                control: 0x272e47,
+                hover: 0x303951,
+                line: 0x3a4466,
+                text: 0xf3f5fa,
+                muted: 0xb3bdd4,
+                accent: 0x1e6bb8,
+                accent_end: 0x4db8ff,
+                accent_ink: 0x0c0e18,
+                selection: 0x243953,
+                selected_line: 0xe6b84c,
+                success: 0x5cc8ff,
+                error: 0xe6b84c,
+                warning: 0xffcc4d,
+            },
+            Self::PaulTolMuted => Palette {
+                base: 0x151420,
+                top: 0x100f18,
+                depth: 0x100f18,
+                card: 0x222036,
+                list: 0x1d1b2c,
+                control: 0x2b2842,
+                hover: 0x35314d,
+                line: 0x3e3a5c,
+                text: 0xeef0f6,
+                muted: 0xb5b8cc,
+                accent: 0x332288,
+                accent_end: 0x44aa99,
+                accent_ink: 0x100f18,
+                selection: 0x302848,
+                selected_line: 0x88ccee,
+                success: 0x44aa99,
+                error: 0xe98ca0,
+                warning: 0xddcc77,
             },
             Self::LiquidGlass => Palette {
                 base: 0x102b38,
@@ -327,11 +384,11 @@ impl Theme {
                 control: 0x1d3a47,
                 hover: 0x28515b,
                 line: 0x4b7480,
-                text: 0xf4fbff,
-                muted: 0xb8d0dc,
+                text: 0xffffff,
+                muted: 0xe1edf4,
                 accent: 0x64e8de,
                 accent_end: 0x88f2ff,
-                accent_ink: 0x09212b,
+                accent_ink: 0xffffff,
                 selection: 0x24505b,
                 selected_line: 0x64e8de,
                 success: 0x9ceac0,
@@ -348,10 +405,10 @@ impl Theme {
                 hover: 0x1b3e33,
                 line: 0x365b4e,
                 text: 0xeaf7f2,
-                muted: 0x94b5aa,
+                muted: 0xc1ded3,
                 accent: 0x34d399,
                 accent_end: 0x10b981,
-                accent_ink: 0x061410,
+                accent_ink: 0xeaf7f2,
                 selection: 0x183a30,
                 selected_line: 0x34d399,
                 success: 0x4ade80,
@@ -369,42 +426,66 @@ pub(crate) fn rgb(hex: u32) -> Color32 {
 
 fn visuals(theme: Theme) -> egui::Visuals {
     let palette = theme.palette();
+    let layer = |hex, light, dark| {
+        let color = rgb(hex);
+        let alpha = match theme {
+            Theme::LiquidGlass => light,
+            Theme::LiquidGlassDark => dark,
+            _ => return color,
+        };
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+    };
     let mut style = if theme == Theme::Light {
         egui::Visuals::light()
     } else {
         egui::Visuals::dark()
     };
     style.panel_fill = rgb(palette.base);
-    style.window_fill = rgb(palette.card);
+    style.window_fill = layer(palette.card, 42, 84);
     style.window_stroke.color = rgb(palette.line);
     style.window_corner_radius = 17.into();
     style.menu_corner_radius = 12.into();
-    style.extreme_bg_color = rgb(palette.depth);
-    style.faint_bg_color = rgb(palette.control);
+    style.extreme_bg_color = layer(palette.depth, 38, 75);
+    style.faint_bg_color = layer(palette.control, 24, 54);
     style.override_text_color = Some(rgb(palette.text));
     style.weak_text_color = Some(rgb(palette.muted));
     style.hyperlink_color = theme.link_color();
     style.error_fg_color = rgb(palette.error);
     style.warn_fg_color = rgb(palette.warning);
-    style.selection.bg_fill = rgb(palette.selection);
+    style.selection.bg_fill = layer(palette.selection, 48, 90);
     style.selection.stroke = Stroke::new(1.0_f32, rgb(palette.selected_line));
-    for (widget, fill, line) in [
-        (&mut style.widgets.inactive, palette.control, palette.line),
+    for (widget, fill, line, light, dark) in [
+        (
+            &mut style.widgets.inactive,
+            palette.control,
+            palette.line,
+            29,
+            60,
+        ),
         (
             &mut style.widgets.hovered,
             palette.hover,
             palette.selected_line,
+            43,
+            79,
         ),
         (
             &mut style.widgets.active,
             palette.selection,
             palette.selected_line,
+            48,
+            92,
         ),
-        (&mut style.widgets.open, palette.hover, palette.line),
+        (&mut style.widgets.open, palette.hover, palette.line, 43, 79),
     ] {
-        widget.bg_fill = rgb(fill);
-        widget.weak_bg_fill = rgb(fill);
-        widget.bg_stroke = Stroke::new(1.0_f32, rgb(line));
+        widget.bg_fill = layer(fill, light, dark);
+        widget.weak_bg_fill = widget.bg_fill;
+        let border = if theme.is_glass() {
+            layer(palette.text, light.saturating_add(30), dark).gamma_multiply(0.75)
+        } else {
+            rgb(line)
+        };
+        widget.bg_stroke = Stroke::new(1.0_f32, border);
         widget.fg_stroke.color = rgb(palette.text);
         widget.corner_radius = 10.into();
     }
@@ -461,13 +542,23 @@ mod tests {
             assert_eq!(Theme::from_key(theme.key()), Some(theme));
         }
         assert_eq!(Theme::from_key("nord"), Some(Theme::NordFrost));
+        assert_eq!(
+            Theme::from_key("okabe-ito-protanopia"),
+            Some(Theme::CyberpunkProtanopia)
+        );
         for (theme, key, label) in [
             (Theme::SolarizedDark, "solarized-dark", "Solarized Dark"),
             (
-                Theme::OkabeItoProtanopia,
-                "okabe-ito-protanopia",
-                "Okabe-Ito Protanopia",
+                Theme::CyberpunkProtanopia,
+                "cyberpunk-protanopia",
+                "Cyberpunk (Protanopia Comfort)",
             ),
+            (
+                Theme::ArcaneProtanopia,
+                "arcane-protanopia",
+                "Arcane (Protanopia Comfort)",
+            ),
+            (Theme::PaulTolMuted, "paul-tol-muted", "Paul Tol – Muted"),
         ] {
             assert_eq!(theme.key(), key);
             for lang in Lang::ALL {
@@ -480,7 +571,7 @@ mod tests {
     fn text_is_readable_in_each_palette() {
         for theme in Theme::ALL
             .into_iter()
-            .filter(|theme| *theme != Theme::System)
+            .filter(|theme| *theme != Theme::System && !theme.is_glass())
         {
             let style = visuals(theme);
             let p = theme.palette();
@@ -514,7 +605,12 @@ mod tests {
 
     #[test]
     fn new_themes_keep_buttons_and_statuses_readable() {
-        for theme in [Theme::SolarizedDark, Theme::OkabeItoProtanopia] {
+        for theme in [
+            Theme::SolarizedDark,
+            Theme::CyberpunkProtanopia,
+            Theme::ArcaneProtanopia,
+            Theme::PaulTolMuted,
+        ] {
             let p = theme.palette();
             for weight in [0.0, 0.07, 0.13] {
                 let [start, end] = crate::chrome::primary_colors(theme, weight);
@@ -540,5 +636,52 @@ mod tests {
             }
         }
         assert!(contrast(rgb(0x839496), rgb(Theme::SolarizedDark.palette().list)) >= 4.5);
+    }
+
+    #[test]
+    fn glass_layers_keep_contrast_over_the_backdrop_and_fallback() {
+        use crate::chrome::{Surface, backdrop_colors, glass_fill};
+
+        let over = |layer: Color32, base: Color32| {
+            layer + base.gamma_multiply(1.0 - f32::from(layer.a()) / 255.0)
+        };
+        for theme in [Theme::LiquidGlass, Theme::LiquidGlassDark] {
+            let style = visuals(theme);
+            let p = theme.palette();
+            // The Acrylic backing is tinted dark. Use a light sample of that material,
+            // then also check the opaque gradient used when the system backdrop is unavailable.
+            for backdrop in backdrop_colors(theme, true)
+                .map(|base| over(base, rgb(0x535a62)))
+                .into_iter()
+                .chain(backdrop_colors(theme, false))
+            {
+                for surface in [
+                    Surface::Header,
+                    Surface::Card,
+                    Surface::List,
+                    Surface::Action,
+                    Surface::Overlay,
+                ] {
+                    for fill in glass_fill(theme, surface) {
+                        let background = over(fill, backdrop);
+                        for text in [
+                            style.text_color(),
+                            style.weak_text_color(),
+                            style.hyperlink_color,
+                        ] {
+                            let ratio = contrast(text, background);
+                            assert!(
+                                ratio >= 4.5,
+                                "{} {text:?} on {background:?} has contrast {ratio}",
+                                theme.key()
+                            );
+                        }
+                    }
+                }
+                assert!(
+                    contrast(rgb(p.accent_ink), over(style.selection.bg_fill, backdrop)) >= 4.5
+                );
+            }
+        }
     }
 }

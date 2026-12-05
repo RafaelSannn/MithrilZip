@@ -19,7 +19,7 @@ Download and run the Windows x64 Setup, then open **MithrilZip** from Start. Sel
 
 ## Customize MithrilZip
 
-Open **Settings → Theme** to follow the operating system or select Light, Dark, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Okabe-Ito Protanopia, Liquid Glass, or Liquid Glass Dark. Solarized Dark adapts Ethan Schoonover’s palette for readable text on raised surfaces. Okabe-Ito Protanopia pairs blue and amber accents with text and icons to help distinguish states under red-green color vision deficiency. The glass themes use Acrylic on compatible Windows systems and a tinted gradient when the backdrop is unavailable.
+Open **Settings → Theme** to follow the operating system or select Light, Dark, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Cyberpunk (Protanopia Comfort), Arcane (Protanopia Comfort), Paul Tol – Muted, Liquid Glass, or Liquid Glass Dark. The two Protanopia Comfort themes pair blue and yellow accents with text and icons to distinguish states. Liquid Glass is a cool translucent surface, and Liquid Glass Dark adds an emerald tint. Both use Windows Acrylic on compatible systems and an opaque gradient when blur is unavailable or Windows high contrast is active.
 
 On Windows, **Settings → File associations** opens Default apps, where you can choose each extension for the installed MithrilZip.
 

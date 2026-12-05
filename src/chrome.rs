@@ -253,11 +253,21 @@ fn caption_button(
             let visuals = ui.visuals_mut();
             let (hover_color, press_color) = match theme {
                 Theme::SolarizedDark => (rgb(0xdc322f), rgb(0xdc322f)),
-                Theme::OkabeItoProtanopia => (rgb(0xe69f00), rgb(0xd55e00)),
+                Theme::CyberpunkProtanopia => (rgb(0xffcc00), rgb(0xe6a800)),
+                Theme::ArcaneProtanopia => (rgb(0xffcc4d), rgb(0xe6b84c)),
+                Theme::PaulTolMuted => (rgb(0xcc6677), rgb(0x882255)),
                 _ => (visuals.error_fg_color, visuals.error_fg_color),
             };
-            let hover = mix(visuals.window_fill, hover_color, 0.22);
-            let pressed = mix(visuals.window_fill, press_color, 0.35);
+            let hover = if theme.is_glass() {
+                fade(hover_color, 36)
+            } else {
+                mix(visuals.window_fill, hover_color, 0.22)
+            };
+            let pressed = if theme.is_glass() {
+                fade(press_color, 55)
+            } else {
+                mix(visuals.window_fill, press_color, 0.35)
+            };
             visuals.widgets.hovered.weak_bg_fill = hover;
             visuals.widgets.active.weak_bg_fill = pressed;
         }
@@ -305,6 +315,7 @@ pub fn action(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, style: Button
     let arrow_id = Id::new("action-arrow");
     let mut atoms = Atoms::new(Atom::custom(icon_id, Vec2::splat(16.0)));
     let theme = Theme::current(ui);
+    let glass = theme.is_glass();
     let palette = theme.palette();
     let accent = theme.link_color();
     let ink = rgb(palette.accent_ink);
@@ -324,30 +335,37 @@ pub fn action(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, style: Button
         .corner_radius(17)
         .min_size(vec2(if compact { 36.0 } else { 0.0 }, 34.0));
     let response = ui.add_enabled(enabled, |ui: &mut Ui| {
-        let background = primary.then(|| ui.painter().add(Shape::Noop));
-        let button = if primary {
+        let background = (primary || glass).then(|| ui.painter().add(Shape::Noop));
+        let button = if primary || glass {
             button.fill(Color32::TRANSPARENT).stroke(Stroke::NONE)
         } else {
             button
         };
         let result = button.atom_ui(ui);
         if let Some(index) = background {
-            paint_accent(ui, index, theme, &result.response);
+            if primary {
+                paint_accent(ui, index, theme, &result.response);
+            } else {
+                let rim = control_reflection(&result.response);
+                ui.painter().set(
+                    index,
+                    glass_surface(
+                        ui.painter(),
+                        result.response.rect,
+                        17,
+                        theme,
+                        Surface::Card,
+                        rim,
+                    ),
+                );
+            }
         }
-        let okabe_hover = theme == Theme::OkabeItoProtanopia && result.response.hovered();
         let color = if !enabled {
             ui.visuals().weak_text_color()
         } else if primary {
             ink
         } else if matches!(style, ButtonStyle::Destructive) {
-            let error = rgb(palette.error);
-            if okabe_hover {
-                mix(error, rgb(palette.warning), 0.16)
-            } else {
-                error
-            }
-        } else if okabe_hover {
-            rgb(palette.text)
+            rgb(palette.error)
         } else {
             accent
         };
@@ -370,6 +388,13 @@ pub fn action(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, style: Button
 
 pub fn frame(ui: &Ui, padding: egui::Margin, radius: u8) -> egui::Frame {
     let visuals = ui.visuals();
+    if Theme::current(ui).is_glass() {
+        return egui::Frame::new()
+            .fill(visuals.extreme_bg_color)
+            .stroke(Stroke::new(1.0_f32, fade(Color32::WHITE, 68)))
+            .corner_radius(radius)
+            .inner_margin(padding);
+    }
     egui::Frame::new()
         .fill(fade(
             visuals.window_fill,
@@ -383,19 +408,25 @@ pub fn frame(ui: &Ui, padding: egui::Margin, radius: u8) -> egui::Frame {
 pub fn backdrop(ui: &Ui, acrylic: bool) {
     let bounds = ui.max_rect().intersect(ui.clip_rect());
     let theme = Theme::current(ui);
+    let [start, end] = backdrop_colors(theme, acrylic);
+    ui.painter()
+        .add(gradient(ui.painter(), bounds, 0, start, end, false));
+}
+
+pub(crate) fn backdrop_colors(theme: Theme, acrylic: bool) -> [Color32; 2] {
     let palette = theme.palette();
     let top = rgb(palette.top);
     let depth = rgb(palette.depth);
-    let (start, end) = match (theme, acrylic) {
-        (Theme::LiquidGlass, true) => (fade(top, 100), fade(depth, 158)),
-        (Theme::LiquidGlassDark, true) => (fade(top, 130), fade(depth, 190)),
-        (Theme::LiquidGlassDark, false) => (rgb(palette.base), top),
-        (Theme::SolarizedDark, _) => (rgb(palette.base), rgb(0x04313c)),
-        (Theme::OkabeItoProtanopia, _) => (rgb(palette.base), rgb(palette.list)),
-        _ => (top, depth),
-    };
-    ui.painter()
-        .add(gradient(ui.painter(), bounds, 0, start, end, false));
+    match (theme, acrylic) {
+        (Theme::LiquidGlass, true) => [fade(rgb(0xa1d8ee), 9), fade(depth, 27)],
+        (Theme::LiquidGlassDark, true) => [fade(rgb(0x0b3027), 48), fade(rgb(0x040b09), 84)],
+        (Theme::LiquidGlass | Theme::LiquidGlassDark, false) => [top, depth],
+        (Theme::SolarizedDark, _) => [rgb(palette.base), rgb(0x04313c)],
+        (Theme::CyberpunkProtanopia | Theme::ArcaneProtanopia | Theme::PaulTolMuted, _) => {
+            [rgb(palette.base), rgb(palette.list)]
+        }
+        _ => [top, depth],
+    }
 }
 
 pub(crate) fn primary_colors(theme: Theme, weight: f32) -> [Color32; 2] {
@@ -404,9 +435,12 @@ pub(crate) fn primary_colors(theme: Theme, weight: f32) -> [Color32; 2] {
     let end = rgb(p.accent_end);
     match theme {
         Theme::SolarizedDark => [mix(start, end, weight), end],
-        // Keep the original blue at the rim and lift the fill behind the dark label.
-        Theme::OkabeItoProtanopia => {
-            [start.lerp_to_gamma(end, 0.55), end].map(|color| mix(color, rgb(p.accent_ink), weight))
+        // Keep the original palette colors at the rim, with a lighter fill under the label.
+        Theme::CyberpunkProtanopia | Theme::ArcaneProtanopia => {
+            [start.lerp_to_gamma(end, 0.62), end].map(|color| mix(color, rgb(p.accent_ink), weight))
+        }
+        Theme::PaulTolMuted => {
+            [rgb(0x88ccee), end].map(|color| mix(color, rgb(p.accent_ink), weight))
         }
         _ => [start, end].map(|color| mix(color, rgb(p.accent_ink), weight)),
     }
@@ -424,7 +458,19 @@ fn paint_accent(ui: &Ui, index: egui::layers::ShapeIdx, theme: Theme, response: 
     let rect = response.rect;
     let [start, end] = primary_colors(theme, weight);
     let painter = ui.painter();
-    let shape = if theme == Theme::OkabeItoProtanopia {
+    let shape = if theme.is_glass() {
+        glass_surface(
+            painter,
+            rect,
+            17,
+            theme,
+            Surface::Action,
+            control_reflection(response),
+        )
+    } else if matches!(
+        theme,
+        Theme::CyberpunkProtanopia | Theme::ArcaneProtanopia | Theme::PaulTolMuted
+    ) {
         Shape::Vec(vec![
             gradient(painter, rect, 17, rgb(p.accent), rgb(p.accent_end), true),
             gradient(painter, rect.shrink(1.0), 16, start, end, true),
@@ -434,6 +480,14 @@ fn paint_accent(ui: &Ui, index: egui::layers::ShapeIdx, theme: Theme, response: 
     };
     painter.set(index, shape);
     if response.has_focus() {
+        if matches!(theme, Theme::CyberpunkProtanopia | Theme::ArcaneProtanopia) {
+            ui.painter().rect_stroke(
+                rect.expand(2.0),
+                19,
+                Stroke::new(1.0_f32, rgb(p.selected_line)),
+                egui::StrokeKind::Outside,
+            );
+        }
         ui.painter().rect_stroke(
             rect.shrink(2.0),
             15,
@@ -463,34 +517,78 @@ pub(crate) enum Surface {
     Card,
     List,
     Overlay,
+    Action,
 }
 
-struct GlassMaterial {
-    top: Color32,
-    bottom: Color32,
-    reflection: Color32,
-    edge_alpha: u8,
-    rim_alpha: u8,
-}
-
-fn glass(theme: Theme) -> GlassMaterial {
-    if theme == Theme::LiquidGlassDark {
-        GlassMaterial {
-            top: Color32::from_rgba_unmultiplied(10, 22, 19, 175),
-            bottom: Color32::from_rgba_unmultiplied(6, 13, 12, 215),
-            reflection: rgb(0x9bffdc),
-            edge_alpha: 45,
-            rim_alpha: 75,
-        }
+pub(crate) fn glass_fill(theme: Theme, surface: Surface) -> [Color32; 2] {
+    let dark = theme == Theme::LiquidGlassDark;
+    let [start, end] = if dark {
+        [rgb(0x123b30), rgb(0x071712)]
     } else {
-        GlassMaterial {
-            top: Color32::from_rgba_unmultiplied(18, 28, 36, 130),
-            bottom: Color32::from_rgba_unmultiplied(10, 18, 26, 175),
-            reflection: Color32::WHITE,
-            edge_alpha: 65,
-            rim_alpha: 90,
-        }
+        [rgb(0x87afc1), rgb(0x12232c)]
+    };
+    match (surface, dark) {
+        (Surface::Header, _) => [Color32::TRANSPARENT; 2],
+        (Surface::Card, false) => [fade(start, 24), fade(end, 38)],
+        (Surface::Card, true) => [fade(start, 60), fade(end, 79)],
+        (Surface::List, false) => [fade(start, 18), fade(end, 28)],
+        (Surface::List, true) => [fade(start, 55), fade(end, 69)],
+        (Surface::Action, false) => [fade(rgb(0x3e9ca5), 42), fade(rgb(0x146176), 48)],
+        (Surface::Action, true) => [fade(rgb(0x1f8867), 77), fade(rgb(0x0c4438), 95)],
+        (Surface::Overlay, false) => [fade(rgb(0x132c3b), 166), fade(rgb(0x0d1e2b), 184)],
+        (Surface::Overlay, true) => [fade(rgb(0x12362b), 184), fade(rgb(0x061b14), 201)],
     }
+}
+
+fn control_reflection(response: &Response) -> u8 {
+    if response.is_pointer_button_down_on() || response.has_focus() {
+        38
+    } else if response.hovered() {
+        24
+    } else {
+        0
+    }
+}
+
+pub(crate) fn glass_surface(
+    painter: &Painter,
+    rect: Rect,
+    radius: u8,
+    theme: Theme,
+    surface: Surface,
+    reflection_boost: u8,
+) -> Shape {
+    if matches!(surface, Surface::Header) || !rect.is_positive() {
+        return Shape::Noop;
+    }
+    let dark = theme == Theme::LiquidGlassDark;
+    let reflection = if dark { rgb(0xa5ffe1) } else { Color32::WHITE };
+    let peak: u8 = if dark { 120 } else { 145 };
+    let sheen: u8 = if dark { 8 } else { 11 };
+    let [start, end] = glass_fill(theme, surface);
+    let shadow = egui::Shadow {
+        offset: [0, 3],
+        blur: 10,
+        spread: 0,
+        color: Color32::from_black_alpha(if matches!(surface, Surface::Overlay) {
+            66
+        } else {
+            19
+        }),
+    };
+    Shape::Vec(vec![
+        shadow.as_shape(rect, radius).into(),
+        gradient(painter, rect, radius, start, end, false),
+        gradient(
+            painter,
+            rect.shrink(1.0),
+            radius.saturating_sub(1),
+            fade(reflection, sheen + reflection_boost / 3),
+            Color32::TRANSPARENT,
+            false,
+        ),
+        glass_rim(painter, rect, radius, reflection, peak + reflection_boost),
+    ])
 }
 
 pub(crate) fn surface_shape(
@@ -500,61 +598,24 @@ pub(crate) fn surface_shape(
     theme: Theme,
     surface: Surface,
 ) -> Shape {
+    if theme.is_glass() {
+        return glass_surface(painter, rect, radius, theme, surface, 0);
+    }
     let p = theme.palette();
-    let mut shapes = Vec::with_capacity(4);
-    let (top, bottom, line, rim) = if theme.is_glass() {
-        let glass = glass(theme);
-        let (top, bottom) = match surface {
-            Surface::List => (
-                glass.top.lerp_to_gamma(rgb(p.list), 0.55),
-                glass.bottom.lerp_to_gamma(rgb(p.list), 0.55),
-            ),
-            // Menus and modals can cover text in the file list. Tint the same material
-            // more densely so the underlying text doesn't compete with their labels.
-            Surface::Overlay => (
-                glass.top.lerp_to_gamma(rgb(p.card), 0.72),
-                glass.bottom.lerp_to_gamma(rgb(p.depth), 0.62),
-            ),
-            _ => (glass.top, glass.bottom),
-        };
-        if radius > 0 {
-            shapes.push(
-                egui::Shadow {
-                    offset: [0, 4],
-                    blur: 12,
-                    spread: 0,
-                    color: Color32::from_black_alpha(45),
-                }
-                .as_shape(rect, radius)
-                .into(),
-            );
-        }
-        (
-            top,
-            bottom,
-            fade(glass.reflection, glass.edge_alpha),
-            fade(glass.reflection, glass.rim_alpha),
-        )
-    } else {
-        let (top, bottom) = match surface {
-            Surface::Header => (p.top, p.base),
-            Surface::Card | Surface::Overlay => (p.card, p.list),
-            Surface::List => (p.list, p.list),
-        };
-        (
-            rgb(top),
-            rgb(bottom),
-            rgb(p.line),
-            fade(rgb(p.selected_line), 65),
-        )
+    let (top, bottom) = match surface {
+        Surface::Header => (p.top, p.base),
+        Surface::Card | Surface::Overlay | Surface::Action => (p.card, p.list),
+        Surface::List => (p.list, p.list),
     };
-    shapes.push(gradient(painter, rect, radius, top, bottom, false));
-    shapes.push(Shape::rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0_f32, line),
-        egui::StrokeKind::Inside,
-    ));
+    let mut shapes = vec![
+        gradient(painter, rect, radius, rgb(top), rgb(bottom), false),
+        Shape::rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, rgb(p.line)),
+            egui::StrokeKind::Inside,
+        ),
+    ];
     let inset = f32::from(radius).max(2.0);
     if rect.width() > 2.0 * inset {
         shapes.push(Shape::line_segment(
@@ -562,7 +623,7 @@ pub(crate) fn surface_shape(
                 pos2(rect.left() + inset, rect.top() + 0.5),
                 pos2(rect.right() - inset, rect.top() + 0.5),
             ],
-            Stroke::new(1.0_f32, rim),
+            Stroke::new(1.0_f32, fade(rgb(p.selected_line), 65)),
         ));
     }
     Shape::Vec(shapes)
@@ -579,33 +640,7 @@ pub(crate) fn paint_surface(
 }
 
 pub(crate) fn surface_frame(ui: &Ui) -> egui::Frame {
-    let theme = Theme::current(ui);
-    let p = theme.palette();
-    let frame = egui::Frame::menu(ui.style());
-    if theme.is_glass() {
-        let glass = glass(theme);
-        frame
-            .fill(fade(
-                rgb(p.card),
-                if theme == Theme::LiquidGlassDark {
-                    240
-                } else {
-                    231
-                },
-            ))
-            .stroke(Stroke::new(
-                1.0_f32,
-                fade(glass.reflection, glass.rim_alpha),
-            ))
-            .shadow(egui::Shadow {
-                offset: [0, 5],
-                blur: 16,
-                spread: 0,
-                color: Color32::from_black_alpha(94),
-            })
-    } else {
-        frame
-    }
+    egui::Frame::menu(ui.style())
 }
 
 pub(crate) fn overlay_frame(theme: Theme, frame: egui::Frame) -> egui::Frame {
@@ -719,24 +754,9 @@ fn gradient(
         mesh.colored_vertex(rect.center(), color_at(rect.center()));
         // Meshes bypass egui's path antialiasing. Fade the rim over one physical pixel.
         let half_pixel = (0.5 / painter.pixels_per_point()).min(radius * 0.5);
-        let corners = [
-            rect.right_top() + vec2(-radius, radius),
-            rect.right_bottom() - vec2(radius, radius),
-            rect.left_bottom() + vec2(radius, -radius),
-            rect.left_top() + vec2(radius, radius),
-        ];
-        for (quarter, center) in corners.into_iter().enumerate() {
-            for step in 0..=8 {
-                let angle =
-                    (quarter as f32 - 1.0 + step as f32 / 8.0) * std::f32::consts::FRAC_PI_2;
-                let normal = vec2(angle.cos(), angle.sin());
-                let color = color_at(center + normal * radius);
-                mesh.colored_vertex(center + normal * (radius - half_pixel), color);
-                mesh.colored_vertex(
-                    center + normal * (radius + half_pixel),
-                    Color32::TRANSPARENT,
-                );
-            }
+        for (point, normal) in rounded_edge(rect, radius) {
+            mesh.colored_vertex(point - normal * half_pixel, color_at(point));
+            mesh.colored_vertex(point + normal * half_pixel, Color32::TRANSPARENT);
         }
         let count = mesh.vertices.len() as u32;
         for inner in (1..count).step_by(2) {
@@ -749,10 +769,61 @@ fn gradient(
     Shape::mesh(mesh)
 }
 
+fn rounded_edge(rect: Rect, radius: f32) -> impl Iterator<Item = (Pos2, Vec2)> {
+    let corners = [
+        rect.right_top() + vec2(-radius, radius),
+        rect.right_bottom() - Vec2::splat(radius),
+        rect.left_bottom() + vec2(radius, -radius),
+        rect.left_top() + Vec2::splat(radius),
+    ];
+    corners
+        .into_iter()
+        .enumerate()
+        .flat_map(move |(quarter, center)| {
+            (0..=8).map(move |step| {
+                let angle =
+                    (quarter as f32 - 1.0 + step as f32 / 8.0) * std::f32::consts::FRAC_PI_2;
+                let normal = vec2(angle.cos(), angle.sin());
+                (center + normal * radius, normal)
+            })
+        })
+}
+
+fn glass_rim(painter: &Painter, rect: Rect, radius: u8, color: Color32, peak: u8) -> Shape {
+    let radius = f32::from(radius).min(rect.size().min_elem() * 0.5);
+    let pixel = (1.0 / painter.pixels_per_point()).min(radius * 0.6);
+    let mut mesh = egui::epaint::Mesh::default();
+    for (point, normal) in rounded_edge(rect, radius) {
+        let top = (1.0 - (point.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+        let diagonal = ((normal.x + normal.y).abs() * std::f32::consts::FRAC_1_SQRT_2).powi(4);
+        let intensity = (0.24 + 0.45 * top + 0.54 * diagonal).min(1.0);
+        mesh.colored_vertex(point + normal * (pixel * 0.15), Color32::TRANSPARENT);
+        mesh.colored_vertex(
+            point - normal * (pixel * 0.45),
+            fade(color, (f32::from(peak) * intensity) as u8),
+        );
+        mesh.colored_vertex(point - normal * (pixel * 1.4), Color32::TRANSPARENT);
+    }
+    let count = mesh.vertices.len() as u32;
+    for a in (0..count).step_by(3) {
+        let b = (a + 3) % count;
+        for edge in 0..2 {
+            mesh.add_triangle(a + edge, b + edge, a + edge + 1);
+            mesh.add_triangle(a + edge + 1, b + edge, b + edge + 1);
+        }
+    }
+    Shape::mesh(mesh)
+}
+
 pub fn brand(ui: &mut Ui, size: f32) {
     let theme = Theme::current(ui);
     let p = theme.palette();
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    if theme.is_glass() {
+        paint_surface(ui.painter(), rect, 15, theme, Surface::Action);
+        Icon::Brand.paint(ui.painter(), rect.shrink(size * 0.19), theme.link_color());
+        return;
+    }
     ui.painter().add(gradient(
         ui.painter(),
         rect,

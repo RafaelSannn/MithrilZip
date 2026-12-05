@@ -1802,8 +1802,19 @@ impl Desktop {
                     );
                     let selected = self.selected.contains(&id);
                     if selected {
-                        ui.painter()
-                            .rect_filled(rect, 6.0, ui.visuals().selection.bg_fill);
+                        if self.theme.is_glass() {
+                            ui.painter().add(chrome::glass_surface(
+                                ui.painter(),
+                                rect,
+                                8,
+                                self.theme,
+                                Surface::List,
+                                32,
+                            ));
+                        } else {
+                            ui.painter()
+                                .rect_filled(rect, 6.0, ui.visuals().selection.bg_fill);
+                        }
                         ui.painter().rect_filled(
                             egui::Rect::from_min_size(
                                 rect.left_top() + egui::vec2(0.0, 6.0),
@@ -1813,12 +1824,19 @@ impl Desktop {
                             ui.visuals().hyperlink_color,
                         );
                     } else if response.hovered() {
-                        let hover = if self.theme == Theme::LiquidGlassDark {
-                            Color32::from_rgba_unmultiplied(52, 211, 153, 30)
+                        if self.theme.is_glass() {
+                            ui.painter().add(chrome::glass_surface(
+                                ui.painter(),
+                                rect,
+                                8,
+                                self.theme,
+                                Surface::List,
+                                10,
+                            ));
                         } else {
-                            ui.visuals().faint_bg_color
-                        };
-                        ui.painter().rect_filled(rect, 4.0, hover);
+                            ui.painter()
+                                .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
+                        }
                     }
                     let color = if entry.directory {
                         ui.visuals().hyperlink_color
@@ -1981,9 +1999,7 @@ impl Desktop {
             if !self.selected.is_empty() {
                 let border = match Theme::current(ui) {
                     Theme::SolarizedDark => egui::Stroke::new(1.0_f32, crate::theme::rgb(0x586e75)),
-                    Theme::OkabeItoProtanopia => {
-                        egui::Stroke::new(1.0_f32, crate::theme::rgb(0xcc79a7))
-                    }
+                    Theme::PaulTolMuted => egui::Stroke::new(1.0_f32, crate::theme::rgb(0xaa4499)),
                     _ => egui::Stroke::NONE,
                 };
                 egui::Frame::new()
@@ -2814,12 +2830,15 @@ impl eframe::App for Desktop {
             }
         }
         chrome::backdrop(ui, self.acrylic);
+        let theme = Theme::current(ui);
+        let panel_separator = !theme.is_glass();
         #[cfg(windows)]
         {
             if self.window_chrome.is_none() {
                 chrome::resize_fallback(ui, ui.max_rect());
             }
             egui::Panel::top("title-bar")
+                .show_separator_line(panel_separator)
                 .frame(egui::Frame::NONE)
                 .show_inside(ui, |ui| {
                     let title = self
@@ -2836,9 +2855,9 @@ impl eframe::App for Desktop {
                     );
                 });
         }
-        let theme = Theme::current(ui);
         let header_slot = ui.painter().add(egui::Shape::Noop);
         let header = egui::Panel::top("header")
+            .show_separator_line(panel_separator)
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 13)))
             .show_inside(ui, |ui| self.header(ui, &ctx));
         ui.painter().set(
@@ -2853,12 +2872,14 @@ impl eframe::App for Desktop {
         );
         if self.archive.is_some() {
             egui::Panel::top("toolbar")
+                .show_separator_line(panel_separator)
                 .frame(bar(ui, 7))
                 .show_inside(ui, |ui| {
                     ui.add_enabled_ui(self.running.is_none(), |ui| self.toolbar(ui, &ctx));
                 });
         }
         egui::Panel::bottom("status")
+            .show_separator_line(panel_separator)
             .frame(bar(ui, 8))
             .show_inside(ui, |ui| self.footer(ui));
         egui::CentralPanel::default()
@@ -2868,6 +2889,7 @@ impl eframe::App for Desktop {
                     if let Some(archive) = self.archive.clone() {
                         let card = ui.painter().add(egui::Shape::Noop);
                         let info = egui::Panel::right("archive-info")
+                            .show_separator_line(panel_separator)
                             .resizable(false)
                             .exact_size(222.0)
                             .frame(egui::Frame::new().inner_margin(15))
@@ -2913,7 +2935,12 @@ impl eframe::App for Desktop {
 }
 
 fn bar(ui: &egui::Ui, padding: i8) -> egui::Frame {
-    chrome::surface_frame(ui)
+    let frame = if Theme::current(ui).is_glass() {
+        egui::Frame::new()
+    } else {
+        chrome::surface_frame(ui)
+    };
+    frame
         .inner_margin(egui::Margin::symmetric(18, padding))
         .corner_radius(0)
         .shadow(egui::Shadow::NONE)

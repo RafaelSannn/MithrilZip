@@ -141,7 +141,8 @@ pub(crate) fn set_acrylic(hwnd: windows_sys::Win32::Foundation::HWND, enabled: b
     use windows_sys::Win32::{
         Graphics::Dwm::{
             DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
-            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+            DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
+            DwmSetWindowAttribute,
         },
         UI::{
             Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
@@ -150,11 +151,11 @@ pub(crate) fn set_acrylic(hwnd: windows_sys::Win32::Foundation::HWND, enabled: b
         },
     };
 
-    let set = |material: i32| unsafe {
+    let set = |attribute: i32, value: i32| unsafe {
         DwmSetWindowAttribute(
             hwnd,
-            DWMWA_SYSTEMBACKDROP_TYPE as u32,
-            std::ptr::from_ref(&material).cast(),
+            attribute as u32,
+            std::ptr::from_ref(&value).cast(),
             size_of::<i32>() as u32,
         )
     };
@@ -172,20 +173,79 @@ pub(crate) fn set_acrylic(hwnd: windows_sys::Win32::Foundation::HWND, enabled: b
             )
         } != 0
         && contrast.dwFlags & HCF_HIGHCONTRASTON != 0;
-    if enabled && !high_contrast && set(DWMSBT_TRANSIENTWINDOW) >= 0 {
-        let glass = MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
-        };
-        if unsafe { DwmExtendFrameIntoClientArea(hwnd, &glass) } >= 0 {
+    set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+    // Extending the native frame across the client also paints its caption buttons
+    // below the transparent egui title bar. Keep the native styles for Snap.
+    unsafe { DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default()) };
+    let active = enabled && !high_contrast;
+    const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+    const ACCENT_DISABLED: u32 = 0;
+    if active {
+        set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE);
+        // ABGR tint limits the brightness of a white backdrop without adding
+        // another opaque application layer over the blurred content.
+        if accent_policy(hwnd, ACCENT_ENABLE_ACRYLICBLURBEHIND, 0xb5201814) {
             return true;
         }
     }
-    set(DWMSBT_NONE);
-    unsafe { DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default()) };
-    false
+    accent_policy(hwnd, ACCENT_DISABLED, 0);
+    let material = if active {
+        DWMSBT_TRANSIENTWINDOW
+    } else {
+        DWMSBT_NONE
+    };
+    set(DWMWA_SYSTEMBACKDROP_TYPE, material) >= 0 && active
+}
+
+#[cfg(windows)]
+fn accent_policy(hwnd: windows_sys::Win32::Foundation::HWND, state: u32, tint: u32) -> bool {
+    use windows_sys::{
+        Win32::{
+            Foundation::HWND,
+            System::LibraryLoader::{GetModuleHandleW, GetProcAddress},
+        },
+        core::{BOOL, s, w},
+    };
+
+    #[repr(C)]
+    struct AccentPolicy {
+        state: u32,
+        flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+
+    #[repr(C)]
+    struct AttributeData<'a> {
+        attribute: i32,
+        policy: &'a AccentPolicy,
+        size: usize,
+    }
+
+    let user32 = unsafe { GetModuleHandleW(w!("user32.dll")) };
+    if user32.is_null() {
+        return false;
+    }
+    let Some(address) = (unsafe { GetProcAddress(user32, s!("SetWindowCompositionAttribute")) })
+    else {
+        return false;
+    };
+    let set: unsafe extern "system" fn(HWND, *const AttributeData<'_>) -> BOOL =
+        unsafe { std::mem::transmute(address) };
+    let policy = AccentPolicy {
+        state,
+        flags: 0,
+        gradient_color: tint,
+        animation_id: 0,
+    };
+    // ACCENT_POLICY is a User32 extension. The documented DWM material is the fallback.
+    const WCA_ACCENT_POLICY: i32 = 19;
+    let data = AttributeData {
+        attribute: WCA_ACCENT_POLICY,
+        policy: &policy,
+        size: size_of::<AccentPolicy>(),
+    };
+    unsafe { set(hwnd, &data) != 0 }
 }
 
 #[cfg(windows)]
