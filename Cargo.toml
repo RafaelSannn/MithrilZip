@@ -1,6 +1,6 @@
 [package]
 name = "mithrilzip"
-version = "0.6.1"
+version = "0.6.2"
 edition = "2024"
 description = "Archive manager with selective copy and paste into File Explorer"
 
