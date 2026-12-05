@@ -12,7 +12,9 @@ Selecciona el submenú del Explorador durante la instalación. En Windows 11, ap
 
 A partir de la versión 0.3.4, el selector de idioma ofrece la opción **Del sistema** y el Explorador puede mostrar iconos por formato. El Explorador muestra estos iconos cuando MithrilZip es la aplicación predeterminada para ese formato.
 
-En **Configuración → Tema** puedes seguir al sistema o elegir Claro, Oscuro, Dracula, Nord Frost, Catppuccin Mocha, Liquid Glass o Liquid Glass Dark. Los dos temas de vidrio usan Acrylic en sistemas Windows compatibles y un degradado cuando el efecto de fondo no está disponible. **Configuración → Asociaciones de archivos** abre la pantalla de Windows donde puedes elegir MithrilZip como aplicación predeterminada para cada extensión.
+En **Configuración → Tema** puedes seguir al sistema o elegir Claro, Oscuro, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Okabe-Ito Protanopia, Liquid Glass o Liquid Glass Dark. Solarized Dark adapta la paleta de Ethan Schoonover para mantener la legibilidad del texto en los paneles elevados. Okabe-Ito Protanopia combina acentos azules y ámbar con texto e iconos para ayudar a distinguir estados en el daltonismo rojo-verde. Los temas de vidrio usan Acrylic en sistemas Windows compatibles y un degradado cuando el efecto de fondo no está disponible.
+
+**Configuración → Asociaciones de archivos** abre la pantalla de Windows donde puedes elegir MithrilZip como aplicación predeterminada para cada extensión.
 
 En **Configuración → Rendimiento** puedes elegir **Automático**, **Juego / segundo plano** o **Turbo**. En Windows, los perfiles Automático y Turbo pueden extraer dos archivos a la vez cuando la carga del equipo, la memoria y el almacenamiento lo permiten. El perfil de juego reduce la prioridad del motor de extracción.
 

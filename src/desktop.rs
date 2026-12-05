@@ -1800,7 +1800,8 @@ impl Desktop {
                         Vec2::new(ui.available_width(), 30.0),
                         egui::Sense::click(),
                     );
-                    if self.selected.contains(&id) {
+                    let selected = self.selected.contains(&id);
+                    if selected {
                         ui.painter()
                             .rect_filled(rect, 6.0, ui.visuals().selection.bg_fill);
                         ui.painter().rect_filled(
@@ -1841,11 +1842,17 @@ impl Desktop {
                         entry.size.map(size_text).unwrap_or_else(|| "—".into())
                     };
                     let modified = entry.modified.get(..16).unwrap_or("—");
+                    let text_color =
+                        if self.theme == Theme::SolarizedDark && !selected && !response.hovered() {
+                            crate::theme::rgb(0x839496)
+                        } else {
+                            ui.visuals().text_color()
+                        };
                     columns(
                         ui,
                         rect,
                         [entry.name(), &size, modified],
-                        ui.visuals().text_color(),
+                        text_color,
                         entry.encrypted,
                     );
                     let response = response.on_hover_text(entry.name());
@@ -1926,7 +1933,8 @@ impl Desktop {
                         "Abre un archivo comprimido",
                     ))
                     .size(29.0)
-                    .strong(),
+                    .strong()
+                    .color(theme.heading_color()),
                 );
                 ui.add_space(5.0);
                 ui.label(
@@ -1971,8 +1979,16 @@ impl Desktop {
         ui.horizontal(|ui| {
             ui.label(RichText::new(&self.status).color(ui.visuals().weak_text_color()));
             if !self.selected.is_empty() {
+                let border = match Theme::current(ui) {
+                    Theme::SolarizedDark => egui::Stroke::new(1.0_f32, crate::theme::rgb(0x586e75)),
+                    Theme::OkabeItoProtanopia => {
+                        egui::Stroke::new(1.0_f32, crate::theme::rgb(0xcc79a7))
+                    }
+                    _ => egui::Stroke::NONE,
+                };
                 egui::Frame::new()
                     .fill(ui.visuals().selection.bg_fill)
+                    .stroke(border)
                     .corner_radius(10)
                     .inner_margin(egui::Margin::symmetric(8, 3))
                     .show(ui, |ui| {

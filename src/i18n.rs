@@ -29,6 +29,18 @@ impl Lang {
         self.text("Nord Frost", "Nord Frost", "Nord Frost")
     }
 
+    pub fn solarized_dark(self) -> &'static str {
+        self.text("Solarized Dark", "Solarized Dark", "Solarized Dark")
+    }
+
+    pub fn okabe_ito_protanopia(self) -> &'static str {
+        self.text(
+            "Okabe-Ito Protanopia",
+            "Okabe-Ito Protanopia",
+            "Okabe-Ito Protanopia",
+        )
+    }
+
     pub fn phosphor_credit(self) -> &'static str {
         self.text(
             "A interface usa Phosphor Icons por meio da biblioteca egui-phosphor.",

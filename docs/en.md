@@ -19,7 +19,9 @@ Download and run the Windows x64 Setup, then open **MithrilZip** from Start. Sel
 
 ## Customize MithrilZip
 
-Open **Settings → Theme** to follow the operating system or select Light, Dark, Dracula, Nord Frost, Catppuccin Mocha, Liquid Glass, or Liquid Glass Dark. The two glass themes use Acrylic on compatible Windows systems and a tinted gradient when the backdrop is unavailable. On Windows, **Settings → File associations** opens Default apps, where you can choose each extension for the installed MithrilZip.
+Open **Settings → Theme** to follow the operating system or select Light, Dark, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Okabe-Ito Protanopia, Liquid Glass, or Liquid Glass Dark. Solarized Dark adapts Ethan Schoonover’s palette for readable text on raised surfaces. Okabe-Ito Protanopia pairs blue and amber accents with text and icons to help distinguish states under red-green color vision deficiency. The glass themes use Acrylic on compatible Windows systems and a tinted gradient when the backdrop is unavailable.
+
+On Windows, **Settings → File associations** opens Default apps, where you can choose each extension for the installed MithrilZip.
 
 **Settings → Performance** offers **Automatic**, **Game / background**, and **Turbo**. The menu shows current system CPU use, the logical processor count, and available RAM. In Game mode, new archive tasks use fewer threads and Windows lowers the priority of active engine processes. Turbo can request more threads for supported compression methods while resources are available.
 

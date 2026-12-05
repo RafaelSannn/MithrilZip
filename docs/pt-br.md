@@ -41,7 +41,9 @@ Na 0.4.0, arraste vários arquivos compactados ou clique em **Extrair em lote**.
 
 O `Ctrl+C` registra a seleção. A extração começa quando o Explorador solicita os dados ao colar. Durante extrações mais demoradas, uma janela mostra o percentual e oferece o botão **Cancelar**. Um arquivo selecionado dentro de uma subpasta vai para o destino e uma pasta selecionada preserva sua estrutura.
 
-Em **Configurações → Tema**, escolha Do sistema, Claro, Escuro, Dracula, Nord Frost, Catppuccin Mocha, Liquid Glass ou Liquid Glass Dark. Os dois temas de vidro usam Acrylic em versões compatíveis do Windows e um gradiente quando o efeito de fundo está indisponível. **Configurações → Associações de arquivos** abre a tela de aplicativos padrão do Windows, onde você escolhe o MithrilZip para cada extensão.
+Em **Configurações → Tema**, escolha Do sistema, Claro, Escuro, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Okabe-Ito Protanopia, Liquid Glass ou Liquid Glass Dark. Solarized Dark adapta a paleta de Ethan Schoonover para manter o texto legível nos painéis elevados. Okabe-Ito Protanopia combina destaques azuis e âmbar com texto e ícones para ajudar a distinguir estados no daltonismo vermelho-verde. Os temas de vidro usam Acrylic em versões compatíveis do Windows e um gradiente quando o efeito de fundo está indisponível.
+
+**Configurações → Associações de arquivos** abre a tela de aplicativos padrão do Windows, onde você escolhe o MithrilZip para cada extensão.
 
 Em **Configurações → Desempenho**, escolha **Automático**, **Jogo / segundo plano** ou **Turbo**. O menu mostra o uso da CPU, a quantidade de processadores lógicos e a RAM disponível. No Windows, os perfis Automático e Turbo podem extrair dois arquivos em paralelo quando o armazenamento, a carga da máquina e o espaço livre permitem. Use Jogo / segundo plano para reduzir a concorrência com outros programas.
 

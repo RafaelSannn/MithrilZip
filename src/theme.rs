@@ -11,6 +11,8 @@ pub enum Theme {
     Dracula,
     NordFrost,
     Mocha,
+    SolarizedDark,
+    OkabeItoProtanopia,
     LiquidGlass,
     LiquidGlassDark,
 }
@@ -38,13 +40,15 @@ pub(crate) struct Palette {
 }
 
 impl Theme {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::System,
         Self::Light,
         Self::Dark,
         Self::Dracula,
         Self::NordFrost,
         Self::Mocha,
+        Self::SolarizedDark,
+        Self::OkabeItoProtanopia,
         Self::LiquidGlass,
         Self::LiquidGlassDark,
     ];
@@ -57,6 +61,8 @@ impl Theme {
             Self::Dracula => "Dracula",
             Self::NordFrost => lang.nord_frost(),
             Self::Mocha => "Catppuccin Mocha",
+            Self::SolarizedDark => lang.solarized_dark(),
+            Self::OkabeItoProtanopia => lang.okabe_ito_protanopia(),
             Self::LiquidGlass => lang.liquid_glass(),
             Self::LiquidGlassDark => lang.liquid_glass_dark(),
         }
@@ -70,6 +76,8 @@ impl Theme {
             Self::Dracula => "dracula",
             Self::NordFrost => "nord-frost",
             Self::Mocha => "catppuccin-mocha",
+            Self::SolarizedDark => "solarized-dark",
+            Self::OkabeItoProtanopia => "okabe-ito-protanopia",
             Self::LiquidGlass => "liquid-glass",
             Self::LiquidGlassDark => "liquid-glass-dark",
         }
@@ -136,6 +144,31 @@ impl Theme {
 
     pub fn success_color(self, visuals: &egui::Visuals) -> Color32 {
         rgb(self.effective(visuals.dark_mode).palette().success)
+    }
+
+    pub(crate) fn heading_color(self) -> Color32 {
+        if self == Self::SolarizedDark {
+            rgb(0x93a1a1)
+        } else {
+            rgb(self.palette().text)
+        }
+    }
+
+    pub(crate) fn link_color(self) -> Color32 {
+        match self {
+            Self::SolarizedDark => rgb(0x71c8f6),
+            Self::OkabeItoProtanopia => rgb(0x56b4e9),
+            _ => rgb(self.palette().accent),
+        }
+    }
+
+    pub(crate) fn progress_colors(self) -> [Color32; 2] {
+        let p = self.palette();
+        match self {
+            Self::SolarizedDark => [rgb(0x859900), rgb(p.success)],
+            Self::OkabeItoProtanopia => [rgb(0x009e73), rgb(p.success)],
+            _ => [rgb(p.accent), rgb(p.accent_end)],
+        }
     }
 
     pub(crate) fn is_glass(self) -> bool {
@@ -244,6 +277,47 @@ impl Theme {
                 error: 0xbf616a,
                 warning: 0xebcb8b,
             },
+            Self::SolarizedDark => Palette {
+                base: 0x002b36,
+                top: 0x073642,
+                depth: 0x00212b,
+                card: 0x073642,
+                list: 0x002b36,
+                control: 0x0c4250,
+                hover: 0x124552,
+                line: 0x195463,
+                // Base0 and Base01 are lifted for text on raised surfaces.
+                text: 0xa4b3b6,
+                muted: 0xa0afb2,
+                accent: 0x268bd2,
+                accent_end: 0x2aa198,
+                accent_ink: 0x001016,
+                selection: 0x073642,
+                selected_line: 0x2aa198,
+                success: 0xa8bc57,
+                error: 0xfa8a85,
+                warning: 0xe4b840,
+            },
+            Self::OkabeItoProtanopia => Palette {
+                base: 0x121417,
+                top: 0x0e1013,
+                depth: 0x0b1117,
+                card: 0x1f242b,
+                list: 0x191c21,
+                control: 0x282f38,
+                hover: 0x525e70,
+                line: 0x3b4452,
+                text: 0xf5f7fa,
+                muted: 0xb9c2cf,
+                accent: 0x0072b2,
+                accent_end: 0x56b4e9,
+                accent_ink: 0x0b1117,
+                selection: 0x213847,
+                selected_line: 0x56b4e9,
+                success: 0x56b4e9,
+                error: 0xe69f00,
+                warning: 0xf0e442,
+            },
             Self::LiquidGlass => Palette {
                 base: 0x102b38,
                 top: 0x153c48,
@@ -309,7 +383,7 @@ fn visuals(theme: Theme) -> egui::Visuals {
     style.faint_bg_color = rgb(palette.control);
     style.override_text_color = Some(rgb(palette.text));
     style.weak_text_color = Some(rgb(palette.muted));
-    style.hyperlink_color = rgb(palette.accent);
+    style.hyperlink_color = theme.link_color();
     style.error_fg_color = rgb(palette.error);
     style.warn_fg_color = rgb(palette.warning);
     style.selection.bg_fill = rgb(palette.selection);
@@ -375,31 +449,47 @@ mod tests {
         0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
+    fn contrast(foreground: Color32, background: Color32) -> f32 {
+        let a = luminance(foreground) + 0.05;
+        let b = luminance(background) + 0.05;
+        a.max(b) / a.min(b)
+    }
+
     #[test]
     fn theme_preferences_round_trip_and_legacy_nord_migrates() {
         for theme in Theme::ALL {
             assert_eq!(Theme::from_key(theme.key()), Some(theme));
         }
         assert_eq!(Theme::from_key("nord"), Some(Theme::NordFrost));
+        for (theme, key, label) in [
+            (Theme::SolarizedDark, "solarized-dark", "Solarized Dark"),
+            (
+                Theme::OkabeItoProtanopia,
+                "okabe-ito-protanopia",
+                "Okabe-Ito Protanopia",
+            ),
+        ] {
+            assert_eq!(theme.key(), key);
+            for lang in Lang::ALL {
+                assert_eq!(theme.label(lang), label);
+            }
+        }
     }
 
     #[test]
     fn text_is_readable_in_each_palette() {
-        for theme in [
-            Theme::Light,
-            Theme::Dark,
-            Theme::Dracula,
-            Theme::NordFrost,
-            Theme::Mocha,
-            Theme::LiquidGlass,
-            Theme::LiquidGlassDark,
-        ] {
+        for theme in Theme::ALL
+            .into_iter()
+            .filter(|theme| *theme != Theme::System)
+        {
             let style = visuals(theme);
             let p = theme.palette();
-            for accent in [p.accent, p.accent_end] {
-                let a = luminance(rgb(accent)) + 0.05;
-                let b = luminance(rgb(p.accent_ink)) + 0.05;
-                assert!(a.max(b) / a.min(b) >= 4.5, "{} accent", theme.key());
+            for color in crate::chrome::primary_colors(theme, 0.0) {
+                assert!(
+                    contrast(rgb(p.accent_ink), color) >= 4.5,
+                    "{} accent",
+                    theme.key()
+                );
             }
             for background in [
                 style.panel_fill,
@@ -412,15 +502,43 @@ mod tests {
                     style.weak_text_color(),
                     style.hyperlink_color,
                 ] {
-                    let a = luminance(text) + 0.05;
-                    let b = luminance(background) + 0.05;
                     assert!(
-                        a.max(b) / a.min(b) >= 4.5,
+                        contrast(text, background) >= 4.5,
                         "{} {text:?} on {background:?}",
                         theme.key()
                     );
                 }
             }
         }
+    }
+
+    #[test]
+    fn new_themes_keep_buttons_and_statuses_readable() {
+        for theme in [Theme::SolarizedDark, Theme::OkabeItoProtanopia] {
+            let p = theme.palette();
+            for weight in [0.0, 0.07, 0.13] {
+                let [start, end] = crate::chrome::primary_colors(theme, weight);
+                for step in 0..=16 {
+                    let fill = start.lerp_to_gamma(end, step as f32 / 16.0);
+                    let ratio = contrast(rgb(p.accent_ink), fill);
+                    assert!(
+                        ratio >= 4.5,
+                        "{} button state {weight}, contrast {ratio}",
+                        theme.key()
+                    );
+                }
+            }
+            assert!(contrast(rgb(p.text), rgb(p.hover)) >= 4.5);
+            for background in [p.top, p.card, p.list] {
+                assert!(contrast(theme.heading_color(), rgb(background)) >= 4.5);
+            }
+            for text in [p.success, p.warning, p.error] {
+                assert!(contrast(rgb(text), rgb(p.control)) >= 4.5);
+            }
+            for color in theme.progress_colors() {
+                assert!(contrast(color, rgb(p.card)) >= 3.0);
+            }
+        }
+        assert!(contrast(rgb(0x839496), rgb(Theme::SolarizedDark.palette().list)) >= 4.5);
     }
 }

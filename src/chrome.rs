@@ -122,7 +122,8 @@ pub fn title_bar(ui: &mut Ui, title: &str, lang: crate::i18n::Lang, native: Opti
 
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), egui::Sense::hover());
-    paint_surface(ui.painter(), rect, 0, Theme::current(ui), Surface::Header);
+    let theme = Theme::current(ui);
+    paint_surface(ui.painter(), rect, 0, theme, Surface::Header);
     let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
     let buttons = [
         (
@@ -173,7 +174,13 @@ pub fn title_bar(ui: &mut Ui, title: &str, lang: crate::i18n::Lang, native: Opti
         egui::UiBuilder::new()
             .max_rect(label_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| ui.add(egui::Label::new(title).truncate().selectable(false)),
+        |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(title).color(theme.heading_color()))
+                    .truncate()
+                    .selectable(false),
+            )
+        },
     );
     for (index, (icon, label, command)) in buttons.into_iter().enumerate() {
         let button = Rect::from_min_size(
@@ -242,9 +249,15 @@ fn caption_button(
     let close = matches!(icon, Icon::Close);
     ui.scope(|ui| {
         if close {
+            let theme = Theme::current(ui);
             let visuals = ui.visuals_mut();
-            let hover = mix(visuals.window_fill, visuals.error_fg_color, 0.22);
-            let pressed = mix(visuals.window_fill, visuals.error_fg_color, 0.35);
+            let (hover_color, press_color) = match theme {
+                Theme::SolarizedDark => (rgb(0xdc322f), rgb(0xdc322f)),
+                Theme::OkabeItoProtanopia => (rgb(0xe69f00), rgb(0xd55e00)),
+                _ => (visuals.error_fg_color, visuals.error_fg_color),
+            };
+            let hover = mix(visuals.window_fill, hover_color, 0.22);
+            let pressed = mix(visuals.window_fill, press_color, 0.35);
             visuals.widgets.hovered.weak_bg_fill = hover;
             visuals.widgets.active.weak_bg_fill = pressed;
         }
@@ -293,7 +306,7 @@ pub fn action(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, style: Button
     let mut atoms = Atoms::new(Atom::custom(icon_id, Vec2::splat(16.0)));
     let theme = Theme::current(ui);
     let palette = theme.palette();
-    let accent = rgb(palette.accent);
+    let accent = theme.link_color();
     let ink = rgb(palette.accent_ink);
     if !compact {
         let text = RichText::new(label);
@@ -321,12 +334,20 @@ pub fn action(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, style: Button
         if let Some(index) = background {
             paint_accent(ui, index, theme, &result.response);
         }
+        let okabe_hover = theme == Theme::OkabeItoProtanopia && result.response.hovered();
         let color = if !enabled {
             ui.visuals().weak_text_color()
         } else if primary {
             ink
         } else if matches!(style, ButtonStyle::Destructive) {
-            rgb(palette.error)
+            let error = rgb(palette.error);
+            if okabe_hover {
+                mix(error, rgb(palette.warning), 0.16)
+            } else {
+                error
+            }
+        } else if okabe_hover {
+            rgb(palette.text)
         } else {
             accent
         };
@@ -369,15 +390,30 @@ pub fn backdrop(ui: &Ui, acrylic: bool) {
         (Theme::LiquidGlass, true) => (fade(top, 100), fade(depth, 158)),
         (Theme::LiquidGlassDark, true) => (fade(top, 130), fade(depth, 190)),
         (Theme::LiquidGlassDark, false) => (rgb(palette.base), top),
+        (Theme::SolarizedDark, _) => (rgb(palette.base), rgb(0x04313c)),
+        (Theme::OkabeItoProtanopia, _) => (rgb(palette.base), rgb(palette.list)),
         _ => (top, depth),
     };
     ui.painter()
         .add(gradient(ui.painter(), bounds, 0, start, end, false));
 }
 
+pub(crate) fn primary_colors(theme: Theme, weight: f32) -> [Color32; 2] {
+    let p = theme.palette();
+    let start = rgb(p.accent);
+    let end = rgb(p.accent_end);
+    match theme {
+        Theme::SolarizedDark => [mix(start, end, weight), end],
+        // Keep the original blue at the rim and lift the fill behind the dark label.
+        Theme::OkabeItoProtanopia => {
+            [start.lerp_to_gamma(end, 0.55), end].map(|color| mix(color, rgb(p.accent_ink), weight))
+        }
+        _ => [start, end].map(|color| mix(color, rgb(p.accent_ink), weight)),
+    }
+}
+
 fn paint_accent(ui: &Ui, index: egui::layers::ShapeIdx, theme: Theme, response: &Response) {
     let p = theme.palette();
-    let ink = rgb(p.accent_ink);
     let weight = if response.is_pointer_button_down_on() {
         0.13
     } else if response.hovered() {
@@ -386,22 +422,22 @@ fn paint_accent(ui: &Ui, index: egui::layers::ShapeIdx, theme: Theme, response: 
         0.0
     };
     let rect = response.rect;
-    ui.painter().set(
-        index,
-        gradient(
-            ui.painter(),
-            rect,
-            17,
-            mix(rgb(p.accent), ink, weight),
-            mix(rgb(p.accent_end), ink, weight),
-            true,
-        ),
-    );
+    let [start, end] = primary_colors(theme, weight);
+    let painter = ui.painter();
+    let shape = if theme == Theme::OkabeItoProtanopia {
+        Shape::Vec(vec![
+            gradient(painter, rect, 17, rgb(p.accent), rgb(p.accent_end), true),
+            gradient(painter, rect.shrink(1.0), 16, start, end, true),
+        ])
+    } else {
+        gradient(painter, rect, 17, start, end, true)
+    };
+    painter.set(index, shape);
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect.shrink(2.0),
             15,
-            Stroke::new(1.0_f32, ink),
+            Stroke::new(1.0_f32, rgb(p.accent_ink)),
             egui::StrokeKind::Inside,
         );
     }
@@ -627,7 +663,6 @@ pub(crate) fn progress(ui: &mut Ui, fraction: Option<f32>) {
 
 pub(crate) fn progress_width(ui: &mut Ui, fraction: Option<f32>, width: f32) {
     let theme = Theme::current(ui);
-    let p = theme.palette();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 8.0), egui::Sense::hover());
     paint_surface(ui.painter(), rect, 4, theme, Surface::Card);
     let (start, end) = if let Some(fraction) = fraction {
@@ -643,14 +678,9 @@ pub(crate) fn progress_width(ui: &mut Ui, fraction: Option<f32>, width: f32) {
         pos2(rect.left() + rect.width() * start, rect.top()),
         pos2(rect.left() + rect.width() * end, rect.bottom()),
     );
-    ui.painter().add(gradient(
-        ui.painter(),
-        fill,
-        4,
-        rgb(p.accent),
-        rgb(p.accent_end),
-        true,
-    ));
+    let [start, end] = theme.progress_colors();
+    ui.painter()
+        .add(gradient(ui.painter(), fill, 4, start, end, true));
 }
 
 fn gradient(
@@ -720,7 +750,8 @@ fn gradient(
 }
 
 pub fn brand(ui: &mut Ui, size: f32) {
-    let p = Theme::current(ui).palette();
+    let theme = Theme::current(ui);
+    let p = theme.palette();
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     ui.painter().add(gradient(
         ui.painter(),
@@ -736,7 +767,7 @@ pub fn brand(ui: &mut Ui, size: f32) {
         Stroke::new(1.0_f32, fade(rgb(p.selected_line), 140)),
         egui::StrokeKind::Inside,
     );
-    Icon::Brand.paint(ui.painter(), rect.shrink(size * 0.19), rgb(p.accent));
+    Icon::Brand.paint(ui.painter(), rect.shrink(size * 0.19), theme.link_color());
 }
 
 fn fade(color: Color32, alpha: u8) -> Color32 {
