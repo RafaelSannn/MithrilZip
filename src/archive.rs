@@ -304,6 +304,16 @@ impl Engine {
         self
     }
 
+    pub(crate) fn extract_thread_budget(&self) -> Option<usize> {
+        let plan = self.performance.as_ref().map(Controller::plan);
+        match (self.extract_threads, plan) {
+            (Some(requested), Some(plan)) if plan.background => Some(requested.min(plan.threads)),
+            (Some(requested), _) => Some(requested),
+            (None, Some(plan)) => Some(plan.threads),
+            (None, None) => None,
+        }
+    }
+
     pub fn with_extract_progress(mut self, percent: Arc<AtomicU8>) -> Self {
         self.extract_progress = Some(percent);
         self
@@ -328,10 +338,10 @@ impl Engine {
         if let Some(dir) = env::current_exe()?.parent() {
             folders.push(dir.join("engine"));
         }
-        if cfg!(windows) {
-            if let Some(dir) = env::var_os("ProgramFiles") {
-                folders.push(PathBuf::from(dir).join("7-Zip"));
-            }
+        if cfg!(windows)
+            && let Some(dir) = env::var_os("ProgramFiles")
+        {
+            folders.push(PathBuf::from(dir).join("7-Zip"));
         }
         if let Some(path) = env::var_os("PATH") {
             folders.extend(env::split_paths(&path).filter(|dir| dir.is_absolute()));
@@ -863,15 +873,8 @@ impl Engine {
         if let Some(list) = list {
             flags.push(flag("-i@", list));
         }
-        let plan = self.performance.as_ref().map(Controller::plan);
-        let threads = match (self.extract_threads, plan) {
-            (Some(requested), Some(plan)) if plan.background => Some(requested.min(plan.threads)),
-            (Some(requested), _) => Some(requested),
-            (None, Some(plan)) => Some(plan.threads),
-            (None, None) => None,
-        };
-        if let Some(threads) = threads
-            && matches!(format, "zip" | "7z" | "rar" | "rar5" | "xz" | "bzip2")
+        if let Some(threads) = self.extract_thread_budget()
+            && supports_extract_threads(format)
         {
             flags.push(arg(format!("-mmt={threads}")));
         }
@@ -1434,6 +1437,10 @@ fn inputs(paths: &[PathBuf], target: &Path) -> Result<Vec<String>> {
         inputs.push(value.to_owned());
     }
     Ok(inputs)
+}
+
+pub(crate) fn supports_extract_threads(format: &str) -> bool {
+    matches!(format, "zip" | "7z" | "rar" | "rar5" | "xz" | "bzip2")
 }
 
 fn validate_password(password: Option<&str>) -> Result<()> {

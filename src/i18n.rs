@@ -29,6 +29,14 @@ impl Lang {
         self.text("Nord Frost", "Nord Frost", "Nord Frost")
     }
 
+    pub fn phosphor_credit(self) -> &'static str {
+        self.text(
+            "A interface usa Phosphor Icons por meio da biblioteca egui-phosphor.",
+            "The interface uses Phosphor Icons through the egui-phosphor library.",
+            "La interfaz usa Phosphor Icons mediante la biblioteca egui-phosphor.",
+        )
+    }
+
     pub fn liquid_glass(self) -> &'static str {
         self.text("Liquid Glass", "Liquid Glass", "Liquid Glass")
     }

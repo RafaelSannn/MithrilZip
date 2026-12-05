@@ -276,77 +276,75 @@ impl Updater {
                 ui.visuals().hyperlink_color,
             );
         }
-        egui::Popup::menu(&button)
-            .frame(chrome::surface_frame(ui))
-            .show(|ui| {
-                ui.label(format!("MithrilZip {}", env!("CARGO_PKG_VERSION")));
-                let mut enable = active;
-                if ui
-                    .checkbox(
-                        &mut enable,
+        chrome::popup(ui, &button, |ui| {
+            ui.label(format!("MithrilZip {}", env!("CARGO_PKG_VERSION")));
+            let mut enable = active;
+            if ui
+                .checkbox(
+                    &mut enable,
+                    t(
+                        "Atualizar ao fechar",
+                        "Update on exit",
+                        "Actualizar al cerrar",
+                    ),
+                )
+                .changed()
+            {
+                let result = if enable {
+                    fs::remove_file(&self.disabled)
+                } else {
+                    fs::write(&self.disabled, b"")
+                };
+                self.state = result
+                    .err()
+                    .map_or(State::Idle, |e| State::Failed(e.to_string()));
+            }
+            if ui
+                .add_enabled(
+                    active && !matches!(self.state, State::Checking(_)),
+                    egui::Button::new(t("Verificar agora", "Check now", "Buscar ahora")),
+                )
+                .clicked()
+            {
+                self.check(ctx);
+            }
+            match &self.state {
+                State::Checking(_) => {
+                    ui.label(t(
+                        "Verificando no GitHub…",
+                        "Checking GitHub…",
+                        "Buscando en GitHub…",
+                    ));
+                }
+                State::Current => {
+                    ui.label(t(
+                        "Sem atualização disponível",
+                        "No update available",
+                        "No hay actualizaciones",
+                    ));
+                }
+                State::Pending(pending) => {
+                    ui.label(format!(
+                        "{} {}",
                         t(
-                            "Atualizar ao fechar",
-                            "Update on exit",
-                            "Actualizar al cerrar",
+                            "Ao fechar, instala",
+                            "Will install on exit",
+                            "Instalará al cerrar"
                         ),
-                    )
-                    .changed()
-                {
-                    let result = if enable {
-                        fs::remove_file(&self.disabled)
-                    } else {
-                        fs::write(&self.disabled, b"")
-                    };
-                    self.state = result
-                        .err()
-                        .map_or(State::Idle, |e| State::Failed(e.to_string()));
+                        pending.candidate.version
+                    ));
                 }
-                if ui
-                    .add_enabled(
-                        active && !matches!(self.state, State::Checking(_)),
-                        egui::Button::new(t("Verificar agora", "Check now", "Buscar ahora")),
-                    )
-                    .clicked()
-                {
-                    self.check(ctx);
+                State::Failed(err) => {
+                    ui.label(t(
+                        "Falha na verificação",
+                        "Check failed",
+                        "Error de comprobación",
+                    ))
+                    .on_hover_text(err);
                 }
-                match &self.state {
-                    State::Checking(_) => {
-                        ui.label(t(
-                            "Verificando no GitHub…",
-                            "Checking GitHub…",
-                            "Buscando en GitHub…",
-                        ));
-                    }
-                    State::Current => {
-                        ui.label(t(
-                            "Sem atualização disponível",
-                            "No update available",
-                            "No hay actualizaciones",
-                        ));
-                    }
-                    State::Pending(pending) => {
-                        ui.label(format!(
-                            "{} {}",
-                            t(
-                                "Ao fechar, instala",
-                                "Will install on exit",
-                                "Instalará al cerrar"
-                            ),
-                            pending.candidate.version
-                        ));
-                    }
-                    State::Failed(err) => {
-                        ui.label(t(
-                            "Falha na verificação",
-                            "Check failed",
-                            "Error de comprobación",
-                        ))
-                        .on_hover_text(err);
-                    }
-                    _ => {}
-                }
-            });
+                _ => {}
+            }
+        });
     }
 
     pub fn apply_on_exit(&mut self) {

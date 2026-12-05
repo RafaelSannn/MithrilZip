@@ -135,10 +135,8 @@ unsafe extern "system" fn window_proc(
                 return 0;
             }
         }
-        WM_CANCELMODE => {
-            if state.maximize_pressed.replace(false) {
-                state.ctx.request_repaint();
-            }
+        WM_CANCELMODE if state.maximize_pressed.replace(false) => {
+            state.ctx.request_repaint();
         }
         _ => {}
     }

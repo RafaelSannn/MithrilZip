@@ -34,12 +34,40 @@ pub fn publish(paths: &[PathBuf], destination: &Path) -> Result<()> {
     for (count, (source, target)) in paths.iter().zip(targets).enumerate() {
         if let Err(error) = archive::move_new(source, &target) {
             return Err(Error::new(format!(
-                "{count}/{} items written. {error}",
-                paths.len()
+                "Moved {count} of {} items. Could not move '{}' to '{}': {error}. Check the destination and retry the remaining items, or choose a new folder.",
+                paths.len(),
+                source.display(),
+                target.display(),
             )));
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn publish_reports_the_failed_item_and_preserves_earlier_moves() {
+    let work = archive::temporary(None).unwrap();
+    let destination = archive::temporary(Some(work.path())).unwrap();
+    let first = work.path().join("first.txt");
+    let missing = work.path().join("missing.txt");
+    let last = work.path().join("last.txt");
+    fs::write(&first, "already moved").unwrap();
+    fs::write(&last, "still at source").unwrap();
+
+    let error = publish(&[first.clone(), missing, last.clone()], destination.path()).unwrap_err();
+
+    assert!(error.detail.contains("Moved 1 of 3 items"));
+    assert!(error.detail.contains("missing.txt"));
+    assert!(error.detail.contains("retry the remaining items"));
+    assert_eq!(
+        fs::read_to_string(destination.path().join("first.txt")).unwrap(),
+        "already moved"
+    );
+    assert!(!first.exists());
+    assert!(!destination.path().join("missing.txt").exists());
+    assert!(!destination.path().join("last.txt").exists());
+    assert_eq!(fs::read_to_string(last).unwrap(), "still at source");
 }
 
 pub fn prune_cache() {

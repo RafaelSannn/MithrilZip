@@ -48,6 +48,15 @@ pub struct Plan {
     pub(crate) compression_memory_mib: Option<u64>,
 }
 
+impl Plan {
+    pub(crate) fn paired_threads(self) -> Option<[usize; 2]> {
+        (self.parallel && self.threads >= 2).then(|| {
+            let first = self.threads / 2;
+            [first, self.threads - first]
+        })
+    }
+}
+
 struct Sample {
     at: Instant,
     cpu: Option<(u64, u64)>,
@@ -138,7 +147,7 @@ impl Controller {
     }
 }
 
-fn plan(profile: Profile, logical: usize, load: Load) -> Plan {
+pub(crate) fn plan(profile: Profile, logical: usize, load: Load) -> Plan {
     const GIB: u64 = 1024 * 1024 * 1024;
     let low_ram = load
         .available_ram
@@ -331,6 +340,8 @@ mod tests {
             total_ram: Some(16 << 30),
         };
         assert!(plan(Profile::Auto, 16, idle).parallel);
+        assert_eq!(plan(Profile::Turbo, 6, idle).paired_threads(), Some([2, 2]));
+        assert_eq!(plan(Profile::Turbo, 5, idle).paired_threads(), None);
         let gaming = Load {
             cpu_percent: Some(80),
             ..idle

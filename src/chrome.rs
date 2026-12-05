@@ -11,6 +11,7 @@ pub enum Icon {
     Stack,
     Globe,
     Settings,
+    #[cfg(any(windows, test))]
     Update,
     Extract,
     Selection,
@@ -45,6 +46,7 @@ impl Icon {
             Self::Stack => glyphs::STACK,
             Self::Globe => glyphs::GLOBE,
             Self::Settings => glyphs::GEAR,
+            #[cfg(any(windows, test))]
             Self::Update => glyphs::ARROWS_CLOCKWISE,
             Self::Extract => glyphs::DOWNLOAD_SIMPLE,
             Self::Selection => glyphs::SELECTION,
@@ -424,6 +426,7 @@ pub(crate) enum Surface {
     Header,
     Card,
     List,
+    Overlay,
 }
 
 struct GlassMaterial {
@@ -465,14 +468,18 @@ pub(crate) fn surface_shape(
     let mut shapes = Vec::with_capacity(4);
     let (top, bottom, line, rim) = if theme.is_glass() {
         let glass = glass(theme);
-        let (top, bottom) = if matches!(surface, Surface::List) {
-            let list = rgb(p.list);
-            (
-                glass.top.lerp_to_gamma(list, 0.55),
-                glass.bottom.lerp_to_gamma(list, 0.55),
-            )
-        } else {
-            (glass.top, glass.bottom)
+        let (top, bottom) = match surface {
+            Surface::List => (
+                glass.top.lerp_to_gamma(rgb(p.list), 0.55),
+                glass.bottom.lerp_to_gamma(rgb(p.list), 0.55),
+            ),
+            // Menus and modals can cover text in the file list. Tint the same material
+            // more densely so the underlying text doesn't compete with their labels.
+            Surface::Overlay => (
+                glass.top.lerp_to_gamma(rgb(p.card), 0.72),
+                glass.bottom.lerp_to_gamma(rgb(p.depth), 0.62),
+            ),
+            _ => (glass.top, glass.bottom),
         };
         if radius > 0 {
             shapes.push(
@@ -495,7 +502,7 @@ pub(crate) fn surface_shape(
     } else {
         let (top, bottom) = match surface {
             Surface::Header => (p.top, p.base),
-            Surface::Card => (p.card, p.list),
+            Surface::Card | Surface::Overlay => (p.card, p.list),
             Surface::List => (p.list, p.list),
         };
         (
@@ -563,6 +570,55 @@ pub(crate) fn surface_frame(ui: &Ui) -> egui::Frame {
     } else {
         frame
     }
+}
+
+pub(crate) fn overlay_frame(theme: Theme, frame: egui::Frame) -> egui::Frame {
+    if theme.is_glass() {
+        frame
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::new(frame.stroke.width, Color32::TRANSPARENT))
+            .shadow(egui::Shadow::NONE)
+    } else {
+        frame
+    }
+}
+
+pub(crate) fn overlay_contents(ui: &mut Ui, frame: egui::Frame, content: impl FnOnce(&mut Ui)) {
+    let theme = Theme::current(ui);
+    if !theme.is_glass() {
+        content(ui);
+        return;
+    }
+    let background = ui.painter().add(Shape::Noop);
+    // Submenus inherit these visuals when egui builds their frames.
+    let visuals = ui.visuals_mut();
+    visuals.window_fill = Color32::TRANSPARENT;
+    visuals.window_stroke.color = Color32::TRANSPARENT;
+    visuals.popup_shadow = egui::Shadow::NONE;
+    content(ui);
+    let bounds = frame.widget_rect(ui.min_rect());
+    ui.painter().set(
+        background,
+        surface_shape(
+            ui.painter(),
+            bounds,
+            frame.corner_radius.nw,
+            theme,
+            Surface::Overlay,
+        ),
+    );
+}
+
+pub(crate) fn popup(ui: &Ui, button: &Response, content: impl FnOnce(&mut Ui)) {
+    let frame = overlay_frame(Theme::current(ui), egui::Frame::menu(ui.style()));
+    egui::Popup::menu(button)
+        .frame(frame)
+        .show(|ui| overlay_contents(ui, frame, content));
+}
+
+pub(crate) fn submenu(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) {
+    let frame = egui::Frame::menu(ui.style());
+    ui.menu_button(label, |ui| overlay_contents(ui, frame, content));
 }
 
 pub(crate) fn progress(ui: &mut Ui, fraction: Option<f32>) {
@@ -713,7 +769,7 @@ mod tests {
                 panic!("a rounded gradient should render as a mesh");
             };
             assert!(mesh.is_valid());
-            for edge in mesh.vertices[1..].chunks_exact(2) {
+            for edge in mesh.vertices[1..].as_chunks::<2>().0 {
                 assert_eq!(edge[0].color.a(), 255);
                 assert_eq!(edge[1].color.a(), 0);
                 let physical_width = edge[0].pos.distance(edge[1].pos) * painter.pixels_per_point();

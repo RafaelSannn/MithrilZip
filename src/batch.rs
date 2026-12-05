@@ -1,6 +1,6 @@
 use crate::{
     archive::{self, Archive, Engine, Error, Result},
-    performance::Controller,
+    performance::{self, Controller, Plan},
 };
 use std::{
     fs, io,
@@ -56,30 +56,51 @@ pub fn extract_pair(
     performance: &Controller,
     cancel: &AtomicBool,
 ) -> [Result<Extraction>; 2] {
-    let [a, b] = sources.map(|path| prepare(engine, path, None, cancel));
+    let prepared = sources.map(|path| prepare(engine, path, None, cancel));
+    extract_prepared_pair(
+        engine,
+        prepared,
+        destination,
+        performance.plan(),
+        performance::fast_destination,
+        |engine, prepared| extract_prepared(engine, prepared, destination, None, cancel),
+    )
+}
+
+fn extract_prepared_pair(
+    engine: &Engine,
+    [a, b]: [Result<Prepared>; 2],
+    destination: &Path,
+    plan: Plan,
+    fast_storage: impl Fn(&Path) -> bool,
+    extract: impl Fn(&Engine, &Prepared) -> Result<Extraction> + Sync,
+) -> [Result<Extraction>; 2] {
     let can_run_together = a.as_ref().ok().zip(b.as_ref().ok()).is_some_and(|(a, b)| {
         a.sized
             && b.sized
+            && archive::supports_extract_threads(&a.archive.format)
+            && archive::supports_extract_threads(&b.archive.format)
             && extraction_name(&a.archive.path).to_lowercase()
                 != extraction_name(&b.archive.path).to_lowercase()
-            && crate::performance::fast_destination(&a.archive.path)
-            && crate::performance::fast_destination(&b.archive.path)
+            && fast_storage(destination)
+            && fast_storage(&a.archive.path)
+            && fast_storage(&b.archive.path)
             && a.output_bytes
                 .checked_add(b.output_bytes)
                 .is_some_and(|total| {
                     free_space(destination).is_ok_and(|available| total <= available)
                 })
-            && performance.plan().parallel
     });
-    let extract = |result: Result<Prepared>| {
-        result.and_then(|prepared| extract_prepared(engine, &prepared, destination, None, cancel))
+    let run = |result: Result<Prepared>, engine: &Engine| {
+        result.and_then(|prepared| extract(engine, &prepared))
     };
-    if !can_run_together {
-        return [extract(a), extract(b)];
-    }
+    let Some([first_threads, last_threads]) = plan.paired_threads().filter(|_| can_run_together)
+    else {
+        return [run(a, engine), run(b, engine)];
+    };
     thread::scope(|scope| {
-        let first = scope.spawn(|| extract(a));
-        let last = extract(b);
+        let first = scope.spawn(|| run(a, &engine.clone().with_extract_threads(first_threads)));
+        let last = run(b, &engine.clone().with_extract_threads(last_threads));
         [
             first
                 .join()
@@ -204,4 +225,87 @@ fn free_space(path: &Path) -> io::Result<u64> {
 #[cfg(not(any(windows, target_os = "linux")))]
 fn free_space(_: &Path) -> io::Result<u64> {
     Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(test)]
+#[test]
+fn extract_pair_runs_two_workers_within_one_thread_budget() {
+    use crate::{
+        archive::{CreateOptions, FORMATS},
+        performance::{Load, Profile},
+    };
+    use std::sync::{Condvar, Mutex};
+
+    let engine = Engine::discover().expect("set MITHRILZIP_7ZIP to the complete 7-Zip CLI");
+    let work = archive::temporary(None).unwrap();
+    let destination = archive::temporary(None).unwrap();
+    let cancel = AtomicBool::new(false);
+    let input = work.path().join("sample.txt");
+    fs::write(&input, "parallel extraction").unwrap();
+    let prepared = ["first.zip", "second.zip"].map(|name| {
+        let source = work.path().join(name);
+        engine
+            .create(
+                &source,
+                std::slice::from_ref(&input),
+                CreateOptions {
+                    format: FORMATS[0],
+                    level: 1,
+                    password: None,
+                    headers: false,
+                },
+                &cancel,
+            )
+            .unwrap();
+        prepare(&engine, &source, None, &cancel)
+    });
+    let logical_cpus = 9;
+    let plan = performance::plan(
+        Profile::Turbo,
+        logical_cpus,
+        Load {
+            cpu_percent: Some(5),
+            available_ram: Some(8 << 30),
+            total_ram: Some(16 << 30),
+        },
+    );
+    let started = Mutex::new(Vec::new());
+    let both_started = Condvar::new();
+    let results = extract_prepared_pair(
+        &engine,
+        prepared,
+        destination.path(),
+        plan,
+        |_| true,
+        |worker, item| {
+            let threads = worker
+                .extract_thread_budget()
+                .expect("each worker should have a budget");
+            let mut workers = started.lock().unwrap();
+            workers.push((thread::current().id(), threads));
+            both_started.notify_all();
+            let (workers, timeout) = both_started
+                .wait_timeout_while(workers, Duration::from_secs(3), |workers| workers.len() < 2)
+                .unwrap();
+            assert!(
+                !timeout.timed_out(),
+                "both workers should be active together"
+            );
+            drop(workers);
+            extract_prepared(worker, item, destination.path(), None, &cancel)
+        },
+    );
+    let workers = started.into_inner().unwrap();
+    assert_ne!(workers[0].0, workers[1].0);
+    let mut threads = [workers[0].1, workers[1].1];
+    threads.sort_unstable();
+    assert_eq!(threads, [3, 4]);
+    assert_eq!(threads.iter().sum::<usize>(), plan.threads);
+    assert_eq!(plan.threads, logical_cpus - 2);
+    for result in results {
+        assert_eq!(
+            fs::read_to_string(result.unwrap().destination.join("sample.txt")).unwrap(),
+            "parallel extraction"
+        );
+    }
 }

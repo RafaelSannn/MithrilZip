@@ -66,7 +66,8 @@ The Linux source build uses an installed 7-Zip CLI. The repository includes a KD
 
 ## Credits
 
-RafaelSannn maintains MithrilZip as an independent project. The Rust interface and icons were developed for this app. [Maintainer profile](https://github.com/RafaelSannn)
+RafaelSannn maintains MithrilZip as an independent project. The Rust interface and file-type artwork were developed for this app. [Maintainer profile](https://github.com/RafaelSannn)
 
 - **7-Zip by Igor Pavlov.** MithrilZip runs 7-Zip as a separate process. The installer ships the official binaries, corresponding source archive `engine/7z2606-src.7z`, and the notices `engine/License.txt` and `engine/copying.txt`. The notices cover LGPL and BSD components and the unRAR restriction on Alexander Roshal’s code. [7-Zip license](https://www.7-zip.org/license.txt) · [7-Zip 26.06 source](https://github.com/ip7z/7zip/releases/tag/26.06)
 - **NanaZip by M2-Team and contributors.** NanaZip served as a reference for Explorer workflows such as smart extraction. [NanaZip repository](https://github.com/M2Team/NanaZip) · [NanaZip license](https://github.com/M2Team/NanaZip/blob/main/License.md)
+- **Phosphor Icons.** MithrilZip uses Phosphor Icons for interface controls through the `egui-phosphor` library. [Phosphor Icons](https://github.com/phosphor-icons/core) · [egui-phosphor](https://github.com/amPerl/egui-phosphor)

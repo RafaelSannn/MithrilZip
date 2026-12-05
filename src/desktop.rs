@@ -206,11 +206,8 @@ pub(crate) fn run_batch_cli(args: impl Iterator<Item = OsString>) -> i32 {
                 && performance.plan().parallel
                 && let Some(second) = paths.pop_front()
             {
-                let paired_engine = engine
-                    .clone()
-                    .with_extract_threads(performance.plan().threads.min(4));
                 let [a, b] = batch::extract_pair(
-                    &paired_engine,
+                    &engine,
                     [&first, &second],
                     &destination,
                     &performance,
@@ -364,7 +361,6 @@ enum Task {
     BatchPair {
         sources: [PathBuf; 2],
         destination: PathBuf,
-        threads: usize,
     },
 }
 
@@ -461,9 +457,8 @@ impl Task {
             Self::BatchPair {
                 sources,
                 destination,
-                threads,
             } => Ok(Answer::BatchPair(batch::extract_pair(
-                &engine.with_extract_threads(*threads),
+                &engine,
                 [&sources[0], &sources[1]],
                 destination,
                 &performance,
@@ -905,7 +900,6 @@ impl Desktop {
                 Task::BatchPair {
                     sources: [source, other],
                     destination: queue.destination.clone(),
-                    threads: plan.threads.min(4),
                 }
             } else {
                 Task::BatchItem {
@@ -1397,29 +1391,27 @@ impl Desktop {
                     ButtonStyle::Dropdown,
                 )
                 .on_hover_text(self.text("Idioma", "Language", "Idioma"));
-                egui::Popup::menu(&language)
-                    .frame(chrome::surface_frame(ui))
-                    .show(|ui| {
-                        ui.set_min_width(148.0);
+                chrome::popup(ui, &language, |ui| {
+                    ui.set_min_width(148.0);
+                    if ui
+                        .selectable_value(&mut self.language_preference, None, automatic)
+                        .clicked()
+                    {
+                        ui.close();
+                    }
+                    for lang in Lang::ALL {
                         if ui
-                            .selectable_value(&mut self.language_preference, None, automatic)
+                            .selectable_value(
+                                &mut self.language_preference,
+                                Some(lang),
+                                lang.name(),
+                            )
                             .clicked()
                         {
                             ui.close();
                         }
-                        for lang in Lang::ALL {
-                            if ui
-                                .selectable_value(
-                                    &mut self.language_preference,
-                                    Some(lang),
-                                    lang.name(),
-                                )
-                                .clicked()
-                            {
-                                ui.close();
-                            }
-                        }
-                    });
+                    }
+                });
                 if self.language_preference != previous {
                     self.lang = self.language_preference.unwrap_or_else(Lang::system);
                     Lang::save_preference(self.language_preference);
@@ -1436,57 +1428,56 @@ impl Desktop {
                     true,
                     utility,
                 );
-                egui::Popup::menu(&settings)
-                    .frame(chrome::surface_frame(ui))
-                    .show(|ui| {
-                        self.performance_menu(ui, ctx);
-                        ui.menu_button(self.text("Tema", "Theme", "Tema"), |ui| {
-                            for theme in Theme::ALL {
-                                if ui
-                                    .selectable_label(self.theme == theme, theme.label(self.lang))
-                                    .clicked()
-                                {
-                                    self.theme = theme;
-                                    theme.apply(ctx);
-                                    theme.save();
-                                    ui.close();
-                                }
+                chrome::popup(ui, &settings, |ui| {
+                    self.performance_menu(ui, ctx);
+                    chrome::submenu(ui, self.text("Tema", "Theme", "Tema"), |ui| {
+                        for theme in Theme::ALL {
+                            if ui
+                                .selectable_label(self.theme == theme, theme.label(self.lang))
+                                .clicked()
+                            {
+                                self.theme = theme;
+                                theme.apply(ctx);
+                                theme.save();
+                                ui.close();
                             }
-                        });
-                        #[cfg(windows)]
-                        if ui
-                            .add_enabled(
-                                idle,
-                                egui::Button::new(self.text(
-                                    "Associações de arquivos…",
-                                    "File associations…",
-                                    "Asociaciones de archivos…",
-                                )),
-                            )
-                            .clicked()
-                        {
-                            ui.close();
-                            if let Err(error) = platform::open_file_associations() {
-                                self.error(error);
-                            }
-                        }
-                        if ui
-                            .add_enabled(
-                                idle,
-                                egui::Button::new(self.text("Sobre", "About", "Acerca de")),
-                            )
-                            .clicked()
-                        {
-                            ui.close();
-                            self.sheet = Some(Sheet::About);
                         }
                     });
+                    #[cfg(windows)]
+                    if ui
+                        .add_enabled(
+                            idle,
+                            egui::Button::new(self.text(
+                                "Associações de arquivos…",
+                                "File associations…",
+                                "Asociaciones de archivos…",
+                            )),
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                        if let Err(error) = platform::open_file_associations() {
+                            self.error(error);
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            idle,
+                            egui::Button::new(self.text("Sobre", "About", "Acerca de")),
+                        )
+                        .clicked()
+                    {
+                        ui.close();
+                        self.sheet = Some(Sheet::About);
+                    }
+                });
             });
         });
     }
 
     fn performance_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.menu_button(
+        chrome::submenu(
+            ui,
             self.text("Desempenho", "Performance", "Rendimiento"),
             |ui| {
                 for profile in Profile::ALL {
@@ -2010,10 +2001,9 @@ impl Desktop {
                     && ui
                         .button(self.text("Abrir pasta", "Open folder", "Abrir carpeta"))
                         .clicked()
+                    && let Err(error) = platform::open(output)
                 {
-                    if let Err(error) = platform::open(output) {
-                        self.error(error);
-                    }
+                    self.error(error);
                 }
             });
         });
@@ -2027,7 +2017,7 @@ impl Desktop {
         let mut close = false;
         let mut execute = None;
         let mut begin_batch = None;
-        let modal = egui::Modal::new(egui::Id::new("mithril-dialog")).frame(modal_frame).show(ctx, |ui| {
+        let render = |ui: &mut egui::Ui| {
             ui.set_width(455.0);
             match &mut sheet {
                 Sheet::About => {
@@ -2058,9 +2048,17 @@ impl Desktop {
                         "NanaZip, de M2-Team y colaboradores, sirvió de referencia para las acciones del Explorador.",
                     ));
                     ui.hyperlink_to(
-                        lang.text("Repositório do NanaZip", "NanaZip repository", "Repositorio de NanaZip"),
+                        lang.text(
+                            "Repositório do NanaZip",
+                            "NanaZip repository",
+                            "Repositorio de NanaZip",
+                        ),
                         "https://github.com/M2Team/NanaZip",
                     );
+                    ui.add_space(6.0);
+                    ui.label(lang.phosphor_credit());
+                    ui.hyperlink_to("Phosphor Icons", "https://github.com/phosphor-icons/core");
+                    ui.hyperlink_to("egui-phosphor", "https://github.com/amPerl/egui-phosphor");
                     ui.add_space(8.0);
                     close = ui.button(lang.text("Fechar", "Close", "Cerrar")).clicked();
                 }
@@ -2071,58 +2069,99 @@ impl Desktop {
                         "Each archive will be extracted to its own folder.",
                         "Cada archivo se extraerá en su propia carpeta.",
                     ));
-                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                        for path in &request.paths {
-                            ui.add(egui::Label::new(file_name(path)).truncate()).on_hover_text(path.display().to_string());
-                        }
-                    });
+                    egui::ScrollArea::vertical()
+                        .max_height(160.0)
+                        .show(ui, |ui| {
+                            for path in &request.paths {
+                                ui.add(egui::Label::new(file_name(path)).truncate())
+                                    .on_hover_text(path.display().to_string());
+                            }
+                        });
                     ui.horizontal(|ui| {
-                        close = ui.button(lang.text("Cancelar", "Cancel", "Cancelar")).clicked();
-                        let title = lang.text("Escolher pasta e extrair", "Choose folder and extract", "Elegir carpeta y extraer");
+                        close = ui
+                            .button(lang.text("Cancelar", "Cancel", "Cancelar"))
+                            .clicked();
+                        let title = lang.text(
+                            "Escolher pasta e extrair",
+                            "Choose folder and extract",
+                            "Elegir carpeta y extraer",
+                        );
                         if chrome::primary_text(ui, title).clicked() {
                             let mut picker = rfd::FileDialog::new().set_title(title);
-                            if let Some(parent) = self.output.as_deref().or_else(|| request.paths.first()?.parent()) {
+                            if let Some(parent) = self
+                                .output
+                                .as_deref()
+                                .or_else(|| request.paths.first()?.parent())
+                            {
                                 picker = picker.set_directory(parent);
                             }
                             if let Some(destination) = picker.pick_folder() {
                                 request.destination = Some(destination);
-                                begin_batch = Some(std::mem::replace(request, BatchRequest::new(Vec::new())));
+                                begin_batch =
+                                    Some(std::mem::replace(request, BatchRequest::new(Vec::new())));
                             }
                         }
                     });
                 }
                 Sheet::BatchReport(queue) => {
                     ui.heading(&self.status);
-                    let completed = queue.results.iter().filter(|(_, result)| result.is_ok()).count();
-                    let failed = queue.results.iter().filter(|(_, result)| result.as_ref().is_err_and(|error| !error.canceled)).count();
-                    ui.label(format!("{} {}/{} · {} {}", lang.text("Extraídos", "Extracted", "Extraídos"), completed, queue.total,
-                        lang.text("Com erro", "Failed", "Con error"), failed));
-                    egui::ScrollArea::vertical().max_height(235.0).show(ui, |ui| {
-                        for (path, result) in &queue.results {
-                            ui.add(egui::Label::new(RichText::new(file_name(path)).strong()).truncate());
-                            match result {
-                                Ok(result) => {
-                                    let total = result.list_time + result.extract_time + result.publish_time;
-                                    ui.colored_label(
-                                        self.theme.success_color(ui.visuals()),
-                                        format!("{} · {:.2} s", file_name(&result.destination), total.as_secs_f64()),
-                                    );
+                    let completed = queue
+                        .results
+                        .iter()
+                        .filter(|(_, result)| result.is_ok())
+                        .count();
+                    let failed = queue
+                        .results
+                        .iter()
+                        .filter(|(_, result)| result.as_ref().is_err_and(|error| !error.canceled))
+                        .count();
+                    ui.label(format!(
+                        "{} {}/{} · {} {}",
+                        lang.text("Extraídos", "Extracted", "Extraídos"),
+                        completed,
+                        queue.total,
+                        lang.text("Com erro", "Failed", "Con error"),
+                        failed
+                    ));
+                    egui::ScrollArea::vertical()
+                        .max_height(235.0)
+                        .show(ui, |ui| {
+                            for (path, result) in &queue.results {
+                                ui.add(
+                                    egui::Label::new(RichText::new(file_name(path)).strong())
+                                        .truncate(),
+                                );
+                                match result {
+                                    Ok(result) => {
+                                        let total = result.list_time
+                                            + result.extract_time
+                                            + result.publish_time;
+                                        ui.colored_label(
+                                            self.theme.success_color(ui.visuals()),
+                                            format!(
+                                                "{} · {:.2} s",
+                                                file_name(&result.destination),
+                                                total.as_secs_f64()
+                                            ),
+                                        );
+                                    }
+                                    Err(error) => {
+                                        let color = if error.canceled {
+                                            ui.visuals().weak_text_color()
+                                        } else {
+                                            ui.visuals().error_fg_color
+                                        };
+                                        ui.colored_label(color, error.to_string());
+                                    }
                                 }
-                                Err(error) => {
-                                    let color = if error.canceled {
-                                        ui.visuals().weak_text_color()
-                                    } else {
-                                        ui.visuals().error_fg_color
-                                    };
-                                    ui.colored_label(color, error.to_string());
-                                }
+                                ui.add_space(5.0);
                             }
-                            ui.add_space(5.0);
-                        }
-                    });
+                        });
                     ui.horizontal(|ui| {
                         close = ui.button(lang.text("Fechar", "Close", "Cerrar")).clicked();
-                        if ui.button(lang.text("Abrir pasta", "Open folder", "Abrir carpeta")).clicked()
+                        if ui
+                            .button(lang.text("Abrir pasta", "Open folder", "Abrir carpeta"))
+                            .clicked()
                             && let Err(error) = platform::open(&queue.destination)
                         {
                             self.status = error.to_string();
@@ -2149,22 +2188,18 @@ impl Desktop {
                         if ui
                             .button(lang.text("Arquivos…", "Files…", "Archivos…"))
                             .clicked()
-                        {
-                            if let Some(paths) =
+                            && let Some(paths) =
                                 rfd::FileDialog::new().set_title(title).pick_files()
-                            {
-                                add_paths(&mut form.paths, paths);
-                            }
+                        {
+                            add_paths(&mut form.paths, paths);
                         }
                         if ui
                             .button(lang.text("Pastas…", "Folders…", "Carpetas…"))
                             .clicked()
-                        {
-                            if let Some(paths) =
+                            && let Some(paths) =
                                 rfd::FileDialog::new().set_title(title).pick_folders()
-                            {
-                                add_paths(&mut form.paths, paths);
-                            }
+                        {
+                            add_paths(&mut form.paths, paths);
                         }
                     });
                     ui.add_space(6.0);
@@ -2271,55 +2306,120 @@ impl Desktop {
                         }
                     }
                     if !form.adding {
-                        ui.collapsing(lang.text("Opções avançadas", "Advanced options", "Opciones avanzadas"), |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.button(lang.text("ZIP rápido", "Fast ZIP", "ZIP rápido")).clicked() {
-                                    form.format = 0;
-                                    form.level = 1;
-                                    form.solid = None;
-                                    form.volume_mib = 0;
-                                }
-                                if ui.button(lang.text("7z compacto", "Compact 7z", "7z compacto")).clicked() {
-                                    form.format = 1;
-                                    form.level = 9;
-                                    form.solid = Some(true);
-                                    form.volume_mib = 0;
-                                }
-                                if ui.button(lang.text("Salvar perfil", "Save profile", "Guardar perfil")).clicked() {
-                                    form.profile_status = Some(form.save_profile().is_some());
-                                }
-                                if ui.button(lang.text("Carregar perfil", "Load profile", "Cargar perfil")).clicked() {
-                                    form.profile_status = Some(form.load_profile().is_some());
-                                }
-                            });
-                            if let Some(ok) = form.profile_status {
-                                ui.label(if ok { lang.text("Perfil aplicado ao comando.", "Profile action completed.", "Acción del perfil completada.") }
-                                    else { lang.text("Não foi possível acessar o perfil.", "Could not access the profile.", "No se pudo acceder al perfil.") });
-                            }
-                            ui.checkbox(&mut form.verify, lang.text("Testar após criar", "Test after creating", "Probar después de crear"));
-                            if FORMATS[form.format].kind == "7z" {
-                                let auto = lang.text("Automático", "Automatic", "Automático");
-                                let on = lang.text("Ligado", "On", "Activado");
-                                let off = lang.text("Desligado", "Off", "Desactivado");
-                                egui::ComboBox::from_id_salt("solid-mode")
-                                    .selected_text(if let Some(solid) = form.solid { if solid { on } else { off } } else { auto })
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut form.solid, None, auto);
-                                        ui.selectable_value(&mut form.solid, Some(true), on);
-                                        ui.selectable_value(&mut form.solid, Some(false), off);
-                                    });
-                                ui.label(lang.text("Modo sólido (7z)", "Solid mode (7z)", "Modo sólido (7z)"));
-                            }
-                            if matches!(FORMATS[form.format].kind, "zip" | "7z") {
-                                ui.horizontal(|ui| {
-                                    ui.label(lang.text("Tamanho do volume", "Volume size", "Tamaño del volumen"));
-                                    ui.add(egui::DragValue::new(&mut form.volume_mib).range(0..=1_048_576).suffix(" MiB"));
-                                    ui.label(lang.text("0 para arquivo único", "0 for a single file", "0 para un solo archivo"));
+                        ui.collapsing(
+                            lang.text("Opções avançadas", "Advanced options", "Opciones avanzadas"),
+                            |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui
+                                        .button(lang.text("ZIP rápido", "Fast ZIP", "ZIP rápido"))
+                                        .clicked()
+                                    {
+                                        form.format = 0;
+                                        form.level = 1;
+                                        form.solid = None;
+                                        form.volume_mib = 0;
+                                    }
+                                    if ui
+                                        .button(lang.text(
+                                            "7z compacto",
+                                            "Compact 7z",
+                                            "7z compacto",
+                                        ))
+                                        .clicked()
+                                    {
+                                        form.format = 1;
+                                        form.level = 9;
+                                        form.solid = Some(true);
+                                        form.volume_mib = 0;
+                                    }
+                                    if ui
+                                        .button(lang.text(
+                                            "Salvar perfil",
+                                            "Save profile",
+                                            "Guardar perfil",
+                                        ))
+                                        .clicked()
+                                    {
+                                        form.profile_status = Some(form.save_profile().is_some());
+                                    }
+                                    if ui
+                                        .button(lang.text(
+                                            "Carregar perfil",
+                                            "Load profile",
+                                            "Cargar perfil",
+                                        ))
+                                        .clicked()
+                                    {
+                                        form.profile_status = Some(form.load_profile().is_some());
+                                    }
                                 });
-                            } else {
-                                form.volume_mib = 0;
-                            }
-                        });
+                                if let Some(ok) = form.profile_status {
+                                    ui.label(if ok {
+                                        lang.text(
+                                            "Perfil aplicado ao comando.",
+                                            "Profile action completed.",
+                                            "Acción del perfil completada.",
+                                        )
+                                    } else {
+                                        lang.text(
+                                            "Não foi possível acessar o perfil.",
+                                            "Could not access the profile.",
+                                            "No se pudo acceder al perfil.",
+                                        )
+                                    });
+                                }
+                                ui.checkbox(
+                                    &mut form.verify,
+                                    lang.text(
+                                        "Testar após criar",
+                                        "Test after creating",
+                                        "Probar después de crear",
+                                    ),
+                                );
+                                if FORMATS[form.format].kind == "7z" {
+                                    let auto = lang.text("Automático", "Automatic", "Automático");
+                                    let on = lang.text("Ligado", "On", "Activado");
+                                    let off = lang.text("Desligado", "Off", "Desactivado");
+                                    egui::ComboBox::from_id_salt("solid-mode")
+                                        .selected_text(if let Some(solid) = form.solid {
+                                            if solid { on } else { off }
+                                        } else {
+                                            auto
+                                        })
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut form.solid, None, auto);
+                                            ui.selectable_value(&mut form.solid, Some(true), on);
+                                            ui.selectable_value(&mut form.solid, Some(false), off);
+                                        });
+                                    ui.label(lang.text(
+                                        "Modo sólido (7z)",
+                                        "Solid mode (7z)",
+                                        "Modo sólido (7z)",
+                                    ));
+                                }
+                                if matches!(FORMATS[form.format].kind, "zip" | "7z") {
+                                    ui.horizontal(|ui| {
+                                        ui.label(lang.text(
+                                            "Tamanho do volume",
+                                            "Volume size",
+                                            "Tamaño del volumen",
+                                        ));
+                                        ui.add(
+                                            egui::DragValue::new(&mut form.volume_mib)
+                                                .range(0..=1_048_576)
+                                                .suffix(" MiB"),
+                                        );
+                                        ui.label(lang.text(
+                                            "0 para arquivo único",
+                                            "0 for a single file",
+                                            "0 para un solo archivo",
+                                        ));
+                                    });
+                                } else {
+                                    form.volume_mib = 0;
+                                }
+                            },
+                        );
                     }
                     let mismatch = !form.adding
                         && FORMATS[form.format].password()
@@ -2346,7 +2446,10 @@ impl Desktop {
                             )
                         };
                         if ui
-                            .add_enabled_ui(!form.paths.is_empty() && !mismatch, |ui| chrome::primary_text(ui, button)).inner
+                            .add_enabled_ui(!form.paths.is_empty() && !mismatch, |ui| {
+                                chrome::primary_text(ui, button)
+                            })
+                            .inner
                             .clicked()
                         {
                             if form.adding {
@@ -2443,11 +2546,15 @@ impl Desktop {
                         } else {
                             lang.text("Cancelar", "Cancel", "Cancelar")
                         };
-                        close = ui
-                            .button(skip)
-                            .clicked();
+                        close = ui.button(skip).clicked();
                         let submit = ui
-                            .add_enabled_ui(!value.is_empty(), |ui| chrome::primary_text(ui, lang.text("Continuar", "Continue", "Continuar"))).inner
+                            .add_enabled_ui(!value.is_empty(), |ui| {
+                                chrome::primary_text(
+                                    ui,
+                                    lang.text("Continuar", "Continue", "Continuar"),
+                                )
+                            })
+                            .inner
                             .clicked()
                             || (input.lost_focus()
                                 && ctx.input(|input| input.key_pressed(Key::Enter)));
@@ -2508,17 +2615,32 @@ impl Desktop {
                         }
                     });
                 }
-                Sheet::Hash { digest, expected, file, import_failed } => {
+                Sheet::Hash {
+                    digest,
+                    expected,
+                    file,
+                    import_failed,
+                } => {
                     ui.heading("SHA-256");
                     ui.code(digest.as_str());
-                    ui.add(egui::TextEdit::singleline(expected).hint_text(lang.text(
-                        "Cole o SHA-256 esperado", "Paste the expected SHA-256", "Pega el SHA-256 esperado",
-                    )).desired_width(f32::INFINITY));
+                    ui.add(
+                        egui::TextEdit::singleline(expected)
+                            .hint_text(lang.text(
+                                "Cole o SHA-256 esperado",
+                                "Paste the expected SHA-256",
+                                "Pega el SHA-256 esperado",
+                            ))
+                            .desired_width(f32::INFINITY),
+                    );
                     if !expected.trim().is_empty() {
                         let input = expected.trim();
                         let (message, color) = if !is_sha256(input) {
                             (
-                                lang.text("Use 64 dígitos hexadecimais.", "Enter 64 hexadecimal digits.", "Introduce 64 dígitos hexadecimales."),
+                                lang.text(
+                                    "Use 64 dígitos hexadecimais.",
+                                    "Enter 64 hexadecimal digits.",
+                                    "Introduce 64 dígitos hexadecimales.",
+                                ),
                                 ui.visuals().error_fg_color,
                             )
                         } else if input.eq_ignore_ascii_case(digest) {
@@ -2528,14 +2650,22 @@ impl Desktop {
                             )
                         } else {
                             (
-                                lang.text("SHA-256 diferente", "SHA-256 mismatch", "SHA-256 distinto"),
+                                lang.text(
+                                    "SHA-256 diferente",
+                                    "SHA-256 mismatch",
+                                    "SHA-256 distinto",
+                                ),
                                 ui.visuals().error_fg_color,
                             )
                         };
                         ui.colored_label(color, message);
                     }
                     if *import_failed {
-                        ui.label(lang.text("O arquivo não contém um SHA-256 para este pacote.", "The file has no SHA-256 for this archive.", "El archivo no contiene un SHA-256 para este paquete."));
+                        ui.label(lang.text(
+                            "O arquivo não contém um SHA-256 para este pacote.",
+                            "The file has no SHA-256 for this archive.",
+                            "El archivo no contiene un SHA-256 para este paquete.",
+                        ));
                     }
                     ui.horizontal(|ui| {
                         close = ui.button(lang.text("Fechar", "Close", "Cerrar")).clicked();
@@ -2545,7 +2675,13 @@ impl Desktop {
                         {
                             ctx.copy_text(digest.clone());
                         }
-                        if ui.button(lang.text("Abrir checksums…", "Open checksums…", "Abrir checksums…")).clicked()
+                        if ui
+                            .button(lang.text(
+                                "Abrir checksums…",
+                                "Open checksums…",
+                                "Abrir checksums…",
+                            ))
+                            .clicked()
                             && let Some(path) = rfd::FileDialog::new().pick_file()
                         {
                             if let Some(hash) = load_sha256(&path, file) {
@@ -2568,7 +2704,11 @@ impl Desktop {
                     close = chrome::primary_text(ui, "OK").clicked();
                 }
             }
-        });
+        };
+        let frame = chrome::overlay_frame(self.theme, modal_frame);
+        let modal = egui::Modal::new(egui::Id::new("mithril-dialog"))
+            .frame(frame)
+            .show(ctx, |ui| chrome::overlay_contents(ui, frame, render));
         if let Some(request) = begin_batch {
             self.start_batch(ctx, request);
         } else if let Some((task, password)) = execute {
@@ -2972,6 +3112,7 @@ mod tests {
                 "RafaelSannn",
                 "Igor Pavlov",
                 "M2-Team",
+                lang.phosphor_credit(),
                 lang.text("Fechar", "Close", "Cerrar"),
             ] {
                 assert!(
