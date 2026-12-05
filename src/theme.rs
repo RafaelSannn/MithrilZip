@@ -2,23 +2,51 @@ use crate::i18n::{Lang, settings_dir};
 use eframe::egui::{self, Color32, Stroke, Vec2};
 use std::fs;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
     #[default]
     System,
     Light,
     Dark,
     Dracula,
-    Nord,
+    NordFrost,
+    Mocha,
+    LiquidGlass,
+    LiquidGlassDark,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Palette {
+    pub base: u32,
+    pub top: u32,
+    pub depth: u32,
+    pub card: u32,
+    pub list: u32,
+    pub control: u32,
+    pub hover: u32,
+    pub line: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub accent: u32,
+    pub accent_end: u32,
+    pub accent_ink: u32,
+    pub selection: u32,
+    pub selected_line: u32,
+    pub success: u32,
+    pub error: u32,
+    pub warning: u32,
 }
 
 impl Theme {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::System,
         Self::Light,
         Self::Dark,
         Self::Dracula,
-        Self::Nord,
+        Self::NordFrost,
+        Self::Mocha,
+        Self::LiquidGlass,
+        Self::LiquidGlassDark,
     ];
 
     pub fn label(self, lang: Lang) -> &'static str {
@@ -27,28 +55,38 @@ impl Theme {
             Self::Light => lang.text("Claro", "Light", "Claro"),
             Self::Dark => lang.text("Escuro", "Dark", "Oscuro"),
             Self::Dracula => "Dracula",
-            Self::Nord => "Nord",
+            Self::NordFrost => lang.nord_frost(),
+            Self::Mocha => "Catppuccin Mocha",
+            Self::LiquidGlass => lang.liquid_glass(),
+            Self::LiquidGlassDark => lang.liquid_glass_dark(),
         }
     }
 
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::System => "system",
             Self::Light => "light",
             Self::Dark => "dark",
             Self::Dracula => "dracula",
-            Self::Nord => "nord",
+            Self::NordFrost => "nord-frost",
+            Self::Mocha => "catppuccin-mocha",
+            Self::LiquidGlass => "liquid-glass",
+            Self::LiquidGlassDark => "liquid-glass-dark",
         }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        let key = key.trim();
+        if key == "nord" {
+            return Some(Self::NordFrost);
+        }
+        Self::ALL.into_iter().find(|theme| theme.key() == key)
     }
 
     pub fn load() -> Self {
         settings_dir()
             .and_then(|root| fs::read_to_string(root.join("theme")).ok())
-            .and_then(|value| {
-                Self::ALL
-                    .into_iter()
-                    .find(|theme| theme.key() == value.trim())
-            })
+            .and_then(|value| Self::from_key(&value))
             .unwrap_or_default()
     }
 
@@ -62,14 +100,9 @@ impl Theme {
 
     pub fn apply(self, ctx: &egui::Context) {
         use egui::{Theme as EguiTheme, ThemePreference};
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new("mithrilzip-theme"), self));
         ctx.set_visuals_of(EguiTheme::Light, visuals(Self::Light));
-        ctx.set_visuals_of(
-            EguiTheme::Dark,
-            visuals(match self {
-                Self::Dracula | Self::Nord => self,
-                _ => Self::Dark,
-            }),
-        );
+        ctx.set_visuals_of(EguiTheme::Dark, visuals(self.effective(true)));
         ctx.set_theme(match self {
             Self::System => ThemePreference::System,
             Self::Light => ThemePreference::Light,
@@ -85,60 +118,221 @@ impl Theme {
             style.spacing.button_padding = Vec2::new(10.0, 5.0);
         });
     }
+
+    pub(crate) fn current(ui: &egui::Ui) -> Self {
+        ui.ctx()
+            .data(|data| data.get_temp::<Self>(egui::Id::new("mithrilzip-theme")))
+            .unwrap_or_default()
+            .effective(ui.visuals().dark_mode)
+    }
+
+    fn effective(self, dark: bool) -> Self {
+        match (self, dark) {
+            (Self::System, true) => Self::Dark,
+            (Self::System, false) => Self::Light,
+            (theme, _) => theme,
+        }
+    }
+
+    pub fn success_color(self, visuals: &egui::Visuals) -> Color32 {
+        rgb(self.effective(visuals.dark_mode).palette().success)
+    }
+
+    pub(crate) fn is_glass(self) -> bool {
+        matches!(self, Self::LiquidGlass | Self::LiquidGlassDark)
+    }
+
+    pub(crate) fn palette(self) -> Palette {
+        match self {
+            Self::Light => Palette {
+                base: 0xf0f6f3,
+                top: 0xe2f1e9,
+                depth: 0xcde4dd,
+                card: 0xf9fcfa,
+                list: 0xffffff,
+                control: 0xe2eee8,
+                hover: 0xd2e8dc,
+                line: 0xa1bcb1,
+                text: 0x172e26,
+                muted: 0x36564b,
+                accent: 0x145e45,
+                accent_end: 0x006057,
+                accent_ink: 0xffffff,
+                selection: 0xc7e9db,
+                selected_line: 0x237257,
+                success: 0x176441,
+                error: 0xa12747,
+                warning: 0x785014,
+            },
+            Self::Dark | Self::System => Palette {
+                base: 0x10191c,
+                top: 0x16302e,
+                depth: 0x0a141a,
+                card: 0x1a2b2d,
+                list: 0x122023,
+                control: 0x233736,
+                hover: 0x304641,
+                line: 0x46645e,
+                text: 0xebf7f3,
+                muted: 0xafc6c2,
+                accent: 0xa5e6c9,
+                accent_end: 0x6dcfc1,
+                accent_ink: 0x0b2621,
+                selection: 0x28453f,
+                selected_line: 0x83d4b5,
+                success: 0x96dfaa,
+                error: 0xf29aab,
+                warning: 0xf1cf88,
+            },
+            Self::Dracula => Palette {
+                base: 0x20212b,
+                top: 0x31263f,
+                depth: 0x1a1b26,
+                card: 0x282a36,
+                list: 0x232431,
+                control: 0x343746,
+                hover: 0x46475d,
+                line: 0x595d72,
+                text: 0xf8f8f2,
+                muted: 0xc8cae0,
+                accent: 0xbd93f9,
+                accent_end: 0xff79c6,
+                accent_ink: 0x221a2d,
+                selection: 0x413354,
+                selected_line: 0xbd93f9,
+                success: 0x50fa7b,
+                error: 0xff777c,
+                warning: 0xf1fa8c,
+            },
+            Self::Mocha => Palette {
+                base: 0x1e1e2e,
+                top: 0x181825,
+                depth: 0x11111b,
+                card: 0x181825,
+                list: 0x1e1e2e,
+                control: 0x313244,
+                hover: 0x45475a,
+                line: 0x45475a,
+                text: 0xcdd6f4,
+                muted: 0xa6adc8,
+                accent: 0xcba6f7,
+                accent_end: 0xb4befe,
+                accent_ink: 0x11111b,
+                selection: 0x313244,
+                selected_line: 0xb4befe,
+                success: 0xa6e3a1,
+                error: 0xf38ba8,
+                warning: 0xf9e2af,
+            },
+            Self::NordFrost => Palette {
+                base: 0x242933,
+                top: 0x2e3440,
+                depth: 0x1f242d,
+                card: 0x323946,
+                list: 0x2e3440,
+                control: 0x3b4252,
+                hover: 0x5e6a82,
+                line: 0x4c566a,
+                text: 0xeceff4,
+                muted: 0xd8dee9,
+                accent: 0x88c0d0,
+                accent_end: 0x81a1c1,
+                accent_ink: 0x1f242d,
+                selection: 0x3b4252,
+                selected_line: 0x8fbcbb,
+                success: 0xa3be8c,
+                error: 0xbf616a,
+                warning: 0xebcb8b,
+            },
+            Self::LiquidGlass => Palette {
+                base: 0x102b38,
+                top: 0x153c48,
+                depth: 0x07141f,
+                card: 0x122431,
+                list: 0x10232e,
+                control: 0x1d3a47,
+                hover: 0x28515b,
+                line: 0x4b7480,
+                text: 0xf4fbff,
+                muted: 0xb8d0dc,
+                accent: 0x64e8de,
+                accent_end: 0x88f2ff,
+                accent_ink: 0x09212b,
+                selection: 0x24505b,
+                selected_line: 0x64e8de,
+                success: 0x9ceac0,
+                error: 0xff9dab,
+                warning: 0xffd394,
+            },
+            Self::LiquidGlassDark => Palette {
+                base: 0x07110f,
+                top: 0x0e201b,
+                depth: 0x061410,
+                card: 0x122923,
+                list: 0x0d201a,
+                control: 0x15342b,
+                hover: 0x1b3e33,
+                line: 0x365b4e,
+                text: 0xeaf7f2,
+                muted: 0x94b5aa,
+                accent: 0x34d399,
+                accent_end: 0x10b981,
+                accent_ink: 0x061410,
+                selection: 0x183a30,
+                selected_line: 0x34d399,
+                success: 0x4ade80,
+                error: 0xf87171,
+                warning: 0xfbbf24,
+            },
+        }
+    }
 }
 
-fn rgb(hex: u32) -> Color32 {
+pub(crate) fn rgb(hex: u32) -> Color32 {
     let [_, r, g, b] = hex.to_be_bytes();
     Color32::from_rgb(r, g, b)
 }
 
 fn visuals(theme: Theme) -> egui::Visuals {
-    let dark = theme != Theme::Light;
-    let (background, panel, control, border, text, muted, accent, selection, hover) = match theme {
-        Theme::Light => (
-            0xf2f7f5, 0xffffff, 0xe4eeea, 0x9eb4aa, 0x192e26, 0x435e52, 0x175943, 0xc9e7d9,
-            0xd6e8e0,
-        ),
-        Theme::Dracula => (
-            0x20212b, 0x282a36, 0x343746, 0x595d72, 0xf8f8f2, 0xc8cae0, 0xbd93f9, 0x413354,
-            0x46475d,
-        ),
-        Theme::Nord => (
-            0x252a34, 0x2e3440, 0x3b4252, 0x616e86, 0xeceff4, 0xc6d0e0, 0x88c0d0, 0x364454,
-            0x4c566a,
-        ),
-        _ => (
-            0x101619, 0x171f23, 0x1f2b2f, 0x51646a, 0xeef5f4, 0xabbcbe, 0xa5e6c9, 0x27443d,
-            0x334b48,
-        ),
-    };
-    let mut style = if dark {
-        egui::Visuals::dark()
-    } else {
+    let palette = theme.palette();
+    let mut style = if theme == Theme::Light {
         egui::Visuals::light()
+    } else {
+        egui::Visuals::dark()
     };
-    style.panel_fill = rgb(background);
-    style.window_fill = rgb(panel);
-    style.window_stroke.color = rgb(border);
-    style.window_corner_radius = 12.into();
-    style.menu_corner_radius = 9.into();
-    style.extreme_bg_color = rgb(background);
-    style.faint_bg_color = rgb(control);
-    style.override_text_color = Some(rgb(text));
-    style.weak_text_color = Some(rgb(muted));
-    style.hyperlink_color = rgb(accent);
-    style.selection.bg_fill = rgb(selection);
-    style.selection.stroke = Stroke::new(1.0_f32, rgb(text));
-    for (widget, fill) in [
-        (&mut style.widgets.inactive, control),
-        (&mut style.widgets.hovered, hover),
-        (&mut style.widgets.active, selection),
-        (&mut style.widgets.open, hover),
+    style.panel_fill = rgb(palette.base);
+    style.window_fill = rgb(palette.card);
+    style.window_stroke.color = rgb(palette.line);
+    style.window_corner_radius = 17.into();
+    style.menu_corner_radius = 12.into();
+    style.extreme_bg_color = rgb(palette.depth);
+    style.faint_bg_color = rgb(palette.control);
+    style.override_text_color = Some(rgb(palette.text));
+    style.weak_text_color = Some(rgb(palette.muted));
+    style.hyperlink_color = rgb(palette.accent);
+    style.error_fg_color = rgb(palette.error);
+    style.warn_fg_color = rgb(palette.warning);
+    style.selection.bg_fill = rgb(palette.selection);
+    style.selection.stroke = Stroke::new(1.0_f32, rgb(palette.selected_line));
+    for (widget, fill, line) in [
+        (&mut style.widgets.inactive, palette.control, palette.line),
+        (
+            &mut style.widgets.hovered,
+            palette.hover,
+            palette.selected_line,
+        ),
+        (
+            &mut style.widgets.active,
+            palette.selection,
+            palette.selected_line,
+        ),
+        (&mut style.widgets.open, palette.hover, palette.line),
     ] {
         widget.bg_fill = rgb(fill);
         widget.weak_bg_fill = rgb(fill);
-        widget.bg_stroke = Stroke::new(1.0_f32, rgb(border));
-        widget.fg_stroke.color = rgb(text);
+        widget.bg_stroke = Stroke::new(1.0_f32, rgb(line));
+        widget.fg_stroke.color = rgb(palette.text);
+        widget.corner_radius = 10.into();
     }
     style
 }
@@ -182,9 +376,31 @@ mod tests {
     }
 
     #[test]
+    fn theme_preferences_round_trip_and_legacy_nord_migrates() {
+        for theme in Theme::ALL {
+            assert_eq!(Theme::from_key(theme.key()), Some(theme));
+        }
+        assert_eq!(Theme::from_key("nord"), Some(Theme::NordFrost));
+    }
+
+    #[test]
     fn text_is_readable_in_each_palette() {
-        for theme in [Theme::Light, Theme::Dark, Theme::Dracula, Theme::Nord] {
+        for theme in [
+            Theme::Light,
+            Theme::Dark,
+            Theme::Dracula,
+            Theme::NordFrost,
+            Theme::Mocha,
+            Theme::LiquidGlass,
+            Theme::LiquidGlassDark,
+        ] {
             let style = visuals(theme);
+            let p = theme.palette();
+            for accent in [p.accent, p.accent_end] {
+                let a = luminance(rgb(accent)) + 0.05;
+                let b = luminance(rgb(p.accent_ink)) + 0.05;
+                assert!(a.max(b) / a.min(b) >= 4.5, "{} accent", theme.key());
+            }
             for background in [
                 style.panel_fill,
                 style.window_fill,

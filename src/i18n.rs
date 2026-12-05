@@ -25,6 +25,22 @@ impl Lang {
         self.text("Português (Brasil)", "English", "Español")
     }
 
+    pub fn nord_frost(self) -> &'static str {
+        self.text("Nord Frost", "Nord Frost", "Nord Frost")
+    }
+
+    pub fn liquid_glass(self) -> &'static str {
+        self.text("Liquid Glass", "Liquid Glass", "Liquid Glass")
+    }
+
+    pub fn liquid_glass_dark(self) -> &'static str {
+        self.text(
+            "Liquid Glass Dark",
+            "Liquid Glass Dark",
+            "Liquid Glass Dark",
+        )
+    }
+
     fn from_locale(locale: &str) -> Option<Self> {
         let language = locale.trim().split(['-', '_', '.', '@']).next()?;
         if language.eq_ignore_ascii_case("pt") {

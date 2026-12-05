@@ -1,5 +1,5 @@
 use crate::{
-    chrome::{self, ButtonStyle, Icon, brand},
+    chrome::{self, ButtonStyle, Icon, Surface, brand},
     i18n::Lang,
     platform,
     theme::Theme,
@@ -286,6 +286,10 @@ pub fn run(launch: Launch) -> eframe::Result {
         .with_inner_size([1060.0, 675.0])
         .with_min_inner_size([860.0, 505.0])
         .with_app_id("MithrilZip");
+    #[cfg(windows)]
+    {
+        viewport = viewport.with_decorations(false).with_transparent(true);
+    }
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/mithrilzip.png"))
     {
         viewport = viewport.with_icon(icon);
@@ -300,6 +304,14 @@ pub fn run(launch: Launch) -> eframe::Result {
         options,
         Box::new(move |cc| {
             let desktop = Desktop::new(launch);
+            #[cfg(windows)]
+            let desktop = {
+                let mut desktop = desktop;
+                desktop.window_chrome = crate::window_chrome::WindowChrome::attach(cc);
+                desktop.sync_backdrop(cc);
+                desktop
+            };
+            chrome::configure_fonts(&cc.egui_ctx);
             desktop.theme.apply(&cc.egui_ctx);
             platform::prune_cache();
             Ok(Box::new(desktop))
@@ -670,6 +682,11 @@ struct Desktop {
     clipboard: Option<crate::clipboard::Clipboard>,
     #[cfg(windows)]
     updater: Option<crate::update::Updater>,
+    #[cfg(windows)]
+    window_chrome: Option<std::rc::Rc<crate::window_chrome::WindowChrome>>,
+    #[cfg(windows)]
+    backdrop_requested: bool,
+    acrylic: bool,
 }
 
 impl Desktop {
@@ -698,6 +715,20 @@ impl Desktop {
             clipboard: None,
             #[cfg(windows)]
             updater: crate::update::Updater::configured(),
+            #[cfg(windows)]
+            window_chrome: None,
+            #[cfg(windows)]
+            backdrop_requested: false,
+            acrylic: false,
+        }
+    }
+
+    #[cfg(windows)]
+    fn sync_backdrop(&mut self, window: &impl raw_window_handle::HasWindowHandle) {
+        let requested = self.theme.is_glass();
+        if self.backdrop_requested != requested {
+            self.acrylic = platform::desktop_acrylic(window, requested);
+            self.backdrop_requested = requested;
         }
     }
 
@@ -1319,7 +1350,12 @@ impl Desktop {
         };
         ui.horizontal(|ui| {
             brand(ui, 37.0);
-            ui.label(RichText::new("MithrilZip").size(22.0).strong());
+            ui.label(
+                RichText::new("MithrilZip")
+                    .size(22.0)
+                    .strong()
+                    .color(ui.visuals().hyperlink_color),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if chrome::action(
                     ui,
@@ -1361,27 +1397,29 @@ impl Desktop {
                     ButtonStyle::Dropdown,
                 )
                 .on_hover_text(self.text("Idioma", "Language", "Idioma"));
-                egui::Popup::menu(&language).show(|ui| {
-                    ui.set_min_width(148.0);
-                    if ui
-                        .selectable_value(&mut self.language_preference, None, automatic)
-                        .clicked()
-                    {
-                        ui.close();
-                    }
-                    for lang in Lang::ALL {
+                egui::Popup::menu(&language)
+                    .frame(chrome::surface_frame(ui))
+                    .show(|ui| {
+                        ui.set_min_width(148.0);
                         if ui
-                            .selectable_value(
-                                &mut self.language_preference,
-                                Some(lang),
-                                lang.name(),
-                            )
+                            .selectable_value(&mut self.language_preference, None, automatic)
                             .clicked()
                         {
                             ui.close();
                         }
-                    }
-                });
+                        for lang in Lang::ALL {
+                            if ui
+                                .selectable_value(
+                                    &mut self.language_preference,
+                                    Some(lang),
+                                    lang.name(),
+                                )
+                                .clicked()
+                            {
+                                ui.close();
+                            }
+                        }
+                    });
                 if self.language_preference != previous {
                     self.lang = self.language_preference.unwrap_or_else(Lang::system);
                     Lang::save_preference(self.language_preference);
@@ -1398,49 +1436,51 @@ impl Desktop {
                     true,
                     utility,
                 );
-                egui::Popup::menu(&settings).show(|ui| {
-                    self.performance_menu(ui, ctx);
-                    ui.menu_button(self.text("Tema", "Theme", "Tema"), |ui| {
-                        for theme in Theme::ALL {
-                            if ui
-                                .selectable_label(self.theme == theme, theme.label(self.lang))
-                                .clicked()
-                            {
-                                self.theme = theme;
-                                theme.apply(ctx);
-                                theme.save();
-                                ui.close();
+                egui::Popup::menu(&settings)
+                    .frame(chrome::surface_frame(ui))
+                    .show(|ui| {
+                        self.performance_menu(ui, ctx);
+                        ui.menu_button(self.text("Tema", "Theme", "Tema"), |ui| {
+                            for theme in Theme::ALL {
+                                if ui
+                                    .selectable_label(self.theme == theme, theme.label(self.lang))
+                                    .clicked()
+                                {
+                                    self.theme = theme;
+                                    theme.apply(ctx);
+                                    theme.save();
+                                    ui.close();
+                                }
+                            }
+                        });
+                        #[cfg(windows)]
+                        if ui
+                            .add_enabled(
+                                idle,
+                                egui::Button::new(self.text(
+                                    "Associações de arquivos…",
+                                    "File associations…",
+                                    "Asociaciones de archivos…",
+                                )),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            if let Err(error) = platform::open_file_associations() {
+                                self.error(error);
                             }
                         }
-                    });
-                    #[cfg(windows)]
-                    if ui
-                        .add_enabled(
-                            idle,
-                            egui::Button::new(self.text(
-                                "Associações de arquivos…",
-                                "File associations…",
-                                "Asociaciones de archivos…",
-                            )),
-                        )
-                        .clicked()
-                    {
-                        ui.close();
-                        if let Err(error) = platform::open_file_associations() {
-                            self.error(error);
+                        if ui
+                            .add_enabled(
+                                idle,
+                                egui::Button::new(self.text("Sobre", "About", "Acerca de")),
+                            )
+                            .clicked()
+                        {
+                            ui.close();
+                            self.sheet = Some(Sheet::About);
                         }
-                    }
-                    if ui
-                        .add_enabled(
-                            idle,
-                            egui::Button::new(self.text("Sobre", "About", "Acerca de")),
-                        )
-                        .clicked()
-                    {
-                        ui.close();
-                        self.sheet = Some(Sheet::About);
-                    }
-                });
+                    });
             });
         });
     }
@@ -1548,7 +1588,7 @@ impl Desktop {
                 Icon::Trash,
                 self.text("Excluir", "Delete", "Eliminar"),
                 editable && selected,
-                ButtonStyle::Plain,
+                ButtonStyle::Destructive,
             )
             .clicked()
             {
@@ -1781,8 +1821,12 @@ impl Desktop {
                             ui.visuals().hyperlink_color,
                         );
                     } else if response.hovered() {
-                        ui.painter()
-                            .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
+                        let hover = if self.theme == Theme::LiquidGlassDark {
+                            Color32::from_rgba_unmultiplied(52, 211, 153, 30)
+                        } else {
+                            ui.visuals().faint_bg_color
+                        };
+                        ui.painter().rect_filled(rect, 4.0, hover);
                     }
                     let color = if entry.directory {
                         ui.visuals().hyperlink_color
@@ -1876,14 +1920,9 @@ impl Desktop {
 
     fn empty(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let dragging = ctx.input(|input| !input.raw.hovered_files.is_empty());
-        let fill = ui.visuals().window_fill;
-        let mut surface = chrome::frame(ui, egui::Margin::same(12), 18).fill(
-            Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), 156),
-        );
-        if dragging {
-            surface = surface.stroke(egui::Stroke::new(1.5_f32, ui.visuals().hyperlink_color));
-        }
-        surface.show(ui, |ui| {
+        let theme = Theme::current(ui);
+        let slot = ui.painter().add(egui::Shape::Noop);
+        let surface = egui::Frame::new().inner_margin(12).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             ui.vertical_centered(|ui| {
                 ui.add_space(((ui.available_height() - 214.0) / 2.0).max(14.0));
@@ -1922,18 +1961,36 @@ impl Desktop {
                 }
             });
         });
+        let rect = surface.response.rect;
+        ui.painter().set(
+            slot,
+            chrome::surface_shape(ui.painter(), rect, 18, theme, Surface::Card),
+        );
+        if dragging {
+            ui.painter().rect_stroke(
+                rect,
+                18,
+                egui::Stroke::new(1.5_f32, ui.visuals().hyperlink_color),
+                egui::StrokeKind::Inside,
+            );
+        }
     }
 
     fn footer(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(&self.status).color(ui.visuals().weak_text_color()));
             if !self.selected.is_empty() {
-                ui.separator();
-                ui.label(format!(
-                    "{} {}",
-                    self.selected.len(),
-                    self.text("na seleção", "selected", "en la selección")
-                ));
+                egui::Frame::new()
+                    .fill(ui.visuals().selection.bg_fill)
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::symmetric(8, 3))
+                    .show(ui, |ui| {
+                        ui.label(format!(
+                            "{} {}",
+                            self.selected.len(),
+                            self.text("na seleção", "selected", "en la selección")
+                        ));
+                    });
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(running) = &self.running {
@@ -1943,7 +2000,12 @@ impl Desktop {
                     {
                         running.stop.store(true, Ordering::Relaxed);
                     }
-                    ui.spinner();
+                    let fraction = self
+                        .batch
+                        .as_ref()
+                        .filter(|queue| queue.total > 0)
+                        .map(|queue| queue.results.len() as f32 / queue.total as f32);
+                    chrome::progress(ui, fraction);
                 } else if let Some(output) = &self.output
                     && ui
                         .button(self.text("Abrir pasta", "Open folder", "Abrir carpeta"))
@@ -1957,7 +2019,7 @@ impl Desktop {
         });
     }
 
-    fn dialog(&mut self, ctx: &egui::Context) {
+    fn dialog(&mut self, ctx: &egui::Context, modal_frame: egui::Frame) {
         let Some(mut sheet) = self.sheet.take() else {
             return;
         };
@@ -1965,7 +2027,7 @@ impl Desktop {
         let mut close = false;
         let mut execute = None;
         let mut begin_batch = None;
-        let modal = egui::Modal::new(egui::Id::new("mithril-dialog")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("mithril-dialog")).frame(modal_frame).show(ctx, |ui| {
             ui.set_width(455.0);
             match &mut sheet {
                 Sheet::About => {
@@ -2017,7 +2079,7 @@ impl Desktop {
                     ui.horizontal(|ui| {
                         close = ui.button(lang.text("Cancelar", "Cancel", "Cancelar")).clicked();
                         let title = lang.text("Escolher pasta e extrair", "Choose folder and extract", "Elegir carpeta y extraer");
-                        if ui.add(primary(ui, title)).clicked() {
+                        if chrome::primary_text(ui, title).clicked() {
                             let mut picker = rfd::FileDialog::new().set_title(title);
                             if let Some(parent) = self.output.as_deref().or_else(|| request.paths.first()?.parent()) {
                                 picker = picker.set_directory(parent);
@@ -2041,9 +2103,19 @@ impl Desktop {
                             match result {
                                 Ok(result) => {
                                     let total = result.list_time + result.extract_time + result.publish_time;
-                                    ui.label(format!("{} · {:.2} s", file_name(&result.destination), total.as_secs_f64()));
+                                    ui.colored_label(
+                                        self.theme.success_color(ui.visuals()),
+                                        format!("{} · {:.2} s", file_name(&result.destination), total.as_secs_f64()),
+                                    );
                                 }
-                                Err(error) => { ui.label(error.to_string()); }
+                                Err(error) => {
+                                    let color = if error.canceled {
+                                        ui.visuals().weak_text_color()
+                                    } else {
+                                        ui.visuals().error_fg_color
+                                    };
+                                    ui.colored_label(color, error.to_string());
+                                }
                             }
                             ui.add_space(5.0);
                         }
@@ -2274,7 +2346,7 @@ impl Desktop {
                             )
                         };
                         if ui
-                            .add_enabled(!form.paths.is_empty() && !mismatch, primary(ui, button))
+                            .add_enabled_ui(!form.paths.is_empty() && !mismatch, |ui| chrome::primary_text(ui, button)).inner
                             .clicked()
                         {
                             if form.adding {
@@ -2375,10 +2447,7 @@ impl Desktop {
                             .button(skip)
                             .clicked();
                         let submit = ui
-                            .add_enabled(
-                                !value.is_empty(),
-                                primary(ui, lang.text("Continuar", "Continue", "Continuar")),
-                            )
+                            .add_enabled_ui(!value.is_empty(), |ui| chrome::primary_text(ui, lang.text("Continuar", "Continue", "Continuar"))).inner
                             .clicked()
                             || (input.lost_focus()
                                 && ctx.input(|input| input.key_pressed(Key::Enter)));
@@ -2447,14 +2516,23 @@ impl Desktop {
                     )).desired_width(f32::INFINITY));
                     if !expected.trim().is_empty() {
                         let input = expected.trim();
-                        let message = if !is_sha256(input) {
-                            lang.text("Use 64 dígitos hexadecimais.", "Enter 64 hexadecimal digits.", "Introduce 64 dígitos hexadecimales.")
+                        let (message, color) = if !is_sha256(input) {
+                            (
+                                lang.text("Use 64 dígitos hexadecimais.", "Enter 64 hexadecimal digits.", "Introduce 64 dígitos hexadecimales."),
+                                ui.visuals().error_fg_color,
+                            )
                         } else if input.eq_ignore_ascii_case(digest) {
-                            lang.text("SHA-256 confere", "SHA-256 matches", "SHA-256 coincide")
+                            (
+                                lang.text("SHA-256 confere", "SHA-256 matches", "SHA-256 coincide"),
+                                self.theme.success_color(ui.visuals()),
+                            )
                         } else {
-                            lang.text("SHA-256 diferente", "SHA-256 mismatch", "SHA-256 distinto")
+                            (
+                                lang.text("SHA-256 diferente", "SHA-256 mismatch", "SHA-256 distinto"),
+                                ui.visuals().error_fg_color,
+                            )
                         };
-                        ui.label(message);
+                        ui.colored_label(color, message);
                     }
                     if *import_failed {
                         ui.label(lang.text("O arquivo não contém um SHA-256 para este pacote.", "The file has no SHA-256 for this archive.", "El archivo no contiene un SHA-256 para este paquete."));
@@ -2480,14 +2558,14 @@ impl Desktop {
                     });
                 }
                 Sheet::Error(detail) => {
-                    ui.heading(&self.status);
+                    ui.heading(RichText::new(&self.status).color(ui.visuals().error_fg_color));
                     ui.add_space(8.0);
                     egui::ScrollArea::vertical()
                         .max_height(220.0)
                         .show(ui, |ui| {
                             ui.label(detail.as_str());
                         });
-                    close = ui.add(primary(ui, "OK")).clicked();
+                    close = chrome::primary_text(ui, "OK").clicked();
                 }
             }
         });
@@ -2525,6 +2603,13 @@ impl Desktop {
 }
 
 impl eframe::App for Desktop {
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        if self.acrylic && self.theme.is_glass() {
+            [0.0; 4]
+        } else {
+            visuals.panel_fill.to_normalized_gamma_f32()
+        }
+    }
     #[cfg(windows)]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(running) = &self.running {
@@ -2534,8 +2619,12 @@ impl eframe::App for Desktop {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(windows)]
+        self.sync_backdrop(frame);
+        #[cfg(not(windows))]
+        let _ = frame;
         self.poll(&ctx);
         #[cfg(windows)]
         if self
@@ -2568,10 +2657,44 @@ impl eframe::App for Desktop {
                 _ => self.sheet = Some(Sheet::Sources(Sources::new(drops, false))),
             }
         }
-        chrome::backdrop(ui);
-        egui::Panel::top("header")
-            .frame(bar(ui, 13))
+        chrome::backdrop(ui, self.acrylic);
+        #[cfg(windows)]
+        {
+            if self.window_chrome.is_none() {
+                chrome::resize_fallback(ui, ui.max_rect());
+            }
+            egui::Panel::top("title-bar")
+                .frame(egui::Frame::NONE)
+                .show_inside(ui, |ui| {
+                    let title = self
+                        .archive
+                        .as_ref()
+                        .map(|archive| file_name(&archive.path));
+                    chrome::title_bar(
+                        ui,
+                        title.as_deref().unwrap_or("MithrilZip"),
+                        self.lang,
+                        self.window_chrome
+                            .as_ref()
+                            .map(|window| window.maximize_state()),
+                    );
+                });
+        }
+        let theme = Theme::current(ui);
+        let header_slot = ui.painter().add(egui::Shape::Noop);
+        let header = egui::Panel::top("header")
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 13)))
             .show_inside(ui, |ui| self.header(ui, &ctx));
+        ui.painter().set(
+            header_slot,
+            chrome::surface_shape(
+                ui.painter(),
+                header.response.rect,
+                0,
+                theme,
+                Surface::Header,
+            ),
+        );
         if self.archive.is_some() {
             egui::Panel::top("toolbar")
                 .frame(bar(ui, 7))
@@ -2587,45 +2710,57 @@ impl eframe::App for Desktop {
             .show_inside(ui, |ui| {
                 ui.add_enabled_ui(self.running.is_none(), |ui| {
                     if let Some(archive) = self.archive.clone() {
-                        let panel = chrome::frame(ui, egui::Margin::same(15), 12);
-                        egui::Panel::right("archive-info")
+                        let card = ui.painter().add(egui::Shape::Noop);
+                        let info = egui::Panel::right("archive-info")
                             .resizable(false)
                             .exact_size(222.0)
-                            .frame(panel)
+                            .frame(egui::Frame::new().inner_margin(15))
                             .show_inside(ui, |ui| self.info(ui, &archive));
-                        let files = chrome::frame(ui, egui::Margin::same(12), 12).outer_margin(
-                            egui::Margin {
-                                right: 13,
-                                ..egui::Margin::ZERO
-                            },
+                        ui.painter().set(
+                            card,
+                            chrome::surface_shape(
+                                ui.painter(),
+                                info.response.rect,
+                                17,
+                                theme,
+                                Surface::Card,
+                            ),
                         );
-                        egui::CentralPanel::default()
+                        let files =
+                            egui::Frame::new()
+                                .inner_margin(12)
+                                .outer_margin(egui::Margin {
+                                    right: 13,
+                                    ..egui::Margin::ZERO
+                                });
+                        let list = ui.painter().add(egui::Shape::Noop);
+                        let contents = egui::CentralPanel::default()
                             .frame(files)
                             .show_inside(ui, |ui| self.contents(ui, &ctx, &archive));
+                        let rect = contents.response.rect;
+                        let rect =
+                            egui::Rect::from_min_max(rect.min, rect.max - egui::vec2(13.0, 0.0));
+                        ui.painter().set(
+                            list,
+                            chrome::surface_shape(ui.painter(), rect, 17, theme, Surface::List),
+                        );
                     } else {
                         self.empty(ui, &ctx);
                     }
                 });
             });
-        self.dialog(&ctx);
+        self.dialog(
+            &ctx,
+            chrome::surface_frame(ui).inner_margin(18).corner_radius(17),
+        );
     }
 }
 
 fn bar(ui: &egui::Ui, padding: i8) -> egui::Frame {
-    chrome::frame(ui, egui::Margin::symmetric(18, padding), 0)
-}
-
-fn primary<'a>(ui: &egui::Ui, text: &'a str) -> egui::Button<'a> {
-    let visuals = ui.visuals();
-    let ink = if visuals.dark_mode {
-        Color32::from_rgb(24, 31, 39)
-    } else {
-        Color32::WHITE
-    };
-    egui::Button::new(RichText::new(text).strong().color(ink))
-        .fill(visuals.hyperlink_color)
-        .corner_radius(8)
-        .min_size(Vec2::new(95.0, 34.0))
+    chrome::surface_frame(ui)
+        .inner_margin(egui::Margin::symmetric(18, padding))
+        .corner_radius(0)
+        .shadow(egui::Shadow::NONE)
 }
 
 fn columns(ui: &egui::Ui, rect: egui::Rect, labels: [&str; 3], color: Color32, locked: bool) {
@@ -2827,8 +2962,12 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let _ = ctx.run_ui(screen.clone(), |ui| desktop.dialog(ui.ctx()));
-            let output = ctx.run_ui(screen, |ui| desktop.dialog(ui.ctx()));
+            let _ = ctx.run_ui(screen.clone(), |ui| {
+                desktop.dialog(ui.ctx(), chrome::surface_frame(ui))
+            });
+            let output = ctx.run_ui(screen, |ui| {
+                desktop.dialog(ui.ctx(), chrome::surface_frame(ui))
+            });
             for text in [
                 "RafaelSannn",
                 "Igor Pavlov",

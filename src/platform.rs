@@ -94,6 +94,73 @@ pub fn open_file_associations() -> Result<()> {
 }
 
 #[cfg(windows)]
+pub(crate) fn desktop_acrylic(
+    window: &impl raw_window_handle::HasWindowHandle,
+    enabled: bool,
+) -> bool {
+    use raw_window_handle::RawWindowHandle;
+    let Ok(handle) = window.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(window) = handle.as_raw() else {
+        return false;
+    };
+    set_acrylic(window.hwnd.get() as _, enabled)
+}
+
+#[cfg(windows)]
+pub(crate) fn set_acrylic(hwnd: windows_sys::Win32::Foundation::HWND, enabled: bool) -> bool {
+    use windows_sys::Win32::{
+        Graphics::Dwm::{
+            DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
+        },
+        UI::{
+            Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+            Controls::MARGINS,
+            WindowsAndMessaging::{SPI_GETHIGHCONTRAST, SystemParametersInfoW},
+        },
+    };
+
+    let set = |material: i32| unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE as u32,
+            std::ptr::from_ref(&material).cast(),
+            size_of::<i32>() as u32,
+        )
+    };
+    let mut contrast = HIGHCONTRASTW {
+        cbSize: size_of::<HIGHCONTRASTW>() as u32,
+        ..Default::default()
+    };
+    let high_contrast = enabled
+        && unsafe {
+            SystemParametersInfoW(
+                SPI_GETHIGHCONTRAST,
+                contrast.cbSize,
+                std::ptr::from_mut(&mut contrast).cast(),
+                0,
+            )
+        } != 0
+        && contrast.dwFlags & HCF_HIGHCONTRASTON != 0;
+    if enabled && !high_contrast && set(DWMSBT_TRANSIENTWINDOW) >= 0 {
+        let glass = MARGINS {
+            cxLeftWidth: -1,
+            cxRightWidth: -1,
+            cyTopHeight: -1,
+            cyBottomHeight: -1,
+        };
+        if unsafe { DwmExtendFrameIntoClientArea(hwnd, &glass) } >= 0 {
+            return true;
+        }
+    }
+    set(DWMSBT_NONE);
+    unsafe { DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default()) };
+    false
+}
+
+#[cfg(windows)]
 pub fn open(path: &Path) -> Result<()> {
     use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
     use windows_sys::{

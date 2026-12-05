@@ -1,4 +1,4 @@
-use crate::{i18n::Lang, platform};
+use crate::{i18n::Lang, paste_progress::GlassProgress, platform, theme::Theme};
 use mithrilzip::archive::{self, Archive, Engine, Error, Result};
 use std::{
     cell::RefCell,
@@ -317,28 +317,30 @@ impl VirtualFiles {
                 Ok(stage)
             });
 
-            // GetData blocks the app's event loop. The shell draws its dialog on another thread.
-            let dialog = if completion.recv_timeout(Duration::from_millis(300))
+            // GetData blocks the app's event loop, so the paste dialog renders independently.
+            let mut dialog = if completion.recv_timeout(Duration::from_millis(300))
                 == Err(mpsc::RecvTimeoutError::Timeout)
             {
-                PasteProgress::new(self.lang, owner).ok()
+                PasteDialog::new(self.lang, owner)
             } else {
                 None
             };
-            if let Some(dialog) = &dialog {
+            if let Some(dialog) = &mut dialog {
                 let mut last_percent = None;
                 let mut finished = false;
                 loop {
-                    if unsafe { dialog.0.HasUserCancelled() }.as_bool() {
+                    if dialog.canceled() {
                         cancel.store(true, Ordering::Relaxed);
                     }
                     if finished {
                         break;
                     }
                     let value = percent.load(Ordering::Relaxed).min(99);
-                    if last_percent != Some(value) {
-                        last_percent = Some(value);
+                    if dialog.restore_shell_if_needed(self.lang, owner)
+                        || last_percent != Some(value)
+                    {
                         dialog.update(value);
+                        last_percent = Some(value);
                     }
                     finished = completion.recv_timeout(Duration::from_millis(50))
                         != Err(mpsc::RecvTimeoutError::Timeout);
@@ -348,11 +350,54 @@ impl VirtualFiles {
                 .join()
                 .map_err(|_| Error::new("Clipboard extraction worker failed."))??;
             archive::check(cancel)?;
-            if let Some(dialog) = dialog {
+            if let Some(mut dialog) = dialog {
                 dialog.update(100);
             }
             Ok(stage)
         })
+    }
+}
+
+enum PasteDialog {
+    Glass(GlassProgress),
+    Shell(PasteProgress),
+}
+
+impl PasteDialog {
+    fn new(lang: Lang, owner: HWND) -> Option<Self> {
+        let theme = Theme::load();
+        if theme.is_glass()
+            && let Ok(dialog) = GlassProgress::start(theme, lang, owner.0)
+        {
+            return Some(Self::Glass(dialog));
+        }
+        PasteProgress::new(lang, owner).ok().map(Self::Shell)
+    }
+
+    fn canceled(&self) -> bool {
+        match self {
+            Self::Glass(dialog) => dialog.canceled(),
+            Self::Shell(dialog) => unsafe { dialog.0.HasUserCancelled() }.as_bool(),
+        }
+    }
+
+    fn restore_shell_if_needed(&mut self, lang: Lang, owner: HWND) -> bool {
+        if let Self::Glass(dialog) = self
+            && dialog.failed()
+            && let Ok(fallback) = PasteProgress::new(lang, owner)
+        {
+            *self = Self::Shell(fallback);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn update(&mut self, percent: u8) {
+        match self {
+            Self::Glass(dialog) => dialog.update(percent),
+            Self::Shell(dialog) => dialog.update(percent),
+        }
     }
 }
 
