@@ -31,7 +31,7 @@ For unattended installation, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. Set
 | `src/clipboard.rs` | Windows OLE virtual files and extraction on content requests. |
 | `src/theme.rs` | Light and dark palettes, system theme detection, and saved appearance. |
 | `src/performance.rs` | CPU and memory sampling, engine resource budgets, and eligibility checks for parallel extraction. |
-| `src/update.rs` | Stable release detection, URL and checksum validation, and install on close. |
+| `src/update.rs` | Stable release detection, URL and checksum validation, and installation after automatic or manual close. |
 | `src/i18n.rs` | Language resolution and the stored user preference. |
 | `scripts/Menu-Explorer.ps1` | Supported extensions, context-menu commands, and per-user file associations. Run with `-Action Plan` to preview the commands. |
 | `scripts/New-ArchiveIcons.ps1` | Generates Windows file-type icons from the original RAR artwork and the format list. |
@@ -74,7 +74,7 @@ Open **Actions → Release Windows → Run workflow**. Leave the tag field blank
 
 To publish, update `Cargo.toml` and `Cargo.lock` to the same stable version and push a matching tag such as `v0.3.4`. An existing release tag can also be supplied through **Run workflow**. The workflow audits Rust dependencies, runs the tests, installs the package in a test directory, checks Explorer associations and file icons, and starts the bundled 7-Zip. After those checks pass, the publish job uploads the installer and checksum. [GitHub release CLI](https://cli.github.com/manual/gh_release_create)
 
-The updater verifies HTTPS downloads using the digest in the official release metadata. Close all MithrilZip windows before an update can replace the running executable.
+The updater verifies HTTPS downloads using the digest in the official release metadata. It launches the installer before closing the app after 15 seconds of inactivity. Setup waits for the app process to exit before replacing the executable.
 
 ### Authenticode signing
 

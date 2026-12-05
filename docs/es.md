@@ -8,6 +8,8 @@ MithrilZip es un gestor de archivos comprimidos escrito en Rust. Ejecuta el inst
 
 También puedes extraer el contenido completo o la selección, crear un archivo y comprobar su integridad. Los ZIP, 7z y TAR comunes admiten edición. RAR y otros formatos compatibles con 7-Zip admiten lectura y extracción.
 
+Cuando hay una versión estable nueva en GitHub, la aplicación descarga el instalador y verifica su SHA-256. Después de que terminen las operaciones y el portapapeles deje de contener una selección de MithrilZip, la aplicación se cierra tras 15 segundos de inactividad para instalar la actualización. En **Actualizaciones**, puedes pulsar **Buscar ahora** o desactivar **Cerrar y actualizar automáticamente**.
+
 Selecciona el submenú del Explorador durante la instalación. En Windows 11, aparece en **Mostrar más opciones**. Puedes desinstalar MithrilZip desde **Configuración → Aplicaciones → Aplicaciones instaladas** para quitar también el submenú.
 
 A partir de la versión 0.3.4, el selector de idioma ofrece la opción **Del sistema** y el Explorador puede mostrar iconos por formato. El Explorador muestra estos iconos cuando MithrilZip es la aplicación predeterminada para ese formato.

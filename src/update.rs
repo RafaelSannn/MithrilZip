@@ -16,7 +16,7 @@ use std::{
     process::{self, Command},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tempfile::TempDir;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -24,6 +24,7 @@ use windows_sys::{Win32::System::Threading::CreateMutexW, w};
 
 const SETUP: &str = "MithrilZip-Setup-win-x64.exe";
 const MAX_SETUP: u64 = 64 * 1024 * 1024;
+const AUTO_CLOSE_DELAY: Duration = Duration::from_secs(15);
 
 fn installation() -> Option<PathBuf> {
     let dir = env::current_exe().ok()?.parent()?.to_path_buf();
@@ -209,6 +210,7 @@ enum State {
     Checking(Receiver<Check>),
     Current,
     Pending(Pending),
+    Installing,
     Failed(String),
 }
 
@@ -217,6 +219,7 @@ pub struct Updater {
     dir: PathBuf,
     disabled: PathBuf,
     state: State,
+    idle_since: Option<Instant>,
 }
 
 impl Updater {
@@ -229,6 +232,7 @@ impl Updater {
             dir,
             disabled,
             state: State::Idle,
+            idle_since: None,
         })
     }
 
@@ -236,6 +240,7 @@ impl Updater {
         let repo = self.repo;
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
+        self.idle_since = None;
         self.state = State::Checking(rx);
         thread::spawn(move || {
             let _ = tx.send(fetch(repo));
@@ -283,9 +288,9 @@ impl Updater {
                 .checkbox(
                     &mut enable,
                     t(
-                        "Atualizar ao fechar",
-                        "Update on exit",
-                        "Actualizar al cerrar",
+                        "Fechar e atualizar automaticamente",
+                        "Close and update automatically",
+                        "Cerrar y actualizar automáticamente",
                     ),
                 )
                 .changed()
@@ -301,7 +306,7 @@ impl Updater {
             }
             if ui
                 .add_enabled(
-                    active && !matches!(self.state, State::Checking(_)),
+                    active && !matches!(self.state, State::Checking(_) | State::Installing),
                     egui::Button::new(t("Verificar agora", "Check now", "Buscar ahora")),
                 )
                 .clicked()
@@ -327,18 +332,18 @@ impl Updater {
                     ui.label(format!(
                         "{} {}",
                         t(
-                            "Ao fechar, instala",
-                            "Will install on exit",
-                            "Instalará al cerrar"
+                            "O app fecha quando estiver ocioso para instalar a versão",
+                            "The app will close when idle to install version",
+                            "La aplicación se cerrará cuando esté inactiva para instalar la versión"
                         ),
                         pending.candidate.version
                     ));
                 }
                 State::Failed(err) => {
                     ui.label(t(
-                        "Falha na verificação",
-                        "Check failed",
-                        "Error de comprobación",
+                        "Falha na atualização",
+                        "Update failed",
+                        "Error de actualización",
                     ))
                     .on_hover_text(err);
                 }
@@ -347,19 +352,52 @@ impl Updater {
         });
     }
 
-    pub fn apply_on_exit(&mut self) {
-        if self.disabled.exists() {
-            return;
+    pub(crate) fn close_to_update(&mut self, ctx: &egui::Context, idle: bool) {
+        let ready = idle && !egui::Popup::is_any_open(ctx);
+        let input_active = ctx.input(|input| !input.events.is_empty() || input.pointer.any_down());
+        if let Some(delay) = self.time_until_update(ready, input_active, Instant::now()) {
+            if delay.is_zero() {
+                if self.start_install() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                } else {
+                    ctx.request_repaint();
+                }
+            } else {
+                ctx.request_repaint_after(delay);
+            }
+        }
+    }
+
+    fn time_until_update(
+        &mut self,
+        ready: bool,
+        input_active: bool,
+        now: Instant,
+    ) -> Option<Duration> {
+        if !ready || !matches!(self.state, State::Pending(_)) || self.disabled.exists() {
+            self.idle_since = None;
+            return None;
+        }
+        if input_active {
+            self.idle_since = Some(now);
+        }
+        let since = *self.idle_since.get_or_insert(now);
+        Some(AUTO_CLOSE_DELAY.saturating_sub(now.saturating_duration_since(since)))
+    }
+
+    pub(crate) fn start_install(&mut self) -> bool {
+        if self.disabled.exists() || !matches!(self.state, State::Pending(_)) {
+            return false;
         }
         let State::Pending(pending) = std::mem::take(&mut self.state) else {
-            return;
+            unreachable!("pending installation");
         };
         let path = pending.files.path().join(SETUP);
-        if File::open(&path)
-            .and_then(|file| verify_stream(file, io::sink(), &pending.candidate))
-            .is_err()
+        if let Err(error) =
+            File::open(&path).and_then(|file| verify_stream(file, io::sink(), &pending.candidate))
         {
-            return;
+            self.state = State::Failed(error.to_string());
+            return false;
         }
         let mut dir = std::ffi::OsString::from("/DIR=");
         dir.push(&self.dir);
@@ -369,8 +407,16 @@ impl Updater {
             .arg(dir)
             .arg(format!("/MITHRILZIPWAIT={}", process::id()))
             .spawn();
-        if result.is_ok() {
-            let _saved_until_setup_exits = pending.files.keep();
+        match result {
+            Ok(_) => {
+                let _saved_until_setup_exits = pending.files.keep();
+                self.state = State::Installing;
+                true
+            }
+            Err(error) => {
+                self.state = State::Failed(error.to_string());
+                false
+            }
         }
     }
 }
@@ -378,6 +424,56 @@ impl Updater {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_close_waits_for_continuous_idle_after_a_verified_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        fs::write(files.path().join(SETUP), b"abc").unwrap();
+        let mut updater = Updater {
+            repo: "publisher/product",
+            dir: dir.path().to_owned(),
+            disabled: dir.path().join("updates-disabled"),
+            state: State::Idle,
+            idle_since: None,
+        };
+        let now = Instant::now();
+        let delay = AUTO_CLOSE_DELAY;
+        assert_eq!(updater.time_until_update(true, false, now), None);
+        updater.state = State::Pending(Pending {
+            candidate: Candidate {
+                version: Version::new(9, 0, 0),
+                url: String::new(),
+                size: 3,
+                sha: format!("{:x}", Sha256::digest(b"abc")),
+            },
+            files,
+        });
+        assert_eq!(updater.time_until_update(true, false, now), Some(delay));
+        assert_eq!(updater.time_until_update(false, false, now + delay), None);
+        assert_eq!(
+            updater.time_until_update(true, false, now + delay),
+            Some(delay)
+        );
+        assert_eq!(
+            updater.time_until_update(true, true, now + delay * 2),
+            Some(delay)
+        );
+        assert_eq!(
+            updater.time_until_update(true, false, now + delay * 3),
+            Some(Duration::ZERO)
+        );
+        fs::write(&updater.disabled, b"").unwrap();
+        assert_eq!(
+            updater.time_until_update(true, false, now + delay * 4),
+            None
+        );
+        assert!(!updater.start_install());
+        fs::remove_file(&updater.disabled).unwrap();
+        // A verified file that cannot be launched must leave the app open.
+        assert!(!updater.start_install());
+        assert!(matches!(updater.state, State::Failed(_)));
+    }
 
     #[test]
     fn verifies_size_and_sha256() {

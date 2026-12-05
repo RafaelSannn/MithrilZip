@@ -12,7 +12,7 @@ Gerenciador de arquivos compactados escrito em Rust. Abra um arquivo, selecione 
 
 Abra o arquivo baixado, siga as telas do instalador e clique em **Concluir**. O instalador inclui o 7-Zip, adiciona o MithrilZip ao menu Iniciar e oferece um atalho na área de trabalho. Para remover o programa, use **Configurações → Aplicativos → Aplicativos instalados**.
 
-A versão instalada consulta a última release estável do repositório oficial ao abrir. Quando houver uma versão mais nova, o aplicativo baixa o instalador em segundo plano, confere o SHA-256 publicado pela API do GitHub e aplica a atualização ao fechar, com as operações de arquivo concluídas. O menu **Atualizações** permite conferir agora ou desativar o comportamento. [API de releases do GitHub](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
+A versão instalada consulta a última release estável do GitHub ao abrir. Após baixar e verificar o SHA-256, o MithrilZip aguarda as operações de arquivo terminarem e qualquer seleção copiada sair da área de transferência. Com 15 segundos de inatividade, o app fecha e instala a atualização. No menu **Atualizações**, você pode **Verificar agora** ou desmarcar **Fechar e atualizar automaticamente**. [API de releases do GitHub](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)
 
 ## Primeiros passos
 

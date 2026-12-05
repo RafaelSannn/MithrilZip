@@ -2787,7 +2787,7 @@ impl eframe::App for Desktop {
         if let Some(running) = &self.running {
             running.stop.store(true, Ordering::Relaxed);
         } else if let Some(updater) = &mut self.updater {
-            updater.apply_on_exit();
+            updater.start_install();
         }
     }
 
@@ -2799,11 +2799,12 @@ impl eframe::App for Desktop {
         let _ = frame;
         self.poll(&ctx);
         #[cfg(windows)]
-        if self
+        let clipboard_active = self
             .clipboard
             .as_mut()
-            .is_some_and(crate::clipboard::Clipboard::check_owner)
-        {
+            .is_some_and(crate::clipboard::Clipboard::check_owner);
+        #[cfg(windows)]
+        if clipboard_active {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         self.launch(&ctx);
@@ -2931,6 +2932,14 @@ impl eframe::App for Desktop {
             &ctx,
             chrome::surface_frame(ui).inner_margin(18).corner_radius(17),
         );
+        #[cfg(windows)]
+        if let Some(updater) = &mut self.updater {
+            let idle = self.running.is_none()
+                && self.batch.is_none()
+                && self.sheet.is_none()
+                && !clipboard_active;
+            updater.close_to_update(&ctx, idle);
+        }
     }
 }
 

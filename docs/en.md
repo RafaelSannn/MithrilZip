@@ -52,5 +52,5 @@ For unattended jobs, run `--batch-cli` with an explicit destination. The command
 - **The Explorer submenu is missing.** Open **Show more options** on Windows 11. Run Setup again with the Explorer integration selected if the submenu is absent there.
 - **A split archive will not open.** Keep the volumes together and start with the first volume. Use **Test integrity** to check for damaged or missing data.
 - **An archive icon is generic.** Check the default app for that extension in **Settings → Apps → Default apps**. Explorer uses the icon from the selected association.
-- **The update has not taken effect.** Use **Updates → Check now**. When the app shows **Update ready**, wait for any file operation to finish and close all MithrilZip windows.
+- **The update has not taken effect.** Use **Updates → Check now**. When the app shows **Update ready**, close any open dialogs, finish active file operations and clear any copied MithrilZip selection by copying something else. The app closes after 15 seconds of inactivity to install the update. You can also close the app manually to install it right away.
 - **You need to remove the app.** Open **Settings → Apps → Installed apps** and choose **Uninstall** for MithrilZip.

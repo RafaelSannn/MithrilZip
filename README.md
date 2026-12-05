@@ -12,7 +12,7 @@ MithrilZip is a Rust archive manager for Windows. Open an archive, select the fi
 
 Run Setup and open **MithrilZip** from Start. Setup installs for the current user, includes 7-Zip, and offers optional Explorer integration and a desktop shortcut. To remove the app, open **Settings → Apps → Installed apps**.
 
-The installed app checks GitHub for a newer stable release when it opens. It downloads the installer in the background, verifies its SHA-256 checksum, and applies the update when you close the app. Use **Updates → Check now** to check again or **Update on exit** to change that behavior.
+The installed app checks GitHub for a newer stable release when it opens. After verifying the download's SHA-256 checksum, it closes and installs the update after 15 seconds of inactivity. It waits for file operations to finish and for any copied archive selection to leave the clipboard. Use **Updates → Check now** to check again or turn off **Close and update automatically**.
 
 ## Quick start
 
