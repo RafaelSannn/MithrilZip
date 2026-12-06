@@ -1007,6 +1007,46 @@ pub(crate) fn should_start_drag(origin: Pos2, current: Pos2) -> bool {
     origin.distance_sq(current) >= threshold * threshold
 }
 
+pub(crate) fn search_field(
+    ui: &mut Ui,
+    id: Id,
+    query: &mut String,
+    hint: &str,
+    width: f32,
+) -> bool {
+    let mut box_frame =
+        frame(ui, egui::Margin::symmetric(8, 0), 8).fill(ui.visuals().extreme_bg_color);
+    if ui.ctx().memory(|memory| memory.has_focus(id)) {
+        box_frame = box_frame.stroke(Stroke::new(1.0_f32, ui.visuals().hyperlink_color));
+    }
+    let inner_width = (width - 18.0).max(60.0);
+    let height = 32.0;
+    box_frame
+        .show(ui, |ui| {
+            ui.allocate_ui_with_layout(
+                vec2(inner_width, height),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), egui::Sense::hover());
+                    Icon::Search.paint(ui.painter(), rect, ui.visuals().weak_text_color());
+                    let text_width = (inner_width - 23.0).max(40.0);
+                    ui.add_sized(
+                        [text_width, height],
+                        egui::TextEdit::singleline(query)
+                            .id(id)
+                            .hint_text(hint)
+                            .margin(egui::Margin::ZERO)
+                            .vertical_align(egui::Align::Center)
+                            .frame(egui::Frame::NONE),
+                    )
+                    .changed()
+                },
+            )
+            .inner
+        })
+        .inner
+}
+
 pub(crate) fn drag_ghost(
     ctx: &egui::Context,
     pos: Pos2,
@@ -1168,5 +1208,36 @@ mod tests {
             shapes.iter().map(|clipped| walk(&clipped.shape)).sum()
         };
         assert_eq!(count_checkmarks(&output.shapes), 1);
+    }
+
+    #[test]
+    fn search_field_centers_icon_and_text_edit() {
+        let ctx = egui::Context::default();
+        let mut query = String::new();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let changed = search_field(
+                ui,
+                Id::new("test-search"),
+                &mut query,
+                "Filter this folder",
+                200.0,
+            );
+            assert!(!changed);
+        });
+        let mut icon_cy = None;
+        let mut text_cy = None;
+        for placed in &output.shapes {
+            if let Shape::Text(t) = &placed.shape {
+                let s = t.galley.text();
+                let cy = t.pos.y + t.galley.size().y * 0.5;
+                if s == Icon::Search.glyph() {
+                    icon_cy = Some(t.pos.y + t.galley.size().y * 0.5);
+                } else if s == "Filter this folder" {
+                    text_cy = Some(cy);
+                }
+            }
+        }
+        let diff = (icon_cy.unwrap() - text_cy.unwrap()).abs();
+        assert!(diff <= 2.5, "icon_cy={icon_cy:?} vs text_cy={text_cy:?}");
     }
 }

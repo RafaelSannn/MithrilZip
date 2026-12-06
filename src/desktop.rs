@@ -2002,32 +2002,7 @@ impl Desktop {
                 },
             );
             let filter_id = egui::Id::new("archive-filter");
-            let mut search = chrome::frame(ui, egui::Margin::symmetric(8, 0), 8)
-                .fill(ui.visuals().extreme_bg_color);
-            if ctx.memory(|memory| memory.has_focus(filter_id)) {
-                search = search.stroke(egui::Stroke::new(1.0_f32, ui.visuals().hyperlink_color));
-            }
-            if search
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let width = (search_width - 42.0).max(72.0);
-                        let (rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(15.0), egui::Sense::hover());
-                        Icon::Search.paint(ui.painter(), rect, ui.visuals().weak_text_color());
-                        ui.add_sized(
-                            [width, 32.0],
-                            egui::TextEdit::singleline(&mut self.filter)
-                                .id(filter_id)
-                                .hint_text(hint)
-                                .vertical_align(egui::Align::Center)
-                                .frame(egui::Frame::NONE),
-                        )
-                        .changed()
-                    })
-                    .inner
-                })
-                .inner
-            {
+            if chrome::search_field(ui, filter_id, &mut self.filter, hint, search_width) {
                 self.refresh();
             }
         });
