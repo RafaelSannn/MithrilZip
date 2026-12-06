@@ -241,6 +241,14 @@ impl Lang {
         )
     }
 
+    pub fn show_hidden_files(self) -> &'static str {
+        self.text(
+            "Mostrar arquivos ocultos (Ctrl+H)",
+            "Show hidden files (Ctrl+H)",
+            "Mostrar archivos ocultos (Ctrl+H)",
+        )
+    }
+
     pub fn open_in_os(self) -> &'static str {
         if cfg!(windows) {
             self.text(

@@ -969,6 +969,34 @@ impl Engine {
                     },
             );
         }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+
+            unsafe extern "C" {
+                fn getpid() -> i32;
+                fn getppid() -> i32;
+                fn prctl(option: i32, arg2: usize, arg3: usize, arg4: usize, arg5: usize) -> i32;
+                fn _exit(status: i32) -> !;
+            }
+            const PR_SET_PDEATHSIG: i32 = 1;
+            const SIGKILL: usize = 9;
+
+            let parent_pid = unsafe { getpid() };
+            // SAFETY: Only async-signal-safe syscalls run between fork and exec;
+            // checking getppid() closes the race if the parent dies before prctl().
+            unsafe {
+                process.pre_exec(move || {
+                    if unsafe { prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) } != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if unsafe { getppid() } != parent_pid {
+                        unsafe { _exit(128 + SIGKILL as i32) };
+                    }
+                    Ok(())
+                });
+            }
+        }
         let mut child = process.spawn()?;
         #[cfg(windows)]
         let _job = ChildJob::attach(&child);

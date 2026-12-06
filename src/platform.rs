@@ -518,26 +518,264 @@ pub fn move_to_recycle_bin(path: &Path) -> Result<()> {
     }
     #[cfg(not(windows))]
     {
-        for (cmd, args) in [
-            ("gio", &["trash"][..]),
-            ("trash-put", &[][..]),
-            ("kioclient5", &["move"][..]),
-        ] {
-            let mut command = std::process::Command::new(cmd);
-            command.args(args).arg(path);
-            if cmd == "kioclient5" {
-                command.arg("trash:/");
+        freedesktop_trash(path)
+    }
+}
+
+#[cfg(any(not(windows), test))]
+fn percent_encode_trash_path(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.as_bytes() {
+        let keep = matches!(
+            *byte,
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~'
+        );
+        if keep {
+            out.push(*byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+#[cfg(any(not(windows), test))]
+fn format_trashinfo(original_path: &str, deletion_date: &str) -> String {
+    format!(
+        "[Trash Info]\nPath={}\nDeletionDate={deletion_date}\n",
+        percent_encode_trash_path(original_path)
+    )
+}
+
+#[cfg(any(not(windows), test))]
+fn trash_candidate_name(original_name: &str, attempt: usize) -> String {
+    if attempt == 1 {
+        return original_name.to_owned();
+    }
+    if let Some(dot) = original_name.rfind('.').filter(|&idx| idx > 0) {
+        format!(
+            "{}.{attempt}{}",
+            &original_name[..dot],
+            &original_name[dot..]
+        )
+    } else {
+        format!("{original_name}.{attempt}")
+    }
+}
+
+/// Atomically reserves `info/<name>.trashinfo` via `O_CREAT | O_EXCL` (`create_new(true)`)
+/// and writes the FreeDesktop Trash metadata before the caller moves the payload into `files/<name>`.
+#[cfg(any(not(windows), test))]
+fn reserve_trash_slot(
+    trash_dir: &Path,
+    original_name: &str,
+    info_contents: &str,
+) -> std::io::Result<(PathBuf, PathBuf)> {
+    use std::io::Write as _;
+
+    let files_dir = trash_dir.join("files");
+    let info_dir = trash_dir.join("info");
+    fs::create_dir_all(&files_dir)?;
+    fs::create_dir_all(&info_dir)?;
+
+    for attempt in 1..=10_000 {
+        let candidate = trash_candidate_name(original_name, attempt);
+        let file_dest = files_dir.join(&candidate);
+        if fs::symlink_metadata(&file_dest).is_ok() {
+            continue;
+        }
+        let info_path = info_dir.join(format!("{candidate}.trashinfo"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&info_path)
+        {
+            Ok(mut info_file) => {
+                if let Err(err) = info_file
+                    .write_all(info_contents.as_bytes())
+                    .and_then(|_| info_file.sync_all())
+                {
+                    drop(info_file);
+                    let _ = fs::remove_file(&info_path);
+                    return Err(err);
+                }
+                return Ok((info_path, file_dest));
             }
-            if let Ok(status) = command.status()
-                && status.success()
-            {
-                return Ok(());
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "No available Trash slot found.",
+    ))
+}
+
+#[cfg(any(not(windows), test))]
+fn move_path_to_trash_dir(path: &Path, trash_dir: &Path, deletion_date: &str) -> Result<PathBuf> {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let meta = match fs::symlink_metadata(&abs) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(abs),
+        Err(err) => return Err(err.into()),
+    };
+    let original_name = abs
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| Error::new("Cannot move root path to Trash."))?;
+    let info_contents = format_trashinfo(&abs.to_string_lossy(), deletion_date);
+    let (info_path, file_dest) = reserve_trash_slot(trash_dir, &original_name, &info_contents)?;
+
+    match fs::rename(&abs, &file_dest) {
+        Ok(()) => Ok(file_dest),
+        Err(err) if is_cross_device_error(&err) => {
+            if meta.file_type().is_file() {
+                let copy_res = (|| -> std::io::Result<()> {
+                    let copied = fs::copy(&abs, &file_dest)?;
+                    let dest_meta = fs::metadata(&file_dest)?;
+                    if copied != meta.len() || dest_meta.len() != meta.len() {
+                        return Err(std::io::Error::other(
+                            "Copied Trash file size did not match source.",
+                        ));
+                    }
+                    fs::remove_file(&abs)
+                })();
+                match copy_res {
+                    Ok(()) => Ok(file_dest),
+                    Err(copy_err) => {
+                        let _ = fs::remove_file(&file_dest);
+                        let _ = fs::remove_file(&info_path);
+                        Err(Error::new(format!(
+                            "Could not move file across filesystems into Trash: {copy_err}"
+                        )))
+                    }
+                }
+            } else {
+                let _ = fs::remove_file(&info_path);
+                Err(Error::new(
+                    "Could not move directory across filesystems into Trash without risking data loss.",
+                ))
             }
         }
-        Err(Error::new(
-            "Could not move archive to Trash (no desktop trash utility found).",
-        ))
+        Err(err) => {
+            let _ = fs::remove_file(&info_path);
+            Err(Error::new(format!("Could not move item to Trash: {err}")))
+        }
     }
+}
+
+#[cfg(any(not(windows), test))]
+fn is_cross_device_error(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::CrossesDevices || err.raw_os_error() == Some(18)
+}
+
+#[cfg(not(windows))]
+fn freedesktop_trash_dir() -> Result<PathBuf> {
+    if let Some(data_home) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        return Ok(PathBuf::from(data_home).join("Trash"));
+    }
+    let home = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| Error::new("HOME is not set; cannot locate FreeDesktop Trash directory."))?;
+    Ok(PathBuf::from(home)
+        .join(".local")
+        .join("share")
+        .join("Trash"))
+}
+
+#[cfg(not(windows))]
+fn local_deletion_timestamp() -> String {
+    #[repr(C)]
+    struct PosixTm {
+        sec: i32,
+        min: i32,
+        hour: i32,
+        mday: i32,
+        mon: i32,
+        year: i32,
+        _rest: [u64; 8],
+    }
+
+    unsafe extern "C" {
+        fn localtime_r(timep: *const i64, result: *mut PosixTm) -> *mut PosixTm;
+    }
+
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0i64, |d| d.as_secs() as i64);
+    let mut tm = PosixTm {
+        sec: 0,
+        min: 0,
+        hour: 0,
+        mday: 1,
+        mon: 0,
+        year: 70,
+        _rest: [0; 8],
+    };
+    let ok = unsafe { !localtime_r(&secs, &mut tm).is_null() };
+    if ok {
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+            tm.year + 1900,
+            tm.mon + 1,
+            tm.mday,
+            tm.hour,
+            tm.min,
+            tm.sec
+        )
+    } else {
+        "1970-01-01T00:00:00".to_owned()
+    }
+}
+
+#[cfg(not(windows))]
+fn freedesktop_trash(path: &Path) -> Result<()> {
+    let trash_dir = freedesktop_trash_dir()?;
+    let stamp = local_deletion_timestamp();
+    move_path_to_trash_dir(path, &trash_dir, &stamp)?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn freedesktop_trash_encodes_paths_formats_info_and_resolves_collisions() {
+    assert_eq!(
+        percent_encode_trash_path("/home/alice/Meus Arquivos/100% café.zip"),
+        "/home/alice/Meus%20Arquivos/100%25%20caf%C3%A9.zip"
+    );
+    let info = format_trashinfo("/home/alice/My Mod.7z", "2026-12-06T17:45:00");
+    assert_eq!(
+        info,
+        "[Trash Info]\nPath=/home/alice/My%20Mod.7z\nDeletionDate=2026-12-06T17:45:00\n"
+    );
+
+    let work = tempfile::tempdir().unwrap();
+    let trash_dir = work.path().join("Trash");
+    let first = work.path().join("archive.zip");
+    let second = work.path().join("archive.zip");
+    fs::write(&first, b"v1").unwrap();
+
+    let moved1 = move_path_to_trash_dir(&first, &trash_dir, "2026-12-06T17:45:00").unwrap();
+    assert!(!first.exists());
+    assert_eq!(moved1, trash_dir.join("files").join("archive.zip"));
+    assert!(
+        trash_dir
+            .join("info")
+            .join("archive.zip.trashinfo")
+            .is_file()
+    );
+
+    // Recreate a same-named file and verify atomic collision resolution -> archive.2.zip.
+    fs::write(&second, b"v2").unwrap();
+    let moved2 = move_path_to_trash_dir(&second, &trash_dir, "2026-12-06T17:45:05").unwrap();
+    assert!(!second.exists());
+    assert_eq!(moved2, trash_dir.join("files").join("archive.2.zip"));
+    assert_eq!(fs::read(&moved2).unwrap(), b"v2");
+    let info2 = fs::read_to_string(trash_dir.join("info").join("archive.2.zip.trashinfo")).unwrap();
+    assert!(info2.starts_with("[Trash Info]\nPath="));
+    assert!(info2.contains("DeletionDate=2026-12-06T17:45:05"));
 }
 
 #[cfg(windows)]

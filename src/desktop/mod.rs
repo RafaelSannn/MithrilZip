@@ -253,6 +253,8 @@ impl Desktop {
             } else {
                 self.fs_browser.select_all();
             }
+        } else if !editing && self.archive.is_none() && consume(Modifiers::COMMAND, Key::H) {
+            self.fs_browser.toggle_hidden();
         } else if !editing && consume(Modifiers::NONE, Key::Delete) {
             if self.archive.is_some() {
                 self.row_action(ctx, RowAction::Delete);

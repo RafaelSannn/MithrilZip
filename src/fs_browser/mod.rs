@@ -106,6 +106,7 @@ pub(crate) struct FsBrowser {
     places_lang: Option<Lang>,
     drives: Vec<SidebarDrive>,
     visibility: VisibilityPolicy,
+    hidden_override: Option<bool>,
     persist: bool,
     drag_origin: Option<(usize, egui::Pos2)>,
 }
@@ -143,6 +144,7 @@ impl FsBrowser {
             places_lang: None,
             drives: Vec::new(),
             visibility,
+            hidden_override: None,
             persist,
             drag_origin: None,
         };
@@ -270,6 +272,22 @@ impl FsBrowser {
         }
     }
 
+    fn effective_visibility(&self) -> VisibilityPolicy {
+        VisibilityPolicy {
+            show_hidden: self.hidden_override.unwrap_or(self.visibility.show_hidden),
+            show_super_hidden: self.visibility.show_super_hidden,
+        }
+    }
+
+    pub(crate) fn show_hidden(&self) -> bool {
+        self.effective_visibility().show_hidden
+    }
+
+    pub(crate) fn toggle_hidden(&mut self) {
+        self.hidden_override = Some(!self.show_hidden());
+        let _ = self.reload();
+    }
+
     pub(crate) fn return_from_archive(&mut self, archive_path: &Path) {
         if let Some(parent) = archive_path.parent().filter(|p| p.is_dir()) {
             let _ = self.navigate(parent.to_path_buf());
@@ -354,7 +372,8 @@ impl FsBrowser {
             };
             #[cfg(not(windows))]
             let win_attrs: Option<u32> = None;
-            if !should_show_entry(&name, win_attrs, self.visibility) {
+            let policy = self.effective_visibility();
+            if !should_show_entry(&name, win_attrs, policy) {
                 continue;
             }
             let is_hidden = win_attrs
@@ -854,14 +873,42 @@ impl FsBrowser {
         self.render_columns_header(ui, lang);
 
         if self.rows.is_empty() {
+            let mut toggle_hidden = false;
+            let empty_rect = ui.available_rect_before_wrap();
+            let empty_resp = ui.interact(
+                empty_rect,
+                ui.id().with("fs-empty-bg"),
+                egui::Sense::click(),
+            );
+            let show_hidden_now = self.show_hidden();
+            empty_resp.context_menu(|ui| {
+                let mut checked = show_hidden_now;
+                if ui
+                    .checkbox(&mut checked, lang.show_hidden_files())
+                    .changed()
+                {
+                    toggle_hidden = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button(lang.open_in_os()).clicked() {
+                    action = Some(FsAction::RevealInOs(self.current_dir.clone()));
+                    ui.close();
+                }
+            });
             ui.add_space(40.0);
             ui.centered_and_justified(|ui| {
                 ui.label(RichText::new(lang.empty_folder()).color(ui.visuals().weak_text_color()))
             });
+            if toggle_hidden {
+                self.toggle_hidden();
+            }
             return action;
         }
 
         let row_scale = FontScale::current(ui).factor();
+        let mut toggle_hidden = false;
+        let show_hidden_now = self.show_hidden();
         egui::ScrollArea::vertical()
             .id_salt("fs-list-scroll")
             .auto_shrink([false, false])
@@ -1056,10 +1103,22 @@ impl FsBrowser {
                                 action = Some(FsAction::RevealInOs(target));
                                 ui.close();
                             }
+                            ui.separator();
+                            let mut checked = show_hidden_now;
+                            if ui
+                                .checkbox(&mut checked, lang.show_hidden_files())
+                                .changed()
+                            {
+                                toggle_hidden = true;
+                                ui.close();
+                            }
                         });
                     }
                 },
             );
+        if toggle_hidden {
+            self.toggle_hidden();
+        }
 
         if let Some((drag_row, origin)) = self.drag_origin {
             if !ctx.input(|input| input.pointer.primary_down()) {
@@ -1838,5 +1897,26 @@ mod tests {
             (y_empty - y_archive).abs() < 0.01,
             "selecting archive shifted row Y from {y_empty} to {y_archive}"
         );
+    }
+
+    #[test]
+    fn ctrl_h_toggle_switches_hidden_visibility_without_touching_super_hidden() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("visible.txt"), b"ok").unwrap();
+        let mut browser = FsBrowser::with_dir(root.path().to_path_buf());
+        browser.visibility = VisibilityPolicy {
+            show_hidden: false,
+            show_super_hidden: false,
+        };
+        assert!(!browser.show_hidden());
+        assert!(!browser.effective_visibility().show_super_hidden);
+
+        browser.toggle_hidden();
+        assert!(browser.show_hidden());
+        assert!(!browser.effective_visibility().show_super_hidden);
+
+        browser.toggle_hidden();
+        assert!(!browser.show_hidden());
+        assert!(!browser.effective_visibility().show_super_hidden);
     }
 }
