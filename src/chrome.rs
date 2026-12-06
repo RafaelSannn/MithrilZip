@@ -21,10 +21,18 @@ pub enum Icon {
     Shield,
     Folder,
     File,
+    Archive,
     Lock,
     Up,
+    Back,
+    Forward,
+    Refresh,
+    Drive,
+    Home,
+    Edit,
     Search,
     Chevron,
+    SortUp,
     Brand,
     #[cfg(windows)]
     Minimize,
@@ -56,10 +64,18 @@ impl Icon {
             Self::Shield => glyphs::SHIELD_CHECK,
             Self::Folder => glyphs::FOLDER,
             Self::File => glyphs::FILE,
+            Self::Archive => glyphs::FILE_ARCHIVE,
             Self::Lock => glyphs::LOCK,
             Self::Up => glyphs::ARROW_UP,
+            Self::Back => glyphs::ARROW_LEFT,
+            Self::Forward => glyphs::ARROW_RIGHT,
+            Self::Refresh => glyphs::ARROW_COUNTER_CLOCKWISE,
+            Self::Drive => glyphs::HARD_DRIVES,
+            Self::Home => glyphs::HOUSE,
+            Self::Edit => glyphs::PENCIL_SIMPLE,
             Self::Search => glyphs::MAGNIFYING_GLASS,
             Self::Chevron => glyphs::CARET_DOWN,
+            Self::SortUp => glyphs::CARET_UP,
             Self::Brand => glyphs::PACKAGE,
             #[cfg(windows)]
             Self::Minimize => glyphs::MINUS,
@@ -116,14 +132,14 @@ pub fn configure_fonts(ctx: &egui::Context) {
 }
 
 #[cfg(windows)]
-pub fn title_bar(ui: &mut Ui, title: &str, lang: crate::i18n::Lang, native: Option<(bool, bool)>) {
-    use crate::window_chrome::{BUTTON_WIDTH, HEIGHT, INSET};
+pub(crate) fn window_controls(
+    ui: &mut Ui,
+    lang: crate::i18n::Lang,
+    native: Option<(bool, bool)>,
+) -> (Vec<Rect>, Option<Rect>) {
+    use crate::window_chrome::CAPTION_BUTTON_SIZE;
     use egui::ViewportCommand;
 
-    let (rect, _) =
-        ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), egui::Sense::hover());
-    let theme = Theme::current(ui);
-    paint_surface(ui.painter(), rect, 0, theme, Surface::Header);
     let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
     let buttons = [
         (
@@ -150,52 +166,33 @@ pub fn title_bar(ui: &mut Ui, title: &str, lang: crate::i18n::Lang, native: Opti
             ViewportCommand::Close,
         ),
     ];
-    let interior = rect.shrink(INSET);
-    let button_start = interior.right() - BUTTON_WIDTH * buttons.len() as f32;
-    if native.is_none() {
-        let caption = Rect::from_min_max(interior.min, pos2(button_start, interior.bottom()));
-        let response = ui.interact(
-            caption,
-            ui.id().with("caption"),
-            egui::Sense::click_and_drag(),
-        );
-        if response.double_clicked() {
-            ui.ctx()
-                .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-        } else if response.drag_started() {
-            ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-        }
-    }
-    let label_rect = Rect::from_min_max(
-        interior.min + vec2(13.0, 0.0),
-        pos2(button_start - 8.0, interior.bottom()),
+    let total = vec2(
+        CAPTION_BUTTON_SIZE.x * buttons.len() as f32,
+        CAPTION_BUTTON_SIZE.y,
     );
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(label_rect)
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            ui.add(
-                egui::Label::new(RichText::new(title).color(theme.heading_color()))
-                    .truncate()
-                    .selectable(false),
-            )
-        },
-    );
+    let (group, _) = ui.allocate_exact_size(total, egui::Sense::hover());
+    let mut non_maximize = Vec::with_capacity(2);
+    let mut maximize = None;
     for (index, (icon, label, command)) in buttons.into_iter().enumerate() {
-        let button = Rect::from_min_size(
-            pos2(button_start + index as f32 * BUTTON_WIDTH, interior.top()),
-            vec2(BUTTON_WIDTH, interior.height()),
+        let rect = Rect::from_min_size(
+            pos2(
+                group.left() + index as f32 * CAPTION_BUTTON_SIZE.x,
+                group.top(),
+            ),
+            CAPTION_BUTTON_SIZE,
         );
         let visual_state = if index == 1 {
+            maximize = Some(rect);
             native.unwrap_or_default()
         } else {
+            non_maximize.push(rect);
             (false, false)
         };
-        if caption_button(ui, button, icon, label, visual_state).clicked() {
+        if caption_button(ui, rect, icon, label, visual_state).clicked() {
             ui.ctx().send_viewport_cmd(command);
         }
     }
+    (non_maximize, maximize)
 }
 
 #[cfg(windows)]
@@ -905,6 +902,33 @@ mod tests {
                         assert_eq!(control.rect.center().y, title.rect.center().y);
                         assert!(control.rect.left() >= title.rect.right());
                     }
+                });
+            });
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unified_window_controls_align_with_header_actions() {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1060.0, 675.0))),
+            ..Default::default()
+        };
+        let _ = ctx.run_ui(input, |ui| {
+            ui.horizontal(|ui| {
+                brand(ui, 32.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (non_max, maximize) =
+                        window_controls(ui, crate::i18n::Lang::Pt, Some((false, false)));
+                    assert_eq!(non_max.len(), 2);
+                    let max_rect = maximize.expect("maximize rect should be reported");
+                    let action_btn =
+                        action(ui, Icon::Open, "Abrir arquivo", true, ButtonStyle::Primary);
+                    assert_eq!(max_rect.height(), action_btn.rect.height());
+                    assert_eq!(max_rect.center().y, action_btn.rect.center().y);
+                    assert!(max_rect.left() > non_max[0].left());
+                    assert!(non_max[1].left() > max_rect.left());
                 });
             });
         });

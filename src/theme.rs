@@ -154,6 +154,7 @@ impl Theme {
         rgb(self.effective(visuals.dark_mode).palette().success)
     }
 
+    #[cfg(test)]
     pub(crate) fn heading_color(self) -> Color32 {
         if self == Self::SolarizedDark {
             rgb(0x93a1a1)

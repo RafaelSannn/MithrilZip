@@ -27,6 +27,9 @@ jobs:
     env:
       MITHRILZIP_RELEASE_REPOSITORY: ${{ github.repository }}
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      # Enable strict updater Authenticode checks in 0.8.0 once SignPath signing is active:
+      # MITHRILZIP_REQUIRE_AUTHENTICODE: '1'
+      # MITHRILZIP_AUTHENTICODE_PUBLISHER: 'SignPath Foundation'
     steps:
       - uses: actions/checkout@v6
         with:

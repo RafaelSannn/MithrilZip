@@ -1,0 +1,1418 @@
+use crate::{
+    chrome::{self, ButtonStyle, Icon, Surface},
+    desktop::size_text,
+    i18n::{Lang, settings_dir},
+    theme::Theme,
+};
+use eframe::egui::{self, Color32, Key, RichText, Vec2};
+use std::{
+    collections::BTreeSet,
+    env, fs,
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SortColumn {
+    Name,
+    Kind,
+    Size,
+    Modified,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FsEntry {
+    pub path: PathBuf,
+    pub name: String,
+    pub is_dir: bool,
+    pub is_archive: bool,
+    pub size: Option<u64>,
+    pub modified_secs: i64,
+    pub modified_text: String,
+    pub extension: String,
+}
+
+impl FsEntry {
+    fn kind_label(&self, lang: Lang) -> String {
+        if self.is_dir {
+            lang.folder_kind().to_owned()
+        } else if !self.extension.is_empty() {
+            self.extension.to_ascii_uppercase()
+        } else {
+            lang.file_kind().to_owned()
+        }
+    }
+}
+
+pub(crate) enum FsAction {
+    OpenArchive(PathBuf),
+    OpenFile(PathBuf),
+    ExtractHere(PathBuf),
+    ExtractTo(PathBuf),
+    TestArchive(PathBuf),
+    HashArchive(PathBuf),
+    BatchExtract(Vec<PathBuf>),
+    CreateArchive(Vec<PathBuf>),
+    RevealInOs(PathBuf),
+}
+
+pub(crate) struct FsBrowser {
+    current_dir: PathBuf,
+    back: Vec<PathBuf>,
+    forward: Vec<PathBuf>,
+    entries: Vec<FsEntry>,
+    rows: Vec<usize>,
+    selected: BTreeSet<PathBuf>,
+    anchor: Option<usize>,
+    filter: String,
+    sort_by: SortColumn,
+    sort_asc: bool,
+    editing_path: bool,
+    path_input: String,
+    focus_path: bool,
+    error: Option<String>,
+    drives: Vec<PathBuf>,
+    persist: bool,
+}
+
+impl FsBrowser {
+    pub(crate) fn new() -> Self {
+        let start = initial_dir();
+        let mut browser = Self::with_dir_internal(start, true);
+        browser.refresh_drives();
+        browser
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_dir(dir: PathBuf) -> Self {
+        Self::with_dir_internal(dir, false)
+    }
+
+    fn with_dir_internal(dir: PathBuf, persist: bool) -> Self {
+        let mut browser = Self {
+            current_dir: dir.clone(),
+            back: Vec::new(),
+            forward: Vec::new(),
+            entries: Vec::new(),
+            rows: Vec::new(),
+            selected: BTreeSet::new(),
+            anchor: None,
+            filter: String::new(),
+            sort_by: SortColumn::Name,
+            sort_asc: true,
+            editing_path: false,
+            path_input: dir.display().to_string(),
+            focus_path: false,
+            error: None,
+            drives: Vec::new(),
+            persist,
+        };
+        let _ = browser.load_dir(&dir);
+        browser
+    }
+
+    pub(crate) fn current_dir(&self) -> &Path {
+        &self.current_dir
+    }
+
+    pub(crate) fn selected_paths(&self) -> Vec<PathBuf> {
+        self.selected.iter().cloned().collect()
+    }
+
+    pub(crate) fn selected_archives(&self) -> Vec<PathBuf> {
+        self.selected
+            .iter()
+            .filter(|path| is_archive_path(path))
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn selected_count(&self) -> usize {
+        self.selected.len()
+    }
+
+    pub(crate) fn select_all(&mut self) {
+        self.selected = self
+            .rows
+            .iter()
+            .map(|&idx| self.entries[idx].path.clone())
+            .collect();
+    }
+
+    pub(crate) fn can_go_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    pub(crate) fn can_go_forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+
+    pub(crate) fn can_go_up(&self) -> bool {
+        self.current_dir.parent().is_some()
+    }
+
+    pub(crate) fn navigate(&mut self, dir: PathBuf) -> Result<(), String> {
+        let target = normalize_dir(&dir);
+        if target == self.current_dir {
+            return self.reload();
+        }
+        let previous = self.current_dir.clone();
+        self.load_dir(&target)?;
+        if self.back.last() != Some(&previous) {
+            self.back.push(previous);
+            if self.back.len() > 64 {
+                self.back.remove(0);
+            }
+        }
+        self.forward.clear();
+        Ok(())
+    }
+
+    pub(crate) fn go_back(&mut self) {
+        if let Some(prev) = self.back.pop() {
+            let current = self.current_dir.clone();
+            if self.load_dir(&prev).is_ok() {
+                self.forward.push(current);
+            } else {
+                self.back.push(prev);
+            }
+        }
+    }
+
+    pub(crate) fn go_forward(&mut self) {
+        if let Some(next) = self.forward.pop() {
+            let current = self.current_dir.clone();
+            if self.load_dir(&next).is_ok() {
+                self.back.push(current);
+            } else {
+                self.forward.push(next);
+            }
+        }
+    }
+
+    pub(crate) fn go_up(&mut self) {
+        if let Some(parent) = self.current_dir.parent().map(Path::to_path_buf) {
+            let previous = self.current_dir.clone();
+            if self.navigate(parent).is_ok() {
+                self.selected.clear();
+                self.selected.insert(previous);
+            }
+        }
+    }
+
+    pub(crate) fn reload(&mut self) -> Result<(), String> {
+        let dir = self.current_dir.clone();
+        let selected = self.selected.clone();
+        let res = self.load_dir(&dir);
+        if res.is_ok() {
+            self.selected = selected
+                .into_iter()
+                .filter(|path| self.entries.iter().any(|entry| entry.path == *path))
+                .collect();
+        }
+        self.refresh_drives();
+        res
+    }
+
+    pub(crate) fn return_from_archive(&mut self, archive_path: &Path) {
+        if let Some(parent) = archive_path.parent().filter(|p| p.is_dir()) {
+            let _ = self.navigate(parent.to_path_buf());
+            self.selected.clear();
+            self.selected.insert(archive_path.to_path_buf());
+        }
+    }
+
+    pub(crate) fn resolve_path_input(&mut self, raw: &str) -> Result<Option<PathBuf>, String> {
+        let trimmed = raw.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            return Err("Empty path".into());
+        }
+        let expanded = if let Some(rest) = trimmed.strip_prefix('~')
+            && (rest.is_empty() || rest.starts_with(['/', '\\']))
+            && let Some(home) = home_dir()
+        {
+            let tail = rest.trim_start_matches(['/', '\\']);
+            if tail.is_empty() {
+                home
+            } else {
+                home.join(tail)
+            }
+        } else {
+            PathBuf::from(trimmed)
+        };
+        if expanded.is_dir() {
+            self.navigate(expanded)?;
+            Ok(None)
+        } else if expanded.is_file() && is_archive_path(&expanded) {
+            if let Some(parent) = expanded.parent() {
+                let _ = self.navigate(parent.to_path_buf());
+            }
+            Ok(Some(expanded))
+        } else if expanded.is_file() {
+            if let Some(parent) = expanded.parent() {
+                self.navigate(parent.to_path_buf())?;
+                self.selected.clear();
+                self.selected.insert(expanded);
+            }
+            Ok(None)
+        } else {
+            Err(format!("Path not found: {}", expanded.display()))
+        }
+    }
+
+    pub(crate) fn trigger_selected(&self) -> Option<FsAction> {
+        if self.selected.len() != 1 {
+            return None;
+        }
+        let path = self.selected.iter().next()?;
+        self.entries
+            .iter()
+            .find(|entry| &entry.path == path)
+            .map(entry_open_action)
+    }
+
+    fn load_dir(&mut self, dir: &Path) -> Result<(), String> {
+        let read = fs::read_dir(dir).map_err(|err| err.to_string())?;
+        let mut entries = Vec::new();
+        for item in read.flatten() {
+            let path = item.path();
+            let name = item.file_name().to_string_lossy().into_owned();
+            let meta = item.metadata();
+            let is_dir = meta
+                .as_ref()
+                .map(|m| m.is_dir())
+                .unwrap_or_else(|_| item.file_type().is_ok_and(|t| t.is_dir()));
+            let is_archive = !is_dir && is_archive_path(&path);
+            let extension = if is_dir {
+                String::new()
+            } else {
+                path.extension()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            let size = (!is_dir)
+                .then(|| meta.as_ref().ok().map(|m| m.len()))
+                .flatten();
+            let modified_secs = meta
+                .as_ref()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs() as i64);
+            let modified_text = if modified_secs > 0 {
+                format_unix_timestamp(modified_secs)
+            } else {
+                "—".into()
+            };
+            entries.push(FsEntry {
+                path,
+                name,
+                is_dir,
+                is_archive,
+                size,
+                modified_secs,
+                modified_text,
+                extension,
+            });
+        }
+        self.current_dir = dir.to_path_buf();
+        self.path_input = self.current_dir.display().to_string();
+        self.editing_path = false;
+        self.entries = entries;
+        self.selected.clear();
+        self.anchor = None;
+        self.filter.clear();
+        self.error = None;
+        self.apply_filter_and_sort();
+        if self.persist {
+            save_last_dir(&self.current_dir);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn apply_filter_and_sort(&mut self) {
+        let query = self.filter.trim().to_lowercase();
+        let mut indices: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| query.is_empty() || entry.name.to_lowercase().contains(&query))
+            .map(|(i, _)| i)
+            .collect();
+
+        let sort_by = self.sort_by;
+        let asc = self.sort_asc;
+        indices.sort_by(|&a, &b| {
+            let ea = &self.entries[a];
+            let eb = &self.entries[b];
+            // Directories always stay grouped before files for predictable Explorer navigation.
+            let dir_ord = eb.is_dir.cmp(&ea.is_dir);
+            if dir_ord != std::cmp::Ordering::Equal {
+                return dir_ord;
+            }
+            let ord = match sort_by {
+                SortColumn::Name => ea.name.to_lowercase().cmp(&eb.name.to_lowercase()),
+                SortColumn::Kind => ea
+                    .extension
+                    .to_ascii_lowercase()
+                    .cmp(&eb.extension.to_ascii_lowercase())
+                    .then_with(|| ea.name.to_lowercase().cmp(&eb.name.to_lowercase())),
+                SortColumn::Size => ea
+                    .size
+                    .unwrap_or(0)
+                    .cmp(&eb.size.unwrap_or(0))
+                    .then_with(|| ea.name.to_lowercase().cmp(&eb.name.to_lowercase())),
+                SortColumn::Modified => ea
+                    .modified_secs
+                    .cmp(&eb.modified_secs)
+                    .then_with(|| ea.name.to_lowercase().cmp(&eb.name.to_lowercase())),
+            };
+            if asc { ord } else { ord.reverse() }
+        });
+        self.rows = indices;
+    }
+
+    fn toggle_sort(&mut self, column: SortColumn) {
+        if self.sort_by == column {
+            self.sort_asc = !self.sort_asc;
+        } else {
+            self.sort_by = column;
+            self.sort_asc = true;
+        }
+        self.apply_filter_and_sort();
+    }
+
+    fn select_row(&mut self, row: usize, modifiers: egui::Modifiers) {
+        let path = self.entries[self.rows[row]].path.clone();
+        if modifiers.shift {
+            let start = self.anchor.unwrap_or(row);
+            if !modifiers.command {
+                self.selected.clear();
+            }
+            for idx in start.min(row)..=start.max(row) {
+                self.selected
+                    .insert(self.entries[self.rows[idx]].path.clone());
+            }
+        } else {
+            if !modifiers.command {
+                self.selected.clear();
+            }
+            if !self.selected.insert(path.clone()) {
+                self.selected.remove(&path);
+            }
+            self.anchor = Some(row);
+        }
+    }
+
+    fn refresh_drives(&mut self) {
+        self.drives = enumerate_drives();
+    }
+
+    pub(crate) fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        lang: Lang,
+        theme: Theme,
+    ) -> Option<FsAction> {
+        let mut action = None;
+        let mut navigate_to = None;
+
+        let sidebar_slot = ui.painter().add(egui::Shape::Noop);
+        let sidebar = egui::Panel::left("fs-places")
+            .show_separator_line(false)
+            .resizable(false)
+            .exact_size(172.0)
+            .frame(egui::Frame::new().inner_margin(12))
+            .show_inside(ui, |ui| {
+                ui.label(
+                    RichText::new(lang.quick_access())
+                        .small()
+                        .strong()
+                        .color(ui.visuals().weak_text_color()),
+                );
+                ui.add_space(4.0);
+                for (icon, label, path) in quick_places(lang) {
+                    let active = self.current_dir == path;
+                    if place_button(ui, icon, &label, active, theme) {
+                        navigate_to = Some(path);
+                    }
+                }
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(lang.drives())
+                        .small()
+                        .strong()
+                        .color(ui.visuals().weak_text_color()),
+                );
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("fs-drives-scroll")
+                    .show(ui, |ui| {
+                        for drive in &self.drives {
+                            let label = drive_label(drive);
+                            let active = self.current_dir == *drive;
+                            if place_button(ui, Icon::Drive, &label, active, theme) {
+                                navigate_to = Some(drive.clone());
+                            }
+                        }
+                    });
+            });
+        ui.painter().set(
+            sidebar_slot,
+            chrome::surface_shape(
+                ui.painter(),
+                sidebar.response.rect,
+                17,
+                theme,
+                Surface::Card,
+            ),
+        );
+
+        let list_slot = ui.painter().add(egui::Shape::Noop);
+        let list_frame = egui::Frame::new()
+            .inner_margin(12)
+            .outer_margin(egui::Margin {
+                left: 13,
+                ..egui::Margin::ZERO
+            });
+        let main = egui::CentralPanel::default()
+            .frame(list_frame)
+            .show_inside(ui, |ui| {
+                action = self.render_main(ui, ctx, lang, theme, &mut navigate_to);
+            });
+        let rect = main.response.rect;
+        let rect = egui::Rect::from_min_max(rect.min + egui::vec2(13.0, 0.0), rect.max);
+        ui.painter().set(
+            list_slot,
+            chrome::surface_shape(ui.painter(), rect, 17, theme, Surface::List),
+        );
+
+        if let Some(dir) = navigate_to
+            && let Err(err) = self.navigate(dir)
+        {
+            self.error = Some(err);
+        }
+        action
+    }
+
+    fn render_main(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        lang: Lang,
+        theme: Theme,
+        navigate_to: &mut Option<PathBuf>,
+    ) -> Option<FsAction> {
+        let mut action = None;
+
+        // Navigation bar: Back, Forward, Up, Refresh, Breadcrumbs/Edit path, Instant filter
+        ui.horizontal(|ui| {
+            if chrome::action(
+                ui,
+                Icon::Back,
+                lang.back(),
+                self.can_go_back(),
+                ButtonStyle::Compact,
+            )
+            .clicked()
+            {
+                self.go_back();
+            }
+            if chrome::action(
+                ui,
+                Icon::Forward,
+                lang.forward(),
+                self.can_go_forward(),
+                ButtonStyle::Compact,
+            )
+            .clicked()
+            {
+                self.go_forward();
+            }
+            if chrome::action(
+                ui,
+                Icon::Up,
+                lang.text("Pasta superior", "Parent folder", "Carpeta superior"),
+                self.can_go_up(),
+                ButtonStyle::Compact,
+            )
+            .on_hover_text("Alt+↑")
+            .clicked()
+            {
+                self.go_up();
+            }
+            if chrome::action(
+                ui,
+                Icon::Refresh,
+                lang.refresh(),
+                true,
+                ButtonStyle::Compact,
+            )
+            .on_hover_text("F5")
+            .clicked()
+                && let Err(err) = self.reload()
+            {
+                self.error = Some(err);
+            }
+
+            let search_width = (ui.available_width() * 0.28).clamp(138.0, 210.0);
+            let path_width =
+                (ui.available_width() - search_width - ui.spacing().item_spacing.x).max(80.0);
+
+            self.render_path_bar(ui, ctx, lang, path_width, &mut action, navigate_to);
+
+            let filter_id = egui::Id::new("fs-filter");
+            let mut search = chrome::frame(ui, egui::Margin::symmetric(8, 0), 8)
+                .fill(ui.visuals().extreme_bg_color);
+            if ctx.memory(|memory| memory.has_focus(filter_id)) {
+                search = search.stroke(egui::Stroke::new(1.0_f32, ui.visuals().hyperlink_color));
+            }
+            let hint = lang.text(
+                "Filtrar nesta pasta",
+                "Filter this folder",
+                "Filtrar en esta carpeta",
+            );
+            if search
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let width = (search_width - 42.0).max(60.0);
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(15.0), egui::Sense::hover());
+                        Icon::Search.paint(ui.painter(), rect, ui.visuals().weak_text_color());
+                        ui.add_sized(
+                            [width, 32.0],
+                            egui::TextEdit::singleline(&mut self.filter)
+                                .id(filter_id)
+                                .hint_text(hint)
+                                .vertical_align(egui::Align::Center)
+                                .frame(egui::Frame::NONE),
+                        )
+                        .changed()
+                    })
+                    .inner
+                })
+                .inner
+            {
+                self.apply_filter_and_sort();
+            }
+        });
+
+        if let Some(err) = &self.error {
+            ui.add_space(6.0);
+            ui.colored_label(ui.visuals().error_fg_color, err);
+        }
+
+        // Contextual action strip for selected local items / archives
+        if !self.selected.is_empty() {
+            ui.add_space(6.0);
+            let selected_paths = self.selected_paths();
+            let selected_archives = self.selected_archives();
+            ui.horizontal_wrapped(|ui| {
+                if selected_archives.len() >= 2
+                    && chrome::action(
+                        ui,
+                        Icon::Stack,
+                        lang.text("Extrair em lote", "Batch extract", "Extraer en lote"),
+                        true,
+                        ButtonStyle::Primary,
+                    )
+                    .clicked()
+                {
+                    action = Some(FsAction::BatchExtract(selected_archives.clone()));
+                }
+                if selected_paths.len() == 1
+                    && selected_archives.len() == 1
+                    && let Some(archive) = selected_archives.first()
+                {
+                    if chrome::action(
+                        ui,
+                        Icon::Extract,
+                        lang.text("Extrair aqui", "Extract here", "Extraer aquí"),
+                        true,
+                        ButtonStyle::Plain,
+                    )
+                    .clicked()
+                    {
+                        action = Some(FsAction::ExtractHere(archive.clone()));
+                    }
+                    if chrome::action(
+                        ui,
+                        Icon::Selection,
+                        lang.text("Extrair para…", "Extract to…", "Extraer a…"),
+                        true,
+                        ButtonStyle::Plain,
+                    )
+                    .clicked()
+                    {
+                        action = Some(FsAction::ExtractTo(archive.clone()));
+                    }
+                    if chrome::action(
+                        ui,
+                        Icon::Shield,
+                        lang.text("Testar integridade", "Test integrity", "Probar integridad"),
+                        true,
+                        ButtonStyle::Plain,
+                    )
+                    .clicked()
+                    {
+                        action = Some(FsAction::TestArchive(archive.clone()));
+                    }
+                }
+                if chrome::action(
+                    ui,
+                    Icon::New,
+                    lang.text("Criar arquivo", "Create archive", "Crear archivo"),
+                    true,
+                    ButtonStyle::Plain,
+                )
+                .clicked()
+                {
+                    action = Some(FsAction::CreateArchive(selected_paths));
+                }
+            });
+        }
+
+        ui.add_space(8.0);
+        self.render_columns_header(ui, lang);
+
+        if self.rows.is_empty() {
+            ui.add_space(40.0);
+            ui.centered_and_justified(|ui| {
+                ui.label(RichText::new(lang.empty_folder()).color(ui.visuals().weak_text_color()))
+            });
+            return action;
+        }
+
+        egui::ScrollArea::vertical()
+            .id_salt("fs-list-scroll")
+            .auto_shrink([false, false])
+            .show_rows(ui, 34.0, self.rows.len(), |ui, range| {
+                for row in range {
+                    let entry = self.entries[self.rows[row]].clone();
+                    let (rect, response) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 30.0),
+                        egui::Sense::click(),
+                    );
+                    let selected = self.selected.contains(&entry.path);
+                    if selected {
+                        if theme.is_glass() {
+                            ui.painter().add(chrome::glass_surface(
+                                ui.painter(),
+                                rect,
+                                8,
+                                theme,
+                                Surface::List,
+                                32,
+                            ));
+                        } else {
+                            ui.painter()
+                                .rect_filled(rect, 6.0, ui.visuals().selection.bg_fill);
+                        }
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(
+                                rect.left_top() + egui::vec2(0.0, 6.0),
+                                egui::vec2(2.0, rect.height() - 12.0),
+                            ),
+                            1.0,
+                            ui.visuals().hyperlink_color,
+                        );
+                    } else if response.hovered() {
+                        if theme.is_glass() {
+                            ui.painter().add(chrome::glass_surface(
+                                ui.painter(),
+                                rect,
+                                8,
+                                theme,
+                                Surface::List,
+                                10,
+                            ));
+                        } else {
+                            ui.painter()
+                                .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
+                        }
+                    }
+
+                    let (icon, color) = if entry.is_dir {
+                        (Icon::Folder, ui.visuals().hyperlink_color)
+                    } else if entry.is_archive {
+                        (Icon::Archive, ui.visuals().hyperlink_color)
+                    } else {
+                        (Icon::File, ui.visuals().weak_text_color())
+                    };
+                    let center = rect.left_center() + Vec2::new(15.0, 0.0);
+                    icon.paint(
+                        ui.painter(),
+                        egui::Rect::from_center_size(center, Vec2::splat(17.0)),
+                        color,
+                    );
+
+                    let kind = entry.kind_label(lang);
+                    let size = if entry.is_dir {
+                        "—".into()
+                    } else {
+                        entry.size.map(size_text).unwrap_or_else(|| "—".into())
+                    };
+                    let text_color =
+                        if theme == Theme::SolarizedDark && !selected && !response.hovered() {
+                            crate::theme::rgb(0x839496)
+                        } else {
+                            ui.visuals().text_color()
+                        };
+                    paint_fs_columns(
+                        ui,
+                        rect,
+                        [&entry.name, &kind, &size, &entry.modified_text],
+                        text_color,
+                        None,
+                    );
+
+                    let response = response.on_hover_text(&entry.name);
+                    if response.clicked() {
+                        self.select_row(row, ctx.input(|input| input.modifiers));
+                    }
+                    if response.double_clicked() {
+                        if entry.is_dir {
+                            *navigate_to = Some(entry.path.clone());
+                        } else {
+                            action = Some(entry_open_action(&entry));
+                        }
+                    }
+                    if response.secondary_clicked() && !self.selected.contains(&entry.path) {
+                        self.select_row(row, egui::Modifiers::NONE);
+                    }
+                    let selected_paths = self.selected_paths();
+                    let selected_archives = self.selected_archives();
+                    response.context_menu(|ui| {
+                        if ui.button(lang.text("Abrir", "Open", "Abrir")).clicked() {
+                            if entry.is_dir {
+                                *navigate_to = Some(entry.path.clone());
+                            } else {
+                                action = Some(entry_open_action(&entry));
+                            }
+                            ui.close();
+                        }
+                        if entry.is_archive {
+                            if ui
+                                .button(lang.text("Extrair aqui", "Extract here", "Extraer aquí"))
+                                .clicked()
+                            {
+                                action = Some(FsAction::ExtractHere(entry.path.clone()));
+                                ui.close();
+                            }
+                            if ui
+                                .button(lang.text("Extrair para…", "Extract to…", "Extraer a…"))
+                                .clicked()
+                            {
+                                action = Some(FsAction::ExtractTo(entry.path.clone()));
+                                ui.close();
+                            }
+                            if ui
+                                .button(lang.text(
+                                    "Testar integridade",
+                                    "Test integrity",
+                                    "Probar integridad",
+                                ))
+                                .clicked()
+                            {
+                                action = Some(FsAction::TestArchive(entry.path.clone()));
+                                ui.close();
+                            }
+                            if ui.button("SHA-256").clicked() {
+                                action = Some(FsAction::HashArchive(entry.path.clone()));
+                                ui.close();
+                            }
+                        }
+                        if selected_archives.len() >= 2
+                            && ui.button(lang.batch_extract_selected()).clicked()
+                        {
+                            action = Some(FsAction::BatchExtract(selected_archives.clone()));
+                            ui.close();
+                        }
+                        ui.separator();
+                        let create_targets = if selected_paths.is_empty() {
+                            vec![entry.path.clone()]
+                        } else {
+                            selected_paths.clone()
+                        };
+                        if ui.button(lang.create_from_selection()).clicked() {
+                            action = Some(FsAction::CreateArchive(create_targets));
+                            ui.close();
+                        }
+                        if ui.button(lang.open_in_os()).clicked() {
+                            let target = if entry.is_dir {
+                                entry.path.clone()
+                            } else {
+                                self.current_dir.clone()
+                            };
+                            action = Some(FsAction::RevealInOs(target));
+                            ui.close();
+                        }
+                    });
+                }
+            });
+
+        action
+    }
+
+    fn render_path_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        lang: Lang,
+        path_width: f32,
+        action: &mut Option<FsAction>,
+        navigate_to: &mut Option<PathBuf>,
+    ) {
+        let edit_id = egui::Id::new("fs-path-edit");
+        let frame =
+            chrome::frame(ui, egui::Margin::symmetric(8, 0), 8).fill(ui.visuals().extreme_bg_color);
+        if self.editing_path {
+            let response = frame
+                .show(ui, |ui| {
+                    ui.set_min_width((path_width - 18.0).max(60.0));
+                    let edit = ui.add_sized(
+                        [(path_width - 18.0).max(60.0), 32.0],
+                        egui::TextEdit::singleline(&mut self.path_input)
+                            .id(edit_id)
+                            .vertical_align(egui::Align::Center)
+                            .frame(egui::Frame::NONE),
+                    );
+                    if self.focus_path {
+                        edit.request_focus();
+                        self.focus_path = false;
+                    }
+                    edit
+                })
+                .inner;
+            if response.lost_focus() && ctx.input(|input| input.key_pressed(Key::Enter)) {
+                let raw = self.path_input.clone();
+                match self.resolve_path_input(&raw) {
+                    Ok(Some(archive)) => *action = Some(FsAction::OpenArchive(archive)),
+                    Ok(None) => {}
+                    Err(err) => self.error = Some(err),
+                }
+                self.editing_path = false;
+            } else if ctx.input(|input| input.key_pressed(Key::Escape))
+                || (response.lost_focus() && !ctx.input(|input| input.key_pressed(Key::Enter)))
+            {
+                self.path_input = self.current_dir.display().to_string();
+                self.editing_path = false;
+            }
+            return;
+        }
+
+        frame.show(ui, |ui| {
+            ui.set_min_width((path_width - 18.0).max(60.0));
+            ui.set_max_width((path_width - 18.0).max(60.0));
+            ui.horizontal(|ui| {
+                ui.set_height(32.0);
+                let crumbs = breadcrumbs(&self.current_dir);
+                let start = crumbs.len().saturating_sub(4);
+                if start > 0 {
+                    ui.label(RichText::new("…").color(ui.visuals().weak_text_color()));
+                    ui.label("›");
+                }
+                for (offset, (label, path)) in crumbs.into_iter().skip(start).enumerate() {
+                    if offset > 0 {
+                        ui.label("›");
+                    }
+                    if ui
+                        .add(egui::Button::new(label).frame_when_inactive(false))
+                        .clicked()
+                    {
+                        *navigate_to = Some(path);
+                    }
+                }
+                let remaining = ui.available_rect_before_wrap();
+                if remaining.width() > 28.0 {
+                    let blank = Rect::from_min_max(
+                        remaining.min,
+                        egui::pos2(remaining.right() - 26.0, remaining.bottom()),
+                    );
+                    if ui
+                        .interact(blank, ui.id().with("path-blank"), egui::Sense::click())
+                        .clicked()
+                    {
+                        self.path_input = self.current_dir.display().to_string();
+                        self.editing_path = true;
+                        self.focus_path = true;
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (rect, btn) =
+                        ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::click());
+                    let color = if btn.hovered() {
+                        ui.visuals().text_color()
+                    } else {
+                        ui.visuals().weak_text_color()
+                    };
+                    Icon::Edit.paint(
+                        ui.painter(),
+                        egui::Rect::from_center_size(rect.center(), Vec2::splat(13.0)),
+                        color,
+                    );
+                    if btn.on_hover_text(lang.edit_path()).clicked() {
+                        self.path_input = self.current_dir.display().to_string();
+                        self.editing_path = true;
+                        self.focus_path = true;
+                    }
+                });
+            });
+        });
+    }
+
+    fn render_columns_header(&mut self, ui: &mut egui::Ui, lang: Lang) {
+        let row_width = ui.available_width();
+        let (head, _) = ui.allocate_exact_size(Vec2::new(row_width, 33.0), egui::Sense::hover());
+        ui.painter()
+            .rect_filled(head, 7.0, ui.visuals().faint_bg_color);
+        let bounds = column_bounds(head);
+        let labels = [
+            (SortColumn::Name, lang.text("Nome", "Name", "Nombre")),
+            (SortColumn::Kind, lang.kind_column()),
+            (SortColumn::Size, lang.text("Tamanho", "Size", "Tamaño")),
+            (
+                SortColumn::Modified,
+                lang.text("Modificado", "Modified", "Modificado"),
+            ),
+        ];
+        for ((column, label), (left, right)) in labels.into_iter().zip(bounds) {
+            if left >= right {
+                continue;
+            }
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(left, head.top()),
+                egui::pos2(right, head.bottom()),
+            );
+            let resp = ui.interact(
+                rect,
+                ui.id().with(("fs-col", column as u8)),
+                egui::Sense::click(),
+            );
+            let _ = label;
+            if resp.clicked() {
+                self.toggle_sort(column);
+            }
+        }
+        let sort_state = Some((self.sort_by, self.sort_asc));
+        paint_fs_columns(
+            ui,
+            head,
+            [
+                lang.text("Nome", "Name", "Nombre"),
+                lang.kind_column(),
+                lang.text("Tamanho", "Size", "Tamaño"),
+                lang.text("Modificado", "Modified", "Modificado"),
+            ],
+            ui.visuals().weak_text_color(),
+            sort_state,
+        );
+    }
+}
+
+use egui::Rect;
+
+fn entry_open_action(entry: &FsEntry) -> FsAction {
+    if entry.is_archive {
+        FsAction::OpenArchive(entry.path.clone())
+    } else {
+        FsAction::OpenFile(entry.path.clone())
+    }
+}
+
+fn place_button(ui: &mut egui::Ui, icon: Icon, label: &str, active: bool, theme: Theme) -> bool {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), egui::Sense::click());
+    if active {
+        if theme.is_glass() {
+            ui.painter().add(chrome::glass_surface(
+                ui.painter(),
+                rect,
+                8,
+                theme,
+                Surface::List,
+                28,
+            ));
+        } else {
+            ui.painter()
+                .rect_filled(rect, 7.0, ui.visuals().selection.bg_fill);
+        }
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 7.0, ui.visuals().faint_bg_color);
+    }
+    let icon_rect =
+        egui::Rect::from_center_size(rect.left_center() + Vec2::new(14.0, 0.0), Vec2::splat(15.0));
+    icon.paint(
+        ui.painter(),
+        icon_rect,
+        if active {
+            ui.visuals().hyperlink_color
+        } else {
+            ui.visuals().weak_text_color()
+        },
+    );
+    let text_rect = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 28.0, rect.top()),
+        egui::pos2(rect.right() - 6.0, rect.bottom()),
+    );
+    ui.painter()
+        .with_clip_rect(ui.clip_rect().intersect(text_rect))
+        .text(
+            egui::pos2(text_rect.left(), rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(13.5),
+            if active {
+                ui.visuals().text_color()
+            } else {
+                ui.visuals().weak_text_color()
+            },
+        );
+    response.on_hover_text(label).clicked()
+}
+
+fn column_bounds(rect: Rect) -> [(f32, f32); 4] {
+    let left = rect.left() + 31.0;
+    let kind = (rect.right() - 340.0).max(left + 120.0);
+    let size = (rect.right() - 235.0).max(kind + 68.0);
+    let date = (rect.right() - 135.0).max(size + 62.0);
+    [
+        (left, kind - 8.0),
+        (kind, size - 8.0),
+        (size, date - 8.0),
+        (date, rect.right()),
+    ]
+}
+
+fn paint_fs_columns(
+    ui: &egui::Ui,
+    rect: Rect,
+    labels: [&str; 4],
+    color: Color32,
+    sort: Option<(SortColumn, bool)>,
+) {
+    let cols = [
+        SortColumn::Name,
+        SortColumn::Kind,
+        SortColumn::Size,
+        SortColumn::Modified,
+    ];
+    for ((index, (x, right)), text) in column_bounds(rect).into_iter().enumerate().zip(labels) {
+        if x >= right {
+            continue;
+        }
+        let clip = Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(right, rect.bottom()));
+        let text_color = if index == 0 {
+            color
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let galley = ui.painter().layout_no_wrap(
+            text.to_owned(),
+            egui::FontId::proportional(14.0),
+            text_color,
+        );
+        let text_width = galley.size().x;
+        ui.painter()
+            .with_clip_rect(ui.clip_rect().intersect(clip))
+            .galley(
+                egui::pos2(x, rect.center().y - galley.size().y * 0.5),
+                galley,
+                text_color,
+            );
+        if let Some((active_col, asc)) = sort
+            && active_col == cols[index]
+            && x + text_width + 18.0 <= right
+        {
+            let icon = if asc { Icon::SortUp } else { Icon::Chevron };
+            let icon_rect = Rect::from_center_size(
+                egui::pos2(x + text_width + 10.0, rect.center().y),
+                Vec2::splat(10.0),
+            );
+            icon.paint(ui.painter(), icon_rect, ui.visuals().hyperlink_color);
+        }
+    }
+}
+
+pub(crate) fn is_archive_path(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    matches!(
+        extension.as_str(),
+        "7z" | "zip"
+            | "zipx"
+            | "rar"
+            | "tar"
+            | "gz"
+            | "gzip"
+            | "tgz"
+            | "bz2"
+            | "tbz"
+            | "tbz2"
+            | "xz"
+            | "txz"
+            | "zst"
+            | "tzst"
+            | "cab"
+            | "iso"
+            | "wim"
+            | "esd"
+            | "001"
+            | "arj"
+            | "lzh"
+            | "rpm"
+            | "deb"
+            | "dmg"
+            | "vhd"
+            | "vhdx"
+            | "vmdk"
+            | "squashfs"
+    )
+}
+
+fn home_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        env::var_os("USERPROFILE").map(PathBuf::from)
+    } else {
+        env::var_os("HOME").map(PathBuf::from)
+    }
+}
+
+fn initial_dir() -> PathBuf {
+    if let Some(saved) = settings_dir()
+        .and_then(|root| fs::read_to_string(root.join("last-dir")).ok())
+        .map(|s| PathBuf::from(s.trim()))
+        .filter(|path| path.is_dir())
+    {
+        return saved;
+    }
+    if let Some(home) = home_dir() {
+        let downloads = home.join("Downloads");
+        if downloads.is_dir() {
+            return downloads;
+        }
+        if home.is_dir() {
+            return home;
+        }
+    }
+    env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+}
+
+fn save_last_dir(dir: &Path) {
+    if let Some(root) = settings_dir()
+        && fs::create_dir_all(&root).is_ok()
+    {
+        let _ = fs::write(root.join("last-dir"), dir.to_string_lossy().as_bytes());
+    }
+}
+
+fn normalize_dir(path: &Path) -> PathBuf {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = abs.to_string_lossy();
+    if let Some(stripped) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        abs
+    }
+}
+
+fn breadcrumbs(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut parts = Vec::new();
+    let mut acc = PathBuf::new();
+    for component in dir.components() {
+        acc.push(component.as_os_str());
+        let label = match component {
+            std::path::Component::Prefix(prefix) => {
+                format!("{}\\", prefix.as_os_str().to_string_lossy())
+            }
+            std::path::Component::RootDir => {
+                if cfg!(windows) {
+                    if let Some((last_label, last_path)) = parts.last_mut() {
+                        *last_path = acc.clone();
+                        let _ = last_label;
+                    }
+                    continue;
+                }
+                "/".to_owned()
+            }
+            other => other.as_os_str().to_string_lossy().into_owned(),
+        };
+        parts.push((label, acc.clone()));
+    }
+    if parts.is_empty() {
+        parts.push((dir.display().to_string(), dir.to_path_buf()));
+    }
+    parts
+}
+
+fn quick_places(lang: Lang) -> Vec<(Icon, String, PathBuf)> {
+    let mut list = Vec::new();
+    if let Some(home) = home_dir() {
+        let candidates = [
+            (Icon::Home, lang.home_place(), home.clone()),
+            (Icon::Folder, lang.desktop_place(), home.join("Desktop")),
+            (Icon::Extract, "Downloads", home.join("Downloads")),
+            (Icon::Folder, lang.documents_place(), home.join("Documents")),
+        ];
+        for (icon, label, path) in candidates {
+            if path.is_dir() {
+                list.push((icon, label.to_owned(), path));
+            }
+        }
+    }
+    list
+}
+
+fn drive_label(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    text.strip_suffix('\\').unwrap_or(&text).to_owned()
+}
+
+#[cfg(windows)]
+fn enumerate_drives() -> Vec<PathBuf> {
+    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    (0..26u32)
+        .filter(|bit| mask & (1 << bit) != 0)
+        .map(|bit| {
+            let letter = (b'A' + bit as u8) as char;
+            PathBuf::from(format!("{letter}:\\"))
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn enumerate_drives() -> Vec<PathBuf> {
+    let mut mounts = vec![PathBuf::from("/")];
+    for base in ["/mnt", "/media"] {
+        if let Ok(read) = fs::read_dir(base) {
+            for item in read.flatten() {
+                let path = item.path();
+                if path.is_dir() {
+                    mounts.push(path);
+                }
+            }
+        }
+    }
+    if let Some(user) = env::var_os("USER") {
+        let user_media = PathBuf::from("/run/media").join(user);
+        if let Ok(read) = fs::read_dir(user_media) {
+            for item in read.flatten() {
+                let path = item.path();
+                if path.is_dir() {
+                    mounts.push(path);
+                }
+            }
+        }
+    }
+    mounts
+}
+
+fn format_unix_timestamp(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    // Howard Hinnant's civil-from-days algorithm (UTC).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let y = y + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {hour:02}:{minute:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigates_and_tracks_back_forward_history() {
+        let root = tempfile::tempdir().unwrap();
+        let folder_a = root.path().join("alpha");
+        let folder_b = folder_a.join("beta");
+        fs::create_dir_all(&folder_b).unwrap();
+        fs::write(folder_a.join("sample.zip"), b"pk").unwrap();
+        fs::write(folder_a.join("notes.txt"), b"hello").unwrap();
+
+        let mut browser = FsBrowser::with_dir(root.path().to_path_buf());
+        assert!(!browser.can_go_back());
+        assert!(!browser.can_go_forward());
+
+        browser.navigate(folder_a.clone()).unwrap();
+        assert_eq!(browser.current_dir(), folder_a.as_path());
+        assert!(browser.can_go_back());
+        assert_eq!(browser.rows.len(), 3);
+
+        browser.navigate(folder_b.clone()).unwrap();
+        assert_eq!(browser.current_dir(), folder_b.as_path());
+
+        browser.go_back();
+        assert_eq!(browser.current_dir(), folder_a.as_path());
+        assert!(browser.can_go_forward());
+
+        browser.go_forward();
+        assert_eq!(browser.current_dir(), folder_b.as_path());
+
+        browser.go_up();
+        assert_eq!(browser.current_dir(), folder_a.as_path());
+    }
+
+    #[test]
+    fn resolves_path_input_and_detects_archive_extensions() {
+        assert!(is_archive_path(Path::new("backup.tar.gz")));
+        assert!(is_archive_path(Path::new("game.7z")));
+        assert!(is_archive_path(Path::new("distro.ISO")));
+        assert!(!is_archive_path(Path::new("readme.txt")));
+
+        let root = tempfile::tempdir().unwrap();
+        let sub = root.path().join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let zip = sub.join("bundle.zip");
+        fs::write(&zip, b"zip").unwrap();
+
+        let mut browser = FsBrowser::with_dir(root.path().to_path_buf());
+        assert_eq!(
+            browser
+                .resolve_path_input(&sub.display().to_string())
+                .unwrap(),
+            None
+        );
+        assert_eq!(browser.current_dir(), sub.as_path());
+
+        let opened = browser
+            .resolve_path_input(&format!("\"{}\"", zip.display()))
+            .unwrap();
+        assert_eq!(opened.as_deref(), Some(zip.as_path()));
+        assert!(
+            browser
+                .resolve_path_input("definitely-missing-xyz")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn returns_from_archive_to_parent_folder_and_selects_archive() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("packages");
+        fs::create_dir_all(&folder).unwrap();
+        let archive = folder.join("release.7z");
+        fs::write(&archive, b"7z").unwrap();
+
+        let mut browser = FsBrowser::with_dir(root.path().to_path_buf());
+        browser.return_from_archive(&archive);
+
+        assert_eq!(browser.current_dir(), folder.as_path());
+        assert_eq!(browser.selected_paths(), vec![archive]);
+    }
+}

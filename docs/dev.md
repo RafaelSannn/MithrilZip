@@ -78,13 +78,15 @@ The updater verifies HTTPS downloads using the digest in the official release me
 
 ### Authenticode signing
 
-On a Windows signing machine with the Windows SDK and a trusted code-signing certificate in the current user's certificate store, pass the certificate thumbprint and the issuer's HTTPS RFC 3161 timestamp URL.
+Official releases are compiled exclusively via GitHub Actions from the public repository (see [SECURITY.md](../SECURITY.md) and the **Code Signing & Build Integrity Policy** in [README.md](../README.md)). Current `0.6.x` releases are not yet Authenticode-signed while the repository prepares for open-source signing through the **SignPath Foundation**.
+
+On a Windows signing machine or CI runner with the Windows SDK and a trusted code-signing certificate in the current user's certificate store, pass the certificate thumbprint and the issuer's HTTPS RFC 3161 timestamp URL:
 
 ```powershell
 .\scripts\Empacotar-Windows.ps1 -SigningThumbprint $publisherThumbprint -TimestampUrl $publisherTimestampUrl
 ```
 
-The script signs and verifies the app before packaging. Inno Setup signs the installer and uninstaller. The script verifies the final Setup before writing its checksum. The public release workflow currently runs without a signing identity. Keep the private key on the signing device or with its managed provider. [SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool) · [Inno Setup signing](https://jrsoftware.org/inno-setup/documentation/topic_setup_signtool.htm)
+The script signs and verifies the app before packaging. Inno Setup signs the installer and uninstaller. The script verifies the final Setup before writing its checksum. For external signing flows (such as SignPath Foundation connectors), `-SkipPackage` stages `dist\MithrilZip-v<version>-win-x64` without building the installer yet, and `-SkipBuild` builds the installer and `SHA256SUMS.txt` from the staged payload. When strict Authenticode enforcement is enabled for `0.8.0` via `MITHRILZIP_REQUIRE_AUTHENTICODE=1` and `MITHRILZIP_AUTHENTICODE_PUBLISHER`, the built-in updater validates both a trusted certificate chain (`WinVerifyTrust`) and the publisher subject rather than pinning a static thumbprint. Keep private keys on the signing device or managed signing provider. [SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool) · [Inno Setup signing](https://jrsoftware.org/inno-setup/documentation/topic_setup_signtool.htm)
 
 ### Measure extraction
 

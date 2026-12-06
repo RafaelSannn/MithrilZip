@@ -73,6 +73,94 @@ impl Lang {
         )
     }
 
+    pub fn back(self) -> &'static str {
+        self.text("Voltar", "Back", "Atrás")
+    }
+
+    pub fn forward(self) -> &'static str {
+        self.text("Avançar", "Forward", "Adelante")
+    }
+
+    pub fn refresh(self) -> &'static str {
+        self.text("Atualizar", "Refresh", "Actualizar")
+    }
+
+    pub fn quick_access(self) -> &'static str {
+        self.text("Locais rápidos", "Quick access", "Acceso rápido")
+    }
+
+    pub fn drives(self) -> &'static str {
+        self.text("Unidades", "Drives", "Unidades")
+    }
+
+    pub fn home_place(self) -> &'static str {
+        self.text("Início", "Home", "Inicio")
+    }
+
+    pub fn desktop_place(self) -> &'static str {
+        self.text("Área de Trabalho", "Desktop", "Escritorio")
+    }
+
+    pub fn documents_place(self) -> &'static str {
+        self.text("Documentos", "Documents", "Documentos")
+    }
+
+    pub fn edit_path(self) -> &'static str {
+        self.text("Editar caminho", "Edit path", "Editar ruta")
+    }
+
+    pub fn kind_column(self) -> &'static str {
+        self.text("Tipo", "Type", "Tipo")
+    }
+
+    pub fn folder_kind(self) -> &'static str {
+        self.text("Pasta", "Folder", "Carpeta")
+    }
+
+    pub fn file_kind(self) -> &'static str {
+        self.text("Arquivo", "File", "Archivo")
+    }
+
+    pub fn empty_folder(self) -> &'static str {
+        self.text(
+            "Nenhum item nesta pasta",
+            "No items in this folder",
+            "No hay elementos en esta carpeta",
+        )
+    }
+
+    pub fn create_from_selection(self) -> &'static str {
+        self.text(
+            "Criar arquivo com seleção",
+            "Create archive from selection",
+            "Crear archivo con selección",
+        )
+    }
+
+    pub fn batch_extract_selected(self) -> &'static str {
+        self.text(
+            "Extrair selecionados em lote",
+            "Batch extract selected",
+            "Extraer seleccionados en lote",
+        )
+    }
+
+    pub fn open_in_os(self) -> &'static str {
+        if cfg!(windows) {
+            self.text(
+                "Abrir no Explorador",
+                "Open in Explorer",
+                "Abrir en el Explorador",
+            )
+        } else {
+            self.text(
+                "Abrir no gerenciador de arquivos",
+                "Open in file manager",
+                "Abrir en el gestor de archivos",
+            )
+        }
+    }
+
     fn from_locale(locale: &str) -> Option<Self> {
         let language = locale.trim().split(['-', '_', '.', '@']).next()?;
         if language.eq_ignore_ascii_case("pt") {
@@ -207,5 +295,31 @@ mod tests {
         );
         let unsupported: Vec<_> = "fr-CA\0ja-JP\0\0".encode_utf16().collect();
         assert!(preferred_windows_language(&unsupported).is_none());
+    }
+
+    #[test]
+    fn browser_labels_are_localized_in_all_languages() {
+        for lang in Lang::ALL {
+            for value in [
+                lang.back(),
+                lang.forward(),
+                lang.refresh(),
+                lang.quick_access(),
+                lang.drives(),
+                lang.home_place(),
+                lang.desktop_place(),
+                lang.documents_place(),
+                lang.edit_path(),
+                lang.kind_column(),
+                lang.folder_kind(),
+                lang.file_kind(),
+                lang.empty_folder(),
+                lang.create_from_selection(),
+                lang.batch_extract_selected(),
+                lang.open_in_os(),
+            ] {
+                assert!(!value.trim().is_empty());
+            }
+        }
     }
 }

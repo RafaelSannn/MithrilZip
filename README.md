@@ -65,6 +65,12 @@ Setup offers English, Brazilian Portuguese, and Spanish. Starting with 0.3.4, th
 
 The Linux source build uses an installed 7-Zip CLI. The repository includes a KDE Dolphin service menu. The official installer and selective clipboard workflow target Windows x64. [Linux build and integration instructions](docs/dev.md#linux-and-dolphin)
 
+## Code Signing & Build Integrity Policy
+
+- **Exclusive CI builds:** Official releases are compiled exclusively via GitHub Actions (`.github/workflows/release.yml`) directly from the public source repository. No manually built local binaries are published as official releases.
+- **Checksums and updater checks:** Each release publishes `SHA256SUMS.txt`. The Windows updater verifies HTTPS downloads against the release length and SHA-256 digest before executing Setup. See [SECURITY.md](SECURITY.md) for vulnerability reporting and verification details.
+- **SignPath Foundation status:** This repository is being prepared for free open-source code signing through the **SignPath Foundation**. Releases prior to enrollment approval (including `0.6.x` preview/prep builds) are **not yet Authenticode-signed**; once approved, signing will be executed directly from the verified GitHub Actions workflow and strict publisher-subject verification in the updater is scheduled for activation in `0.8.0`.
+
 ## Credits
 
 RafaelSannn maintains MithrilZip as an independent project. The Rust interface and file-type artwork were developed for this app. [Maintainer profile](https://github.com/RafaelSannn)

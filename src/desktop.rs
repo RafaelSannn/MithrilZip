@@ -1,5 +1,6 @@
 use crate::{
     chrome::{self, ButtonStyle, Icon, Surface, brand},
+    fs_browser::{FsAction, FsBrowser, is_archive_path},
     i18n::Lang,
     platform,
     theme::Theme,
@@ -667,6 +668,7 @@ struct Desktop {
     rows: Vec<usize>,
     selected: BTreeSet<usize>,
     anchor: Option<usize>,
+    fs_browser: FsBrowser,
     launch: Option<Launch>,
     running: Option<Running>,
     batch: Option<BatchQueue>,
@@ -700,6 +702,7 @@ impl Desktop {
             rows: Vec::new(),
             selected: BTreeSet::new(),
             anchor: None,
+            fs_browser: FsBrowser::new(),
             launch: Some(launch),
             running: None,
             batch: None,
@@ -1187,11 +1190,15 @@ impl Desktop {
             "Open archive",
             "Abrir archivo comprimido",
         ));
-        if let Some(folder) = self
-            .archive
-            .as_ref()
-            .and_then(|archive| archive.path.parent())
-        {
+        let folder = if self.archive.is_some() {
+            self.archive
+                .as_ref()
+                .and_then(|archive| archive.path.parent())
+                .map(Path::to_path_buf)
+        } else {
+            Some(self.fs_browser.current_dir().to_path_buf())
+        };
+        if let Some(folder) = folder {
             picker = picker.set_directory(folder);
         }
         if let Some(path) = picker.pick_file() {
@@ -1283,11 +1290,20 @@ impl Desktop {
         if self.sheet.is_some() {
             return;
         }
-        let editing = ctx.memory(|memory| memory.has_focus(egui::Id::new("archive-filter")));
+        let editing = ctx.memory(|memory| {
+            memory.has_focus(egui::Id::new("archive-filter"))
+                || memory.has_focus(egui::Id::new("fs-filter"))
+                || memory.has_focus(egui::Id::new("fs-path-edit"))
+        });
         if consume(Modifiers::COMMAND, Key::O) {
             self.choose_archive(ctx);
         } else if consume(Modifiers::COMMAND, Key::N) {
-            self.sheet = Some(Sheet::Sources(Sources::new(Vec::new(), false)));
+            let paths = if self.archive.is_none() {
+                self.fs_browser.selected_paths()
+            } else {
+                Vec::new()
+            };
+            self.sheet = Some(Sheet::Sources(Sources::new(paths, false)));
         } else if consume(Modifiers::COMMAND, Key::E) {
             self.row_action(ctx, RowAction::Extract);
         } else if !editing
@@ -1296,21 +1312,36 @@ impl Desktop {
         {
             self.row_action(ctx, RowAction::Copy);
         } else if !editing && consume(Modifiers::COMMAND, Key::A) {
-            self.selected = self.rows.iter().copied().collect();
+            if self.archive.is_some() {
+                self.selected = self.rows.iter().copied().collect();
+            } else {
+                self.fs_browser.select_all();
+            }
         } else if !editing && consume(Modifiers::NONE, Key::Delete) {
             self.row_action(ctx, RowAction::Delete);
         } else if consume(Modifiers::ALT, Key::ArrowUp) {
-            self.navigate(archive::parent(&self.folder).to_owned());
-        } else if consume(Modifiers::NONE, Key::F5)
-            && let Some(archive) = &self.archive
-        {
-            self.open_archive(ctx, archive.path.clone(), None, false);
-        } else if !editing
-            && consume(Modifiers::NONE, Key::Enter)
-            && self.selected.len() == 1
-            && let Some(&id) = self.selected.first()
-        {
-            self.row_action(ctx, RowAction::Open(id));
+            if self.archive.is_some() {
+                self.go_up_from_archive();
+            } else {
+                self.fs_browser.go_up();
+            }
+        } else if consume(Modifiers::NONE, Key::F5) {
+            if let Some(archive) = &self.archive {
+                self.open_archive(ctx, archive.path.clone(), None, false);
+            } else {
+                let _ = self.fs_browser.reload();
+            }
+        } else if !editing && consume(Modifiers::NONE, Key::Enter) {
+            if self.archive.is_some()
+                && self.selected.len() == 1
+                && let Some(&id) = self.selected.first()
+            {
+                self.row_action(ctx, RowAction::Open(id));
+            } else if self.archive.is_none()
+                && let Some(action) = self.fs_browser.trigger_selected()
+            {
+                self.handle_fs_action(ctx, action);
+            }
         }
     }
 
@@ -1334,53 +1365,158 @@ impl Desktop {
         }
     }
 
-    fn header(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn go_up_from_archive(&mut self) {
+        if self.folder.is_empty() {
+            if let Some(archive) = self.archive.take() {
+                self.password = None;
+                self.rows.clear();
+                self.selected.clear();
+                self.anchor = None;
+                self.filter.clear();
+                self.fs_browser.return_from_archive(&archive.path);
+                self.status = self.text("Pronto", "Ready", "Listo").into();
+            }
+        } else {
+            self.navigate(archive::parent(&self.folder).to_owned());
+        }
+    }
+
+    fn handle_fs_action(&mut self, ctx: &egui::Context, action: FsAction) {
+        match action {
+            FsAction::OpenArchive(path) => self.open_archive(ctx, path, None, false),
+            FsAction::OpenFile(path) => {
+                if let Err(error) = platform::open(&path) {
+                    self.error(error);
+                }
+            }
+            FsAction::ExtractHere(path) => {
+                self.open_archive(ctx, path, Some(Destination::Here), false)
+            }
+            FsAction::ExtractTo(path) => {
+                self.open_archive(ctx, path, Some(Destination::Chosen), false)
+            }
+            FsAction::TestArchive(path) => self.open_archive(ctx, path, None, true),
+            FsAction::HashArchive(path) => self.start(ctx, Task::Hash(path), None),
+            FsAction::BatchExtract(paths) => {
+                self.sheet = Some(Sheet::Batch(BatchRequest::new(paths)));
+            }
+            FsAction::CreateArchive(paths) => {
+                self.sheet = Some(Sheet::Sources(Sources::new(paths, false)));
+            }
+            FsAction::RevealInOs(path) => {
+                if let Err(error) = platform::open(&path) {
+                    self.error(error);
+                }
+            }
+        }
+    }
+
+    fn header(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+    ) -> (Option<egui::Rect>, Vec<egui::Rect>) {
         let idle = self.running.is_none();
-        let compact = ui.available_width() < 990.0;
+        let compact = ui.available_width() < 1020.0;
         let utility = if compact {
             ButtonStyle::Compact
         } else {
             ButtonStyle::Plain
         };
+        let mut interactive = Vec::with_capacity(10);
+        #[cfg(windows)]
+        let mut maximize_rect = None;
+        #[cfg(not(windows))]
+        let maximize_rect: Option<egui::Rect> = None;
+        let context_title = self
+            .archive
+            .as_ref()
+            .map(|archive| file_name(&archive.path))
+            .unwrap_or_else(|| file_name(self.fs_browser.current_dir()));
+
         ui.horizontal(|ui| {
-            brand(ui, 37.0);
+            brand(ui, 32.0);
             ui.label(
                 RichText::new("MithrilZip")
-                    .size(22.0)
+                    .size(19.0)
                     .strong()
                     .color(ui.visuals().hyperlink_color),
             );
+            if !context_title.is_empty() && ui.available_width() > 680.0 {
+                ui.label(RichText::new("·").color(ui.visuals().weak_text_color()));
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(context_title)
+                            .size(13.0)
+                            .color(ui.visuals().weak_text_color()),
+                    )
+                    .truncate()
+                    .selectable(false),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if chrome::action(
+                #[cfg(windows)]
+                {
+                    let (controls, maximize) = chrome::window_controls(
+                        ui,
+                        self.lang,
+                        self.window_chrome
+                            .as_ref()
+                            .map(|window| window.maximize_state()),
+                    );
+                    interactive.extend(controls);
+                    maximize_rect = maximize;
+                    ui.add_space(6.0);
+                }
+                let open_btn = chrome::action(
                     ui,
                     Icon::Open,
                     self.text("Abrir arquivo", "Open archive", "Abrir archivo"),
                     idle,
                     ButtonStyle::Primary,
                 )
-                .on_hover_text("Ctrl+O")
-                .clicked()
-                {
+                .on_hover_text("Ctrl+O");
+                interactive.push(open_btn.rect);
+                if open_btn.clicked() {
                     self.choose_archive(ctx);
                 }
-                if chrome::action(
+
+                let create_btn = chrome::action(
                     ui,
                     Icon::New,
                     self.text("Criar arquivo", "Create archive", "Crear archivo"),
                     idle,
                     ButtonStyle::Plain,
                 )
-                .on_hover_text("Ctrl+N")
-                .clicked()
-                {
-                    self.sheet = Some(Sheet::Sources(Sources::new(Vec::new(), false)));
+                .on_hover_text("Ctrl+N");
+                interactive.push(create_btn.rect);
+                if create_btn.clicked() {
+                    let paths = if self.archive.is_none() {
+                        self.fs_browser.selected_paths()
+                    } else {
+                        Vec::new()
+                    };
+                    self.sheet = Some(Sheet::Sources(Sources::new(paths, false)));
                 }
+
                 let batch_label = self.text("Extrair em lote", "Batch extract", "Extraer en lote");
-                if chrome::action(ui, Icon::Stack, batch_label, idle, ButtonStyle::Plain).clicked()
-                    && let Some(paths) = rfd::FileDialog::new().set_title(batch_label).pick_files()
-                {
-                    self.sheet = Some(Sheet::Batch(BatchRequest::new(paths)));
+                let batch_btn = chrome::action(ui, Icon::Stack, batch_label, idle, utility);
+                interactive.push(batch_btn.rect);
+                if batch_btn.clicked() {
+                    let selected_archives = if self.archive.is_none() {
+                        self.fs_browser.selected_archives()
+                    } else {
+                        Vec::new()
+                    };
+                    if selected_archives.len() >= 2 {
+                        self.sheet = Some(Sheet::Batch(BatchRequest::new(selected_archives)));
+                    } else if let Some(paths) =
+                        rfd::FileDialog::new().set_title(batch_label).pick_files()
+                    {
+                        self.sheet = Some(Sheet::Batch(BatchRequest::new(paths)));
+                    }
                 }
+
                 let previous = self.language_preference;
                 let automatic = self.text("Do sistema", "System language", "Del sistema");
                 let language = chrome::action(
@@ -1391,6 +1527,7 @@ impl Desktop {
                     ButtonStyle::Dropdown,
                 )
                 .on_hover_text(self.text("Idioma", "Language", "Idioma"));
+                interactive.push(language.rect);
                 chrome::popup(ui, &language, |ui| {
                     ui.set_min_width(148.0);
                     if ui
@@ -1417,10 +1554,13 @@ impl Desktop {
                     Lang::save_preference(self.language_preference);
                     self.status = self.text("Pronto", "Ready", "Listo").into();
                 }
+
                 #[cfg(windows)]
                 if idle && let Some(updater) = &mut self.updater {
-                    updater.ui(ui, ctx, self.lang, utility);
+                    let update_btn = updater.ui(ui, ctx, self.lang, utility);
+                    interactive.push(update_btn.rect);
                 }
+
                 let settings = chrome::action(
                     ui,
                     Icon::Settings,
@@ -1428,6 +1568,7 @@ impl Desktop {
                     true,
                     utility,
                 );
+                interactive.push(settings.rect);
                 chrome::popup(ui, &settings, |ui| {
                     self.performance_menu(ui, ctx);
                     chrome::submenu(ui, self.text("Tema", "Theme", "Tema"), |ui| {
@@ -1471,8 +1612,28 @@ impl Desktop {
                         self.sheet = Some(Sheet::About);
                     }
                 });
+
+                #[cfg(windows)]
+                if self.window_chrome.is_none() {
+                    let free = ui.available_rect_before_wrap();
+                    if free.width() > 8.0 {
+                        let drag = ui.interact(
+                            free,
+                            ui.id().with("header-drag-fallback"),
+                            egui::Sense::click_and_drag(),
+                        );
+                        if drag.double_clicked() {
+                            let maximized =
+                                ui.input(|input| input.viewport().maximized.unwrap_or(false));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                        } else if drag.drag_started() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+                    }
+                }
             });
         });
+        (maximize_rect, interactive)
     }
 
     fn performance_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -1698,13 +1859,13 @@ impl Desktop {
                 ui,
                 Icon::Up,
                 self.text("Pasta superior", "Parent folder", "Carpeta superior"),
-                !self.folder.is_empty(),
+                true,
                 ButtonStyle::Compact,
             )
             .on_hover_text("Alt+↑")
             .clicked()
             {
-                self.navigate(archive::parent(&self.folder).to_owned());
+                self.go_up_from_archive();
             }
             let search_width = (ui.available_width() * 0.34).clamp(152.0, 216.0);
             let path_width =
@@ -1934,69 +2095,15 @@ impl Desktop {
         }
     }
 
-    fn empty(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let dragging = ctx.input(|input| !input.raw.hovered_files.is_empty());
-        let theme = Theme::current(ui);
-        let slot = ui.painter().add(egui::Shape::Noop);
-        let surface = egui::Frame::new().inner_margin(12).show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            ui.vertical_centered(|ui| {
-                ui.add_space(((ui.available_height() - 214.0) / 2.0).max(14.0));
-                brand(ui, 78.0);
-                ui.add_space(18.0);
-                ui.label(
-                    RichText::new(self.text(
-                        "Abra um arquivo compactado",
-                        "Open an archive",
-                        "Abre un archivo comprimido",
-                    ))
-                    .size(29.0)
-                    .strong()
-                    .color(theme.heading_color()),
-                );
-                ui.add_space(5.0);
-                ui.label(
-                    RichText::new(self.text(
-                        "Arraste um arquivo compactado até aqui ou escolha no computador.",
-                        "Drop an archive here or choose one from your computer.",
-                        "Arrastra un archivo aquí o elige uno de tu equipo.",
-                    ))
-                    .color(ui.visuals().weak_text_color()),
-                );
-                ui.add_space(18.0);
-                if chrome::action(
-                    ui,
-                    Icon::Open,
-                    self.text("Escolher arquivo", "Choose a file", "Elegir archivo"),
-                    true,
-                    ButtonStyle::Primary,
-                )
-                .on_hover_text("Ctrl+O")
-                .clicked()
-                {
-                    self.choose_archive(ctx);
-                }
-            });
-        });
-        let rect = surface.response.rect;
-        ui.painter().set(
-            slot,
-            chrome::surface_shape(ui.painter(), rect, 18, theme, Surface::Card),
-        );
-        if dragging {
-            ui.painter().rect_stroke(
-                rect,
-                18,
-                egui::Stroke::new(1.5_f32, ui.visuals().hyperlink_color),
-                egui::StrokeKind::Inside,
-            );
-        }
-    }
-
     fn footer(&mut self, ui: &mut egui::Ui) {
+        let selected_count = if self.archive.is_some() {
+            self.selected.len()
+        } else {
+            self.fs_browser.selected_count()
+        };
         ui.horizontal(|ui| {
             ui.label(RichText::new(&self.status).color(ui.visuals().weak_text_color()));
-            if !self.selected.is_empty() {
+            if selected_count > 0 {
                 let border = match Theme::current(ui) {
                     Theme::SolarizedDark => egui::Stroke::new(1.0_f32, crate::theme::rgb(0x586e75)),
                     Theme::PaulTolMuted => egui::Stroke::new(1.0_f32, crate::theme::rgb(0xaa4499)),
@@ -2009,8 +2116,7 @@ impl Desktop {
                     .inner_margin(egui::Margin::symmetric(8, 3))
                     .show(ui, |ui| {
                         ui.label(format!(
-                            "{} {}",
-                            self.selected.len(),
+                            "{selected_count} {}",
                             self.text("na seleção", "selected", "en la selección")
                         ));
                     });
@@ -2834,32 +2940,13 @@ impl eframe::App for Desktop {
         let theme = Theme::current(ui);
         let panel_separator = !theme.is_glass();
         #[cfg(windows)]
-        {
-            if self.window_chrome.is_none() {
-                chrome::resize_fallback(ui, ui.max_rect());
-            }
-            egui::Panel::top("title-bar")
-                .show_separator_line(panel_separator)
-                .frame(egui::Frame::NONE)
-                .show_inside(ui, |ui| {
-                    let title = self
-                        .archive
-                        .as_ref()
-                        .map(|archive| file_name(&archive.path));
-                    chrome::title_bar(
-                        ui,
-                        title.as_deref().unwrap_or("MithrilZip"),
-                        self.lang,
-                        self.window_chrome
-                            .as_ref()
-                            .map(|window| window.maximize_state()),
-                    );
-                });
+        if self.window_chrome.is_none() {
+            chrome::resize_fallback(ui, ui.max_rect());
         }
         let header_slot = ui.painter().add(egui::Shape::Noop);
         let header = egui::Panel::top("header")
-            .show_separator_line(panel_separator)
-            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 13)))
+            .show_separator_line(false)
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 10)))
             .show_inside(ui, |ui| self.header(ui, &ctx));
         ui.painter().set(
             header_slot,
@@ -2871,10 +2958,21 @@ impl eframe::App for Desktop {
                 Surface::Header,
             ),
         );
+        #[cfg(windows)]
+        if let Some(window_chrome) = &self.window_chrome {
+            let (maximize_rect, interactive_rects) = header.inner;
+            let blocked = egui::Popup::is_any_open(&ctx) || self.sheet.is_some();
+            window_chrome.update_header(
+                header.response.rect.bottom(),
+                maximize_rect,
+                interactive_rects,
+                blocked,
+            );
+        }
         if self.archive.is_some() {
             egui::Panel::top("toolbar")
-                .show_separator_line(panel_separator)
-                .frame(bar(ui, 7))
+                .show_separator_line(false)
+                .frame(bar(ui, 6))
                 .show_inside(ui, |ui| {
                     ui.add_enabled_ui(self.running.is_none(), |ui| self.toolbar(ui, &ctx));
                 });
@@ -2923,8 +3021,8 @@ impl eframe::App for Desktop {
                             list,
                             chrome::surface_shape(ui.painter(), rect, 17, theme, Surface::List),
                         );
-                    } else {
-                        self.empty(ui, &ctx);
+                    } else if let Some(action) = self.fs_browser.ui(ui, &ctx, self.lang, theme) {
+                        self.handle_fs_action(&ctx, action);
                     }
                 });
             });
@@ -3042,44 +3140,6 @@ fn load_sha256(path: &Path, file: &str) -> Option<String> {
         (is_sha256(hash) && same).then(|| hash.to_owned())
     })
 }
-fn is_archive_path(path: &Path) -> bool {
-    let extension = path
-        .extension()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_ascii_lowercase();
-    matches!(
-        extension.as_str(),
-        "7z" | "zip"
-            | "zipx"
-            | "rar"
-            | "tar"
-            | "gz"
-            | "gzip"
-            | "tgz"
-            | "bz2"
-            | "tbz"
-            | "tbz2"
-            | "xz"
-            | "txz"
-            | "zst"
-            | "tzst"
-            | "cab"
-            | "iso"
-            | "wim"
-            | "esd"
-            | "001"
-            | "arj"
-            | "lzh"
-            | "rpm"
-            | "deb"
-            | "dmg"
-            | "vhd"
-            | "vhdx"
-            | "vmdk"
-            | "squashfs"
-    )
-}
 fn executable(name: &str) -> bool {
     let extension = Path::new(name)
         .extension()
@@ -3113,7 +3173,8 @@ fn executable(name: &str) -> bool {
             | "wsh"
     )
 }
-fn size_text(bytes: u64) -> String {
+
+pub(crate) fn size_text(bytes: u64) -> String {
     let units = ["B", "KiB", "MiB", "GiB", "TiB"];
     let mut size = bytes as f64;
     let mut unit = 0;

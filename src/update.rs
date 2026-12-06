@@ -11,8 +11,8 @@ use std::{
     env,
     fs::{self, File},
     io::{self, Read, Write},
-    os::windows::process::CommandExt,
-    path::PathBuf,
+    os::windows::{ffi::OsStrExt, process::CommandExt},
+    path::{Path, PathBuf},
     process::{self, Command},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
@@ -25,6 +25,40 @@ use windows_sys::{Win32::System::Threading::CreateMutexW, w};
 const SETUP: &str = "MithrilZip-Setup-win-x64.exe";
 const MAX_SETUP: u64 = 64 * 1024 * 1024;
 const AUTO_CLOSE_DELAY: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AuthenticityPolicy {
+    Disabled,
+    Publisher(&'static str),
+}
+
+impl AuthenticityPolicy {
+    fn configured() -> Self {
+        Self::from_env_values(
+            option_env!("MITHRILZIP_REQUIRE_AUTHENTICODE"),
+            option_env!("MITHRILZIP_AUTHENTICODE_PUBLISHER"),
+        )
+    }
+
+    // Strict Authenticode enforcement activates in 0.8.0 once SignPath signing is enabled.
+    // Leaving it off unless opted in avoids blocking upgrades from unsigned 0.6.x releases.
+    fn from_env_values(require: Option<&str>, publisher: Option<&'static str>) -> Self {
+        let enabled = require.is_some_and(|v| {
+            let trimmed = v.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        });
+        match (enabled, publisher.map(str::trim).filter(|s| !s.is_empty())) {
+            (true, Some(subject)) => Self::Publisher(subject),
+            _ => Self::Disabled,
+        }
+    }
+}
+
+fn matches_publisher(subject: &str, expected: &str) -> bool {
+    let subject = subject.trim();
+    let expected = expected.trim();
+    !expected.is_empty() && subject.eq_ignore_ascii_case(expected)
+}
 
 fn installation() -> Option<PathBuf> {
     let dir = env::current_exe().ok()?.parent()?.to_path_buf();
@@ -164,11 +198,14 @@ fn fetch(repo: &str) -> Check {
         return Ok(None);
     };
     let stage = platform::staging("update").map_err(|e| e.to_string())?;
+    let staged_path = stage.path().join(SETUP);
     let mut download = agent.get(&next.url).call().map_err(|e| e.to_string())?;
-    let mut output = File::create_new(stage.path().join(SETUP)).map_err(|e| e.to_string())?;
+    let mut output = File::create_new(&staged_path).map_err(|e| e.to_string())?;
     verify_stream(download.body_mut().as_reader(), &mut output, &next)
         .map_err(|e| e.to_string())?;
     output.sync_all().map_err(|e| e.to_string())?;
+    verify_authenticode(&staged_path, AuthenticityPolicy::configured())
+        .map_err(|e| e.to_string())?;
     Ok(Some(Pending {
         candidate: next,
         files: stage,
@@ -201,6 +238,183 @@ fn verify_stream(
         ));
     }
     Ok(())
+}
+
+// Verifies trusted OS chain + signer publisher subject (never a pinned thumbprint, so renewals work).
+fn verify_authenticode(path: &Path, policy: AuthenticityPolicy) -> io::Result<()> {
+    let AuthenticityPolicy::Publisher(expected_publisher) = policy else {
+        return Ok(());
+    };
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        Security::{
+            Cryptography::{
+                CERT_FIND_SUBJECT_CERT, CERT_INFO, CERT_NAME_SIMPLE_DISPLAY_TYPE,
+                CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED, CERT_QUERY_FORMAT_FLAG_BINARY,
+                CERT_QUERY_OBJECT_FILE, CMSG_SIGNER_INFO, CMSG_SIGNER_INFO_PARAM, CertCloseStore,
+                CertFindCertificateInStore, CertFreeCertificateContext, CertGetNameStringW,
+                CryptMsgClose, CryptMsgGetParam, CryptQueryObject, HCERTSTORE, PKCS_7_ASN_ENCODING,
+                X509_ASN_ENCODING,
+            },
+            WinTrust::{
+                WINTRUST_ACTION_GENERIC_VERIFY_V2, WINTRUST_DATA, WINTRUST_DATA_0,
+                WINTRUST_FILE_INFO, WTD_CHOICE_FILE, WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE,
+                WTD_STATEACTION_VERIFY, WTD_UI_NONE, WinVerifyTrust,
+            },
+        },
+    };
+
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut file_info = WINTRUST_FILE_INFO {
+        cbStruct: size_of::<WINTRUST_FILE_INFO>() as u32,
+        pcwszFilePath: wide.as_ptr(),
+        hFile: std::ptr::null_mut(),
+        pgKnownSubject: std::ptr::null_mut(),
+    };
+    let mut trust_data = WINTRUST_DATA {
+        cbStruct: size_of::<WINTRUST_DATA>() as u32,
+        pPolicyCallbackData: std::ptr::null_mut(),
+        pSIPClientData: std::ptr::null_mut(),
+        dwUIChoice: WTD_UI_NONE,
+        fdwRevocationChecks: WTD_REVOKE_WHOLECHAIN,
+        dwUnionChoice: WTD_CHOICE_FILE,
+        Anonymous: WINTRUST_DATA_0 {
+            pFile: &mut file_info,
+        },
+        dwStateAction: WTD_STATEACTION_VERIFY,
+        hWVTStateData: std::ptr::null_mut(),
+        pwszURLReference: std::ptr::null_mut(),
+        dwProvFlags: 0,
+        dwUIContext: 0,
+        pSignatureSettings: std::ptr::null_mut(),
+    };
+    let mut action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    let status = unsafe {
+        WinVerifyTrust(
+            INVALID_HANDLE_VALUE,
+            &mut action,
+            std::ptr::from_mut(&mut trust_data).cast(),
+        )
+    };
+    trust_data.dwStateAction = WTD_STATEACTION_CLOSE;
+    unsafe {
+        WinVerifyTrust(
+            INVALID_HANDLE_VALUE,
+            &mut action,
+            std::ptr::from_mut(&mut trust_data).cast(),
+        );
+    }
+    if status != 0 {
+        return Err(io::Error::other(format!(
+            "Authenticode signature verification failed (0x{:08x})",
+            status as u32
+        )));
+    }
+
+    let mut store: HCERTSTORE = std::ptr::null_mut();
+    let mut msg: *mut core::ffi::c_void = std::ptr::null_mut();
+    let mut encoding = 0u32;
+    let ok = unsafe {
+        CryptQueryObject(
+            CERT_QUERY_OBJECT_FILE,
+            wide.as_ptr().cast(),
+            CERT_QUERY_CONTENT_FLAG_PKCS7_SIGNED_EMBED,
+            CERT_QUERY_FORMAT_FLAG_BINARY,
+            0,
+            &mut encoding,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut store,
+            &mut msg,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::other(
+            "Could not read embedded Authenticode signer",
+        ));
+    }
+
+    let check = (|| -> io::Result<()> {
+        let mut signer_len = 0u32;
+        if unsafe {
+            CryptMsgGetParam(
+                msg,
+                CMSG_SIGNER_INFO_PARAM,
+                0,
+                std::ptr::null_mut(),
+                &mut signer_len,
+            )
+        } == 0
+            || signer_len < size_of::<CMSG_SIGNER_INFO>() as u32
+        {
+            return Err(io::Error::other("Missing Authenticode signer info"));
+        }
+        let mut buf = vec![0u8; signer_len as usize];
+        if unsafe {
+            CryptMsgGetParam(
+                msg,
+                CMSG_SIGNER_INFO_PARAM,
+                0,
+                buf.as_mut_ptr().cast(),
+                &mut signer_len,
+            )
+        } == 0
+        {
+            return Err(io::Error::other("Failed to read Authenticode signer info"));
+        }
+        let signer = unsafe { &*(buf.as_ptr().cast::<CMSG_SIGNER_INFO>()) };
+        let cert_id = CERT_INFO {
+            Issuer: signer.Issuer,
+            SerialNumber: signer.SerialNumber,
+            ..unsafe { core::mem::zeroed() }
+        };
+        let cert = unsafe {
+            CertFindCertificateInStore(
+                store,
+                X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+                0,
+                CERT_FIND_SUBJECT_CERT,
+                std::ptr::from_ref(&cert_id).cast(),
+                std::ptr::null(),
+            )
+        };
+        if cert.is_null() {
+            return Err(io::Error::other("Signer certificate missing from store"));
+        }
+        let mut name_buf = [0u16; 256];
+        let chars = unsafe {
+            CertGetNameStringW(
+                cert,
+                CERT_NAME_SIMPLE_DISPLAY_TYPE,
+                0,
+                std::ptr::null(),
+                name_buf.as_mut_ptr(),
+                name_buf.len() as u32,
+            )
+        };
+        unsafe { CertFreeCertificateContext(cert) };
+        if chars <= 1 {
+            return Err(io::Error::other(
+                "Signer certificate has no display subject",
+            ));
+        }
+        let subject = String::from_utf16_lossy(&name_buf[..(chars as usize - 1)]);
+        if !matches_publisher(&subject, expected_publisher) {
+            return Err(io::Error::other(format!(
+                "Unexpected Authenticode publisher: {subject}"
+            )));
+        }
+        Ok(())
+    })();
+
+    if !msg.is_null() {
+        unsafe { CryptMsgClose(msg) };
+    }
+    if !store.is_null() {
+        unsafe { CertCloseStore(store, 0) };
+    }
+    check
 }
 
 #[derive(Default)]
@@ -248,7 +462,13 @@ impl Updater {
         });
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, lang: Lang, style: ButtonStyle) {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        lang: Lang,
+        style: ButtonStyle,
+    ) -> egui::Response {
         let t = |pt, en, es| lang.text(pt, en, es);
         let active = !self.disabled.exists();
         if active && matches!(self.state, State::Idle) {
@@ -350,6 +570,7 @@ impl Updater {
                 _ => {}
             }
         });
+        button
     }
 
     pub(crate) fn close_to_update(&mut self, ctx: &egui::Context, idle: bool) {
@@ -393,8 +614,9 @@ impl Updater {
             unreachable!("pending installation");
         };
         let path = pending.files.path().join(SETUP);
-        if let Err(error) =
-            File::open(&path).and_then(|file| verify_stream(file, io::sink(), &pending.candidate))
+        if let Err(error) = File::open(&path)
+            .and_then(|file| verify_stream(file, io::sink(), &pending.candidate))
+            .and_then(|()| verify_authenticode(&path, AuthenticityPolicy::configured()))
         {
             self.state = State::Failed(error.to_string());
             return false;
@@ -488,6 +710,34 @@ mod tests {
         assert!(verify_stream(&b"abcd"[..], io::sink(), &archive).is_err());
         archive.size = 4;
         assert!(verify_stream(&b"abc"[..], io::sink(), &archive).is_err());
+    }
+
+    #[test]
+    fn authenticity_policy_requires_opt_in_and_validates_publisher_subject() {
+        assert_eq!(
+            AuthenticityPolicy::from_env_values(None, Some("SignPath Foundation")),
+            AuthenticityPolicy::Disabled
+        );
+        assert_eq!(
+            AuthenticityPolicy::from_env_values(Some("0"), Some("SignPath Foundation")),
+            AuthenticityPolicy::Disabled
+        );
+        assert_eq!(
+            AuthenticityPolicy::from_env_values(Some("1"), None),
+            AuthenticityPolicy::Disabled
+        );
+        assert_eq!(
+            AuthenticityPolicy::from_env_values(Some("1"), Some("SignPath Foundation")),
+            AuthenticityPolicy::Publisher("SignPath Foundation")
+        );
+        assert!(matches_publisher(
+            "SignPath Foundation",
+            "signpath foundation"
+        ));
+        assert!(!matches_publisher("Other Publisher", "SignPath Foundation"));
+        assert!(
+            verify_authenticode(Path::new("unsigned.exe"), AuthenticityPolicy::Disabled).is_ok()
+        );
     }
 
     #[test]

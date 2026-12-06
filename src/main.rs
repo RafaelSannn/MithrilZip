@@ -4,6 +4,7 @@ mod chrome;
 #[cfg(windows)]
 mod clipboard;
 mod desktop;
+mod fs_browser;
 mod i18n;
 #[cfg(windows)]
 mod paste_progress;

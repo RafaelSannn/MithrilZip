@@ -6,7 +6,8 @@ param(
     [ValidatePattern('^[0-9A-Fa-f]{40}$')][string]$SigningThumbprint,
     [uri]$TimestampUrl,
     [string]$SignTool = 'signtool.exe',
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$SkipPackage
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,6 +50,10 @@ try {
         Copy-Item -LiteralPath (Join-Path '.tools\7zip' $file) -Destination $engine -Force
     }
     if (Test-Path -LiteralPath 'docs\index.html') { Copy-Item -LiteralPath 'docs' -Destination $package -Recurse -Force }
+    if ($SkipPackage) {
+        Get-Item -LiteralPath $package
+        return
+    }
     $compiler = Join-Path $root '.tools\inno\ISCC.exe'
     if (!(Test-Path -LiteralPath $compiler)) { throw 'Run scripts/Preparar-InnoSetup.ps1 before packaging.' }
     $payload = (Resolve-Path -LiteralPath $package).Path

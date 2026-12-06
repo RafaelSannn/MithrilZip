@@ -1,6 +1,9 @@
 use eframe::egui;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::ScreenToClient,
@@ -16,13 +19,16 @@ use windows_sys::Win32::{
     },
 };
 
-pub(crate) const HEIGHT: f32 = 34.0;
-pub(crate) const BUTTON_WIDTH: f32 = 44.0;
+pub(crate) const CAPTION_BUTTON_SIZE: egui::Vec2 = egui::vec2(38.0, 34.0);
 pub(crate) const INSET: f32 = 5.0;
 
 pub(crate) struct WindowChrome {
     ctx: egui::Context,
     scale: Cell<f32>,
+    header_bottom: Cell<f32>,
+    maximize_rect: Cell<Option<egui::Rect>>,
+    interactive_rects: RefCell<Vec<egui::Rect>>,
+    blocked: Cell<bool>,
     maximize_hovered: Cell<bool>,
     maximize_pressed: Cell<bool>,
 }
@@ -35,6 +41,10 @@ impl WindowChrome {
         let state = Rc::new(Self {
             ctx: cc.egui_ctx.clone(),
             scale: Cell::new(cc.egui_ctx.pixels_per_point()),
+            header_bottom: Cell::new(0.0),
+            maximize_rect: Cell::new(None),
+            interactive_rects: RefCell::new(Vec::new()),
+            blocked: Cell::new(false),
             maximize_hovered: Cell::new(false),
             maximize_pressed: Cell::new(false),
         });
@@ -58,6 +68,22 @@ impl WindowChrome {
     pub(crate) fn maximize_state(&self) -> (bool, bool) {
         self.scale.set(self.ctx.pixels_per_point());
         (self.maximize_hovered.get(), self.maximize_pressed.get())
+    }
+
+    pub(crate) fn update_header(
+        &self,
+        header_bottom: f32,
+        maximize_rect: Option<egui::Rect>,
+        interactive_rects: Vec<egui::Rect>,
+        blocked: bool,
+    ) {
+        self.scale.set(self.ctx.pixels_per_point());
+        self.header_bottom.set(header_bottom);
+        self.maximize_rect.set(maximize_rect);
+        self.blocked.set(blocked);
+        if let Ok(mut rects) = self.interactive_rects.try_borrow_mut() {
+            *rects = interactive_rects;
+        }
     }
 }
 
@@ -89,13 +115,18 @@ unsafe extern "system" fn window_proc(
             if unsafe {
                 ScreenToClient(hwnd, &mut point) != 0 && GetClientRect(hwnd, &mut bounds) != 0
             } {
-                let scale = state.scale.get();
+                let scale = state.scale.get().max(0.1);
+                let rects = state.interactive_rects.try_borrow().ok();
                 if let Some(hit) = hit_test(
                     (bounds.right - bounds.left) as f32 / scale,
                     (bounds.bottom - bounds.top) as f32 / scale,
                     point.x as f32 / scale,
                     point.y as f32 / scale,
                     unsafe { IsZoomed(hwnd) } != 0,
+                    state.header_bottom.get(),
+                    state.maximize_rect.get(),
+                    rects.as_deref().map_or(&[][..], Vec::as_slice),
+                    state.blocked.get(),
                 ) {
                     return hit as LRESULT;
                 }
@@ -143,7 +174,18 @@ unsafe extern "system" fn window_proc(
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
-fn hit_test(width: f32, height: f32, x: f32, y: f32, maximized: bool) -> Option<u32> {
+#[allow(clippy::too_many_arguments)]
+fn hit_test(
+    width: f32,
+    height: f32,
+    x: f32,
+    y: f32,
+    maximized: bool,
+    header_bottom: f32,
+    maximize_rect: Option<egui::Rect>,
+    interactive_rects: &[egui::Rect],
+    blocked: bool,
+) -> Option<u32> {
     if x < 0.0 || x >= width || y < 0.0 || y >= height {
         return None;
     }
@@ -170,29 +212,54 @@ fn hit_test(width: f32, height: f32, x: f32, y: f32, maximized: bool) -> Option<
             _ => {}
         }
     }
-    if !(INSET..HEIGHT - INSET).contains(&y) {
+    if blocked || y >= header_bottom {
         return None;
     }
-    let edge = width - INSET;
-    if x < edge - 3.0 * BUTTON_WIDTH {
-        Some(HTCAPTION)
-    } else if (edge - 2.0 * BUTTON_WIDTH..edge - BUTTON_WIDTH).contains(&x) {
-        Some(HTMAXBUTTON)
-    } else {
-        None
+    let point = egui::pos2(x, y);
+    if maximize_rect.is_some_and(|rect| rect.contains(point)) {
+        return Some(HTMAXBUTTON);
     }
+    if interactive_rects.iter().any(|rect| rect.contains(point)) {
+        return None;
+    }
+    Some(HTCAPTION)
 }
 
 #[cfg(test)]
 #[test]
 fn caption_and_resize_regions_keep_other_buttons_clickable() {
-    let region = |x, y, maximized| hit_test(860.0, 505.0, x, y, maximized);
-    assert_eq!(region(200.0, 17.0, false), Some(HTCAPTION));
-    assert_eq!(region(786.0, 17.0, true), Some(HTMAXBUTTON));
-    assert_eq!(region(743.0, 17.0, false), None);
-    assert_eq!(region(835.0, 17.0, false), None);
-    assert_eq!(region(2.0, 2.0, false), Some(HTTOPLEFT));
-    assert_eq!(region(858.0, 500.0, false), Some(HTBOTTOMRIGHT));
-    assert_eq!(region(858.0, 500.0, true), None);
-    assert_eq!(region(400.0, 250.0, false), None);
+    let header_bottom = 58.0;
+    let max_rect = egui::Rect::from_min_size(egui::pos2(970.0, 12.0), CAPTION_BUTTON_SIZE);
+    let interactive = [
+        egui::Rect::from_min_size(egui::pos2(520.0, 12.0), egui::vec2(110.0, 34.0)),
+        egui::Rect::from_min_size(egui::pos2(640.0, 12.0), egui::vec2(86.0, 34.0)),
+        egui::Rect::from_min_size(egui::pos2(932.0, 12.0), CAPTION_BUTTON_SIZE),
+        egui::Rect::from_min_size(egui::pos2(1008.0, 12.0), CAPTION_BUTTON_SIZE),
+    ];
+    let region = |x, y, maximized, blocked| {
+        hit_test(
+            1060.0,
+            675.0,
+            x,
+            y,
+            maximized,
+            header_bottom,
+            Some(max_rect),
+            &interactive,
+            blocked,
+        )
+    };
+    assert_eq!(region(240.0, 26.0, false, false), Some(HTCAPTION));
+    assert_eq!(region(800.0, 26.0, false, false), Some(HTCAPTION));
+    assert_eq!(region(560.0, 26.0, false, false), None);
+    assert_eq!(region(670.0, 26.0, false, false), None);
+    assert_eq!(region(950.0, 26.0, false, false), None);
+    assert_eq!(region(985.0, 26.0, true, false), Some(HTMAXBUTTON));
+    assert_eq!(region(1025.0, 26.0, false, false), None);
+    assert_eq!(region(240.0, 26.0, false, true), None);
+    assert_eq!(region(2.0, 2.0, false, false), Some(HTTOPLEFT));
+    assert_eq!(region(500.0, 2.0, false, false), Some(HTTOP));
+    assert_eq!(region(1058.0, 672.0, false, false), Some(HTBOTTOMRIGHT));
+    assert_eq!(region(1058.0, 672.0, true, false), None);
+    assert_eq!(region(400.0, 250.0, false, false), None);
 }
