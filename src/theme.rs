@@ -664,23 +664,39 @@ mod tests {
             Theme::from_key("okabe-ito-protanopia"),
             Some(Theme::CyberpunkProtanopia)
         );
-        for (theme, key, label) in [
-            (Theme::SolarizedDark, "solarized-dark", "Solarized Dark"),
+        for (theme, key, labels) in [
+            (
+                Theme::SolarizedDark,
+                "solarized-dark",
+                ["Solarized Dark"; 3],
+            ),
             (
                 Theme::CyberpunkProtanopia,
                 "cyberpunk-protanopia",
-                "Cyberpunk (Protanopia Comfort)",
+                [
+                    "Cyberpunk (Conforto Protanopia)",
+                    "Cyberpunk (Protanopia Comfort)",
+                    "Cyberpunk (Confort Protanopia)",
+                ],
             ),
             (
                 Theme::ArcaneProtanopia,
                 "arcane-protanopia",
-                "Arcane (Protanopia Comfort)",
+                [
+                    "Arcane (Conforto Protanopia)",
+                    "Arcane (Protanopia Comfort)",
+                    "Arcane (Confort Protanopia)",
+                ],
             ),
-            (Theme::PaulTolMuted, "paul-tol-muted", "Paul Tol – Muted"),
+            (
+                Theme::PaulTolMuted,
+                "paul-tol-muted",
+                ["Paul Tol – Muted"; 3],
+            ),
         ] {
             assert_eq!(theme.key(), key);
-            for lang in Lang::ALL {
-                assert_eq!(theme.label(lang), label);
+            for (lang, expected) in Lang::ALL.into_iter().zip(labels) {
+                assert_eq!(theme.label(lang), expected);
             }
         }
     }

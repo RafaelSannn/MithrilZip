@@ -35,17 +35,17 @@ impl Lang {
 
     pub fn cyberpunk_protanopia(self) -> &'static str {
         self.text(
+            "Cyberpunk (Conforto Protanopia)",
             "Cyberpunk (Protanopia Comfort)",
-            "Cyberpunk (Protanopia Comfort)",
-            "Cyberpunk (Protanopia Comfort)",
+            "Cyberpunk (Confort Protanopia)",
         )
     }
 
     pub fn arcane_protanopia(self) -> &'static str {
         self.text(
+            "Arcane (Conforto Protanopia)",
             "Arcane (Protanopia Comfort)",
-            "Arcane (Protanopia Comfort)",
-            "Arcane (Protanopia Comfort)",
+            "Arcane (Confort Protanopia)",
         )
     }
 

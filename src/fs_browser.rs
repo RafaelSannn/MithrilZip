@@ -983,6 +983,7 @@ impl FsBrowser {
                             .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         |ui| {
                             ui.set_clip_rect(crumbs_rect.intersect(ui.clip_rect()));
+                            ui.set_max_width(crumbs_width);
                             let crumbs = breadcrumbs(&self.current_dir);
                             let start = crumbs.len().saturating_sub(3);
                             if start > 0 {
@@ -996,7 +997,11 @@ impl FsBrowser {
                                     ui.label("›");
                                 }
                                 if ui
-                                    .add(egui::Button::new(label).frame_when_inactive(false))
+                                    .add(
+                                        egui::Button::new(label)
+                                            .truncate()
+                                            .frame_when_inactive(false),
+                                    )
                                     .clicked()
                                 {
                                     *navigate_to = Some(path);

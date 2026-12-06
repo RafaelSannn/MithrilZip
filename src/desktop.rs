@@ -2537,9 +2537,9 @@ impl Desktop {
                                 ui.add_space(2.0);
                                 ui.label(
                                     RichText::new(lang.text(
-                                        "Originais / adaptados do projeto: Liquid Glass, Liquid Glass Dark, Cyberpunk (Protanopia Comfort) e Arcane (Protanopia Comfort) — paletas próprias com foco em legibilidade e daltonismo.",
+                                        "Originais / adaptados do projeto: Liquid Glass, Liquid Glass Dark, Cyberpunk (Conforto Protanopia) e Arcane (Conforto Protanopia) — paletas próprias com foco em legibilidade e daltonismo.",
                                         "Project originals / adapted: Liquid Glass, Liquid Glass Dark, Cyberpunk (Protanopia Comfort), and Arcane (Protanopia Comfort) — custom & colorblind-inspired palettes.",
-                                        "Originales / adaptados del proyecto: Liquid Glass, Liquid Glass Dark, Cyberpunk (Protanopia Comfort) y Arcane (Protanopia Comfort) — paletas propias inspiradas en accesibilidad.",
+                                        "Originales / adaptados del proyecto: Liquid Glass, Liquid Glass Dark, Cyberpunk (Confort Protanopia) y Arcane (Confort Protanopia) — paletas propias inspiradas en accesibilidad.",
                                     ))
                                     .color(ui.visuals().weak_text_color()),
                                 );
@@ -2598,7 +2598,11 @@ impl Desktop {
 
                     egui::ScrollArea::vertical()
                         .id_salt("associations-grid-scroll")
-                        .max_height(310.0)
+                        .max_height(if state.pending_confirm.is_empty() {
+                            270.0
+                        } else {
+                            205.0
+                        })
                         .show(ui, |ui| {
                             for group in FormatGroup::ALL {
                                 egui::Frame::new()
@@ -3422,8 +3426,15 @@ impl Desktop {
             }
         };
         let frame = chrome::overlay_frame(self.theme, modal_frame);
+        let backdrop = match self.theme {
+            Theme::LiquidGlassDark => Color32::from_rgba_unmultiplied(4, 14, 11, 165),
+            Theme::LiquidGlass => Color32::from_rgba_unmultiplied(235, 248, 242, 150),
+            _ if ctx.global_style().visuals.dark_mode => Color32::from_black_alpha(140),
+            _ => Color32::from_black_alpha(95),
+        };
         let modal = egui::Modal::new(egui::Id::new("mithril-dialog"))
             .frame(frame)
+            .backdrop_color(backdrop)
             .show(ctx, |ui| chrome::overlay_contents(ui, frame, render));
         if let Some(request) = begin_batch {
             self.start_batch(ctx, request);
@@ -3966,155 +3977,37 @@ mod tests {
             assert!(matches!(desktop.sheet, Some(Sheet::Associations(_))));
         }
     }
-}
 
-pub(crate) fn maybe_capture() -> Option<eframe::Result> {
-    let scene = std::env::var("MITHRILZIP_CAPTURE_SCENE").ok()?;
-    let out_raw = PathBuf::from(std::env::var("MITHRILZIP_CAPTURE_RAW").unwrap());
-    let demo_root = PathBuf::from(std::env::var("MITHRILZIP_CAPTURE_DEMO").unwrap());
-        let archive_en = demo_root.join("Sample archive.7z");
-        let archive_pt = demo_root.parent().unwrap().join("Arquivo de exemplo.7z");
-        let batch_out = demo_root.parent().unwrap().join("Extracted");
-
-        let (theme, lang, launch) = match scene.as_str() {
-            "app-en" => (
-                Theme::LiquidGlassDark,
-                Lang::En,
-                Launch::Open(archive_en.clone()),
-            ),
-            "app-pt-br" => (Theme::LiquidGlass, Lang::Pt, Launch::Open(archive_pt)),
-            "browser-en" => (Theme::LiquidGlassDark, Lang::En, Launch::Empty),
-            "batch-en" => (
-                Theme::LiquidGlassDark,
-                Lang::En,
-                Launch::Batch(BatchRequest {
-                    paths: vec![demo_root.join("Demo archive.zip"), archive_en.clone()],
-                    destination: Some(batch_out),
-                    profile: Some(Profile::Auto),
-                    threads: None,
-                }),
-            ),
-            "associations-en" => (Theme::LiquidGlassDark, Lang::En, Launch::Empty),
-            other => panic!("Unknown scene {other}"),
-        };
-
-        struct CaptureApp {
-            inner: Desktop,
-            theme: Theme,
-            scene: String,
-            archive_en: PathBuf,
-            out_raw: PathBuf,
-            frames: u32,
-            requested: bool,
-            saved: bool,
+    #[test]
+    fn fs_browser_with_populated_dir_and_theme_switching_never_produces_nan_or_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        for index in 0..12 {
+            std::fs::write(dir.path().join(format!("item-{index:02}.zip")), b"pk").unwrap();
         }
+        let ctx = egui::Context::default();
+        let mut desktop = Desktop::new(Launch::Empty);
+        desktop.lang = Lang::Pt;
+        desktop.fs_browser = FsBrowser::with_dir(dir.path().to_path_buf());
+        let _ = desktop.fs_browser.reload();
 
-        impl eframe::App for CaptureApp {
-            fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-                let ctx = ui.ctx().clone();
-                if self.frames == 0 {
-                    self.inner.theme = self.theme;
-                    self.theme.apply(&ctx);
-                }
-                self.inner.acrylic = false;
-                self.inner.backdrop_state = Some((self.theme.is_glass(), ui.visuals().dark_mode));
-
-                if self.frames == 1 && self.scene == "browser-en" {
-                    self.inner.fs_browser.return_from_archive(&self.archive_en);
-                }
-                if matches!(self.scene.as_str(), "app-en" | "app-pt-br")
-                    && self.inner.archive.is_some()
-                    && self.inner.selected.is_empty()
-                    && let Some(&last_id) = self.inner.rows.last()
-                {
-                    self.inner.selected.insert(last_id);
-                }
-                if self.frames == 2 && self.scene == "associations-en" {
-                    self.inner.fs_browser.return_from_archive(&self.archive_en);
-                    let mut dlg = AssociationsDialog::open(true);
-                    dlg.selected = crate::associations::most_used_extensions();
-                    dlg.pending_confirm = vec![".zip"];
-                    for (ext, status) in &mut dlg.statuses {
-                        *status = match *ext {
-                            ".7z" | ".rar" => AssociationStatus::Default,
-                            ".zip" => AssociationStatus::Registered,
-                            _ => AssociationStatus::Unassociated,
-                        };
-                    }
-                    self.inner.sheet = Some(Sheet::Associations(dlg));
-                }
-
-                <Desktop as eframe::App>::ui(&mut self.inner, ui, frame);
-
-                self.frames += 1;
-                let ready = match self.scene.as_str() {
-                    "app-en" | "app-pt-br" => self.frames >= 12 && self.inner.archive.is_some(),
-                    "batch-en" => {
-                        self.frames >= 15
-                            && matches!(self.inner.sheet, Some(Sheet::BatchReport(_)))
-                    }
-                    _ => self.frames >= 8,
+        for scale in FontScale::ALL {
+            desktop.font_scale = scale;
+            scale.apply(&ctx);
+            for theme in Theme::ALL {
+                desktop.theme = theme;
+                theme.apply(&ctx);
+                let screen = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1060.0, 675.0),
+                    )),
+                    ..Default::default()
                 };
-                if ready && !self.requested {
-                    self.requested = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
-                        egui::UserData::default(),
-                    ));
-                }
-                let mut saved_now = false;
-                ctx.input(|input| {
-                    for event in &input.events {
-                        if let egui::Event::Screenshot { image, .. } = event
-                            && !self.saved
-                        {
-                            self.saved = true;
-                            let mut bytes = Vec::with_capacity(8 + image.as_raw().len());
-                            bytes.extend_from_slice(&(image.width() as u32).to_le_bytes());
-                            bytes.extend_from_slice(&(image.height() as u32).to_le_bytes());
-                            bytes.extend_from_slice(image.as_raw());
-                            std::fs::write(&self.out_raw, bytes).unwrap();
-                            saved_now = true;
-                        }
-                    }
+                let _ = ctx.run_ui(screen, |ui| {
+                    let _ = desktop.header(ui, &ctx);
+                    desktop.fs_browser.ui(ui, &ctx, desktop.lang, desktop.theme);
                 });
-                if saved_now {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                ctx.request_repaint();
             }
         }
-
-        let options = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_inner_size([1060.0, 675.0])
-                .with_min_inner_size([860.0, 505.0])
-                .with_decorations(false)
-                .with_transparent(false),
-            renderer: eframe::Renderer::Glow,
-            multisampling: 4,
-            ..Default::default()
-        };
-    Some(eframe::run_native(
-        "MithrilZip",
-        options,
-        Box::new(move |cc| {
-            let mut desktop = Desktop::new(launch);
-            desktop.lang = lang;
-            desktop.theme = theme;
-            desktop.status = desktop.text("Pronto", "Ready", "Listo").into();
-            chrome::configure_fonts(&cc.egui_ctx);
-            theme.apply(&cc.egui_ctx);
-            desktop.font_scale.apply(&cc.egui_ctx);
-            Ok(Box::new(CaptureApp {
-                inner: desktop,
-                theme,
-                scene,
-                archive_en,
-                out_raw,
-                frames: 0,
-                requested: false,
-                saved: false,
-            }))
-        }),
-    ))
+    }
 }

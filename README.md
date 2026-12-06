@@ -35,6 +35,7 @@ MithrilZip starts extracting the selection when you paste. For longer extraction
 | Verify an archive | Choose **Test integrity** in the app or the Explorer submenu. Use **SHA-256** in Explorer to calculate a checksum. |
 | Change language | Choose English, Brazilian Portuguese, or Spanish in the top bar. |
 | Change appearance | Open **Settings → Theme** for Solarized Dark, the two Liquid Glass themes, Cyberpunk and Arcane Protanopia Comfort, or Paul Tol – Muted. |
+| Default formats | Open **Settings → Default formats** to manage per-user Windows HKCU file associations and confirm `UserChoice` defaults. |
 | See credits | Open **About** in the top bar. |
 
 ## File Explorer integration
@@ -42,6 +43,8 @@ MithrilZip starts extracting the selection when you paste. For longer extraction
 Select **Add the MithrilZip submenu to Explorer** in Setup. On Windows 11, right-click an archive and choose **Show more options** or press `Shift+F10`. The submenu provides **Open archive**, **Test integrity**, **SHA-256**, and extraction commands. **Extract here (smart)** extracts a single top-level item directly and creates a named folder for an archive with several top-level items.
 
 **Compress with MithrilZip…** appears separately for files and folders. **Open with** lets you open supported files or choose MithrilZip as the default for a format. Explorer uses MithrilZip file-type icons when it uses its association. [Windows file associations](https://learn.microsoft.com/en-us/windows/win32/shell/fa-file-types)
+
+![MithrilZip Default formats and file associations dialog](docs/media/associations-en.jpg)
 
 ## Batch extraction and advanced options in 0.4.0
 
