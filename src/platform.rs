@@ -299,3 +299,124 @@ pub fn open(path: &Path) -> Result<()> {
     .spawn()?;
     Ok(())
 }
+
+pub fn open_shared_read(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(path)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::File::open(path)
+    }
+}
+
+pub fn trash_or_delete(paths: &[PathBuf]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::{
+            FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+            SHFILEOPSTRUCTW, SHFileOperationW,
+        };
+
+        let mut wide = Vec::new();
+        for path in paths {
+            wide.extend(path.as_os_str().encode_wide());
+            wide.push(0);
+        }
+        wide.push(0);
+        let mut op = SHFILEOPSTRUCTW {
+            hwnd: std::ptr::null_mut(),
+            wFunc: FO_DELETE,
+            pFrom: wide.as_ptr(),
+            pTo: std::ptr::null(),
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
+            fAnyOperationsAborted: 0,
+            hNameMappings: std::ptr::null_mut(),
+            lpszProgressTitle: std::ptr::null(),
+        };
+        let status = unsafe { SHFileOperationW(&mut op) };
+        if status == 0 && op.fAnyOperationsAborted == 0 {
+            return Ok(());
+        }
+        if paths.iter().all(|path| fs::symlink_metadata(path).is_err()) {
+            return Ok(());
+        }
+        Err(Error::new(format!(
+            "Could not delete the selected items (error {status})."
+        )))
+    }
+    #[cfg(not(windows))]
+    {
+        for path in paths {
+            let meta = match fs::symlink_metadata(path) {
+                Ok(meta) => meta,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(err.into()),
+            };
+            if meta.file_type().is_dir() {
+                fs::remove_dir_all(path)?;
+            } else {
+                fs::remove_file(path)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+pub fn ole_log_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("MITHRILZIP_OLE_LOG").is_some_and(|v| v == "1"))
+}
+
+#[cfg(windows)]
+pub fn ole_log(event: &str) {
+    if !ole_log_enabled() {
+        return;
+    }
+    ole_log_to(&std::env::temp_dir().join("mithrilzip-ole.log"), event);
+}
+
+#[cfg(windows)]
+pub(crate) fn ole_log_to(path: &Path, event: &str) {
+    use std::io::Write;
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
+    let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "[{ms}] tid={tid} {event}");
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn shared_read_allows_deleting_open_file_and_ole_log_writes_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let sample = dir.path().join("sample.zip");
+    fs::write(&sample, b"pk").unwrap();
+    let _handle = open_shared_read(&sample).unwrap();
+    fs::remove_file(&sample).unwrap();
+
+    let log_path = dir.path().join("ole.log");
+    ole_log_to(&log_path, "test_event");
+    let contents = fs::read_to_string(&log_path).unwrap();
+    assert!(contents.contains("tid="));
+    assert!(contents.contains("test_event"));
+}

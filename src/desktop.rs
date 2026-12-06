@@ -723,6 +723,7 @@ enum Sheet {
         focus: bool,
     },
     Delete(Vec<usize>),
+    DeleteLocal(Vec<PathBuf>),
     OpenProgram(usize),
     Hash {
         digest: String,
@@ -762,6 +763,7 @@ struct Desktop {
     status: String,
     output: Option<PathBuf>,
     archive_drag: Option<(usize, egui::Pos2)>,
+    was_focused: bool,
     #[cfg(windows)]
     clipboard: Option<crate::clipboard::Clipboard>,
     #[cfg(windows)]
@@ -798,6 +800,7 @@ impl Desktop {
             status: lang.text("Pronto", "Ready", "Listo").into(),
             output: None,
             archive_drag: None,
+            was_focused: true,
             #[cfg(windows)]
             clipboard: None,
             #[cfg(windows)]
@@ -821,6 +824,60 @@ impl Desktop {
 
     fn text(&self, pt: &'static str, en: &'static str, es: &'static str) -> &'static str {
         self.lang.text(pt, en, es)
+    }
+
+    fn clear_clipboard_for_paths(&mut self, paths: &[PathBuf]) {
+        #[cfg(windows)]
+        if let Some(clipboard) = &mut self.clipboard {
+            clipboard.clear_if_matches(paths);
+        }
+        #[cfg(not(windows))]
+        let _ = paths;
+    }
+
+    fn check_open_archive_exists(&mut self, ctx: &egui::Context, show_notice: bool) -> bool {
+        let Some(archive) = &self.archive else {
+            return true;
+        };
+        if archive.path.is_file() {
+            return true;
+        }
+        let missing = archive.path.clone();
+        self.close_missing_archive(ctx, &missing, show_notice);
+        false
+    }
+
+    fn close_missing_archive(&mut self, ctx: &egui::Context, missing: &Path, show_notice: bool) {
+        self.clear_clipboard_for_paths(&[missing.to_path_buf()]);
+        self.archive = None;
+        self.password = None;
+        self.folder.clear();
+        self.filter.clear();
+        self.rows.clear();
+        self.selected.clear();
+        self.anchor = None;
+        self.archive_drag = None;
+        self.sheet = None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title("MithrilZip".into()));
+        self.fs_browser.return_to_existing_parent(missing);
+        let notice = match self.lang {
+            Lang::Pt => format!(
+                "O arquivo compactado \"{}\" não existe mais no disco. Voltando à pasta pai.",
+                file_name(missing)
+            ),
+            Lang::En => format!(
+                "Archive \"{}\" no longer exists on disk. Returned to the parent folder.",
+                file_name(missing)
+            ),
+            Lang::Es => format!(
+                "El archivo comprimido \"{}\" ya no existe en el disco. Volviendo a la carpeta principal.",
+                file_name(missing)
+            ),
+        };
+        self.status = notice.clone();
+        if show_notice {
+            self.sheet = Some(Sheet::Error(notice));
+        }
     }
 
     fn start(&mut self, ctx: &egui::Context, task: Task, password: Option<String>) {
@@ -1114,6 +1171,13 @@ impl Desktop {
                 return;
             }
             Err(error) => {
+                if let Some(archive) = &self.archive
+                    && !archive.path.is_file()
+                {
+                    let missing = archive.path.clone();
+                    self.close_missing_archive(ctx, &missing, true);
+                    return;
+                }
                 self.error(error);
                 return;
             }
@@ -1299,6 +1363,9 @@ impl Desktop {
     }
 
     fn extract(&mut self, ctx: &egui::Context, selection: bool, mode: Destination) {
+        if !self.check_open_archive_exists(ctx, true) {
+            return;
+        }
         let Some(archive) = self.archive.clone() else {
             return;
         };
@@ -1336,6 +1403,9 @@ impl Desktop {
     }
 
     fn row_action(&mut self, ctx: &egui::Context, action: RowAction) {
+        if !self.check_open_archive_exists(ctx, true) {
+            return;
+        }
         let Some(archive) = self.archive.clone() else {
             return;
         };
@@ -1410,7 +1480,14 @@ impl Desktop {
                 self.fs_browser.select_all();
             }
         } else if !editing && consume(Modifiers::NONE, Key::Delete) {
-            self.row_action(ctx, RowAction::Delete);
+            if self.archive.is_some() {
+                self.row_action(ctx, RowAction::Delete);
+            } else {
+                let paths = self.fs_browser.selected_paths();
+                if !paths.is_empty() {
+                    self.sheet = Some(Sheet::DeleteLocal(paths));
+                }
+            }
         } else if consume(Modifiers::ALT, Key::ArrowUp) {
             if self.archive.is_some() {
                 self.go_up_from_archive();
@@ -1418,8 +1495,10 @@ impl Desktop {
                 self.fs_browser.go_up();
             }
         } else if consume(Modifiers::NONE, Key::F5) {
-            if let Some(archive) = &self.archive {
-                self.open_archive(ctx, archive.path.clone(), None, false);
+            if let Some(path) = self.archive.as_ref().map(|a| a.path.clone()) {
+                if self.check_open_archive_exists(ctx, true) {
+                    self.open_archive(ctx, path, None, false);
+                }
             } else {
                 let _ = self.fs_browser.reload();
             }
@@ -1500,6 +1579,11 @@ impl Desktop {
             }
             FsAction::CreateArchive(paths) => {
                 self.sheet = Some(Sheet::Sources(Sources::new(paths, false)));
+            }
+            FsAction::Delete(paths) => {
+                if !paths.is_empty() {
+                    self.sheet = Some(Sheet::DeleteLocal(paths));
+                }
             }
             FsAction::RevealInOs(path) => {
                 if let Err(error) = platform::open(&path) {
@@ -2286,6 +2370,7 @@ impl Desktop {
                         }
                         #[cfg(windows)]
                         if !self.selected.is_empty()
+                            && self.check_open_archive_exists(ctx, true)
                             && let Some(archive_arc) = self.archive.clone()
                         {
                             let ids: Vec<usize> = self.selected.iter().copied().collect();
@@ -2399,6 +2484,7 @@ impl Desktop {
         let mut close = false;
         let mut execute = None;
         let mut begin_batch = None;
+        let mut delete_local: Option<Vec<PathBuf>> = None;
         let render = |ui: &mut egui::Ui| {
             ui.set_width(455.0);
             match &mut sheet {
@@ -3317,6 +3403,33 @@ impl Desktop {
                         }
                     });
                 }
+                Sheet::DeleteLocal(paths) => {
+                    ui.heading(lang.text(
+                        "Excluir arquivos selecionados?",
+                        "Delete selected files?",
+                        "¿Eliminar los archivos seleccionados?",
+                    ));
+                    ui.label(format!(
+                        "{} {}",
+                        paths.len(),
+                        lang.text(
+                            "itens selecionados",
+                            "selected items",
+                            "elementos seleccionados"
+                        )
+                    ));
+                    ui.horizontal(|ui| {
+                        close = ui
+                            .button(lang.text("Cancelar", "Cancel", "Cancelar"))
+                            .clicked();
+                        if ui
+                            .button(lang.text("Excluir", "Delete", "Eliminar"))
+                            .clicked()
+                        {
+                            delete_local = Some(paths.clone());
+                        }
+                    });
+                }
                 Sheet::OpenProgram(id) => {
                     ui.heading(lang.text(
                         "Abrir item executável?",
@@ -3436,7 +3549,33 @@ impl Desktop {
             .frame(frame)
             .backdrop_color(backdrop)
             .show(ctx, |ui| chrome::overlay_contents(ui, frame, render));
-        if let Some(request) = begin_batch {
+        if let Some(targets) = delete_local {
+            self.clear_clipboard_for_paths(&targets);
+            if self.archive.as_ref().is_some_and(|open| {
+                targets
+                    .iter()
+                    .any(|target| open.path == *target || open.path.starts_with(target))
+            }) {
+                self.archive = None;
+                self.password = None;
+                self.folder.clear();
+                self.filter.clear();
+                self.rows.clear();
+                self.selected.clear();
+                self.anchor = None;
+                self.archive_drag = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title("MithrilZip".into()));
+            }
+            match platform::trash_or_delete(&targets) {
+                Ok(()) => {
+                    let _ = self.fs_browser.reload();
+                    self.status = lang
+                        .text("Itens excluídos", "Items deleted", "Elementos eliminados")
+                        .into();
+                }
+                Err(err) => self.error(err),
+            }
+        } else if let Some(request) = begin_batch {
             self.start_batch(ctx, request);
         } else if let Some((task, password)) = execute {
             self.start(ctx, task, password);
@@ -3489,11 +3628,17 @@ impl eframe::App for Desktop {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let focused = ctx.input(|input| input.focused);
+        let regained_focus = focused && !self.was_focused;
+        self.was_focused = focused;
         #[cfg(windows)]
         self.sync_backdrop(frame, ui.visuals().dark_mode);
         #[cfg(not(windows))]
         let _ = frame;
         self.poll(&ctx);
+        if regained_focus && self.running.is_none() {
+            let _ = self.check_open_archive_exists(&ctx, true);
+        }
         #[cfg(windows)]
         let clipboard_active = self
             .clipboard
@@ -3705,7 +3850,7 @@ fn is_sha256(value: &str) -> bool {
 fn load_sha256(path: &Path, file: &str) -> Option<String> {
     use std::io::Read;
     let mut contents = String::new();
-    std::fs::File::open(path)
+    platform::open_shared_read(path)
         .ok()?
         .take(65_537)
         .read_to_string(&mut contents)
@@ -4009,5 +4154,46 @@ mod tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn externally_deleted_open_archive_returns_gracefully_to_parent_folder() {
+        let Ok(engine) = Engine::discover() else {
+            return;
+        };
+        let work = tempfile::tempdir().unwrap();
+        let folder = work.path().join("folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let sample = folder.join("note.txt");
+        std::fs::write(&sample, b"hello").unwrap();
+        let zip_path = folder.join("demo.zip");
+        let stop = AtomicBool::new(false);
+        engine
+            .create(
+                &zip_path,
+                std::slice::from_ref(&sample),
+                archive::CreateOptions {
+                    format: archive::FORMATS[0],
+                    level: 1,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+        let opened = Arc::new(engine.open(&zip_path, None, &stop).unwrap());
+
+        let ctx = egui::Context::default();
+        let mut desktop = Desktop::new(Launch::Empty);
+        desktop.lang = Lang::En;
+        desktop.archive = Some(opened);
+        desktop.rows = vec![0];
+
+        std::fs::remove_file(&zip_path).unwrap();
+        assert!(!desktop.check_open_archive_exists(&ctx, true));
+        assert!(desktop.archive.is_none());
+        assert!(desktop.rows.is_empty());
+        assert_eq!(desktop.fs_browser.current_dir(), folder.as_path());
+        assert!(matches!(desktop.sheet, Some(Sheet::Error(_))));
     }
 }

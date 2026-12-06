@@ -614,7 +614,7 @@ impl Updater {
             unreachable!("pending installation");
         };
         let path = pending.files.path().join(SETUP);
-        if let Err(error) = File::open(&path)
+        if let Err(error) = crate::platform::open_shared_read(&path)
             .and_then(|file| verify_stream(file, io::sink(), &pending.candidate))
             .and_then(|()| verify_authenticode(&path, AuthenticityPolicy::configured()))
         {

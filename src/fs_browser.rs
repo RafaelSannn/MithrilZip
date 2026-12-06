@@ -53,6 +53,7 @@ pub(crate) enum FsAction {
     HashArchive(PathBuf),
     BatchExtract(Vec<PathBuf>),
     CreateArchive(Vec<PathBuf>),
+    Delete(Vec<PathBuf>),
     RevealInOs(PathBuf),
     Drag(Vec<PathBuf>),
 }
@@ -223,6 +224,19 @@ impl FsBrowser {
             self.selected.clear();
             self.selected.insert(archive_path.to_path_buf());
         }
+    }
+
+    pub(crate) fn return_to_existing_parent(&mut self, archive_path: &Path) {
+        self.selected.clear();
+        let mut cursor = archive_path.parent();
+        while let Some(dir) = cursor {
+            if dir.is_dir() {
+                let _ = self.navigate(dir.to_path_buf());
+                return;
+            }
+            cursor = dir.parent();
+        }
+        let _ = self.reload();
     }
 
     pub(crate) fn resolve_path_input(&mut self, raw: &str) -> Result<Option<PathBuf>, String> {
@@ -841,7 +855,18 @@ impl FsBrowser {
                                 selected_paths.clone()
                             };
                             if ui.button(lang.create_from_selection()).clicked() {
-                                action = Some(FsAction::CreateArchive(create_targets));
+                                action = Some(FsAction::CreateArchive(create_targets.clone()));
+                                ui.close();
+                            }
+                            if ui
+                                .button(lang.text(
+                                    "Excluir do disco",
+                                    "Delete from disk",
+                                    "Eliminar del disco",
+                                ))
+                                .clicked()
+                            {
+                                action = Some(FsAction::Delete(create_targets));
                                 ui.close();
                             }
                             if ui.button(lang.open_in_os()).clicked() {

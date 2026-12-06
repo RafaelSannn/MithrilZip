@@ -1561,3 +1561,43 @@ fn windows_move(source: &Path, target: &Path, replace: bool) -> io::Result<()> {
         Err(io::Error::last_os_error())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_leaves_no_file_handle_so_archive_can_be_deleted_immediately() {
+        let Ok(engine) = Engine::discover() else {
+            return;
+        };
+        let work = temporary(None).unwrap();
+        let source = work.path().join("payload.txt");
+        fs::write(&source, b"mithrilzip zero handle test").unwrap();
+        let stop = AtomicBool::new(false);
+
+        for format in [FORMATS[0], FORMATS[1]] {
+            let archive_path = work.path().join(format!("sample.{}", format.kind));
+            engine
+                .create(
+                    &archive_path,
+                    std::slice::from_ref(&source),
+                    CreateOptions {
+                        format,
+                        level: 1,
+                        password: None,
+                        headers: false,
+                    },
+                    &stop,
+                )
+                .unwrap();
+
+            let opened = engine.open(&archive_path, None, &stop).unwrap();
+            assert_eq!(opened.file_count, 1);
+            // Keep `opened` alive while deleting the underlying archive from disk.
+            fs::remove_file(&archive_path).unwrap();
+            assert!(!archive_path.exists());
+            assert!(opened.check().is_err());
+        }
+    }
+}

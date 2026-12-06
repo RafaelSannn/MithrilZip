@@ -22,6 +22,11 @@ pub(crate) struct GlassProgress {
 
 impl GlassProgress {
     pub(crate) fn start(theme: Theme, lang: Lang, owner: HWND) -> io::Result<Self> {
+        platform::ole_log(&format!(
+            "spawn_progress start theme={} owner={}",
+            theme.key(),
+            owner as usize
+        ));
         let mut child = Command::new(std::env::current_exe()?)
             .args(["--paste-progress-window", theme.key(), lang.code()])
             .arg((owner as usize).to_string())
@@ -42,13 +47,15 @@ impl GlassProgress {
                 signal.store(true, Ordering::Release);
             }
         });
-        if started.recv_timeout(Duration::from_millis(750)) != Ok(true) {
+        if started.recv_timeout(Duration::from_millis(2500)) != Ok(true) {
+            platform::ole_log("spawn_progress timeout");
             let _ = child.kill();
             let _ = child.wait();
             return Err(io::Error::other(
                 "The themed progress window did not start.",
             ));
         }
+        platform::ole_log("spawn_progress ready");
         Ok(Self {
             child,
             input,
@@ -75,13 +82,14 @@ impl GlassProgress {
 
 impl Drop for GlassProgress {
     fn drop(&mut self) {
+        platform::ole_log("finish progress");
         // Close stdin first so the child shuts down its event loop cleanly.
         self.input = None;
-        for _ in 0..5 {
+        for _ in 0..8 {
             if self.child.try_wait().is_ok_and(|status| status.is_some()) {
                 return;
             }
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(Duration::from_millis(40));
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -90,11 +98,7 @@ impl Drop for GlassProgress {
 
 pub(crate) fn run(args: impl Iterator<Item = OsString>) -> eframe::Result {
     let mut args = args.map(|arg| arg.into_string().unwrap_or_default());
-    let Some(theme) = args
-        .next()
-        .and_then(|key| Theme::from_key(&key))
-        .filter(|theme| theme.is_glass())
-    else {
+    let Some(theme) = args.next().and_then(|key| Theme::from_key(&key)) else {
         return Ok(());
     };
     let lang = args
@@ -112,9 +116,10 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> eframe::Result {
         .with_inner_size([(436.0 * factor).round(), (154.0 * factor).round()])
         .with_resizable(false)
         .with_decorations(false)
-        .with_transparent(true)
+        .with_transparent(theme.is_glass())
         .with_taskbar(false)
-        .with_always_on_top();
+        .with_always_on_top()
+        .with_window_level(egui::WindowLevel::AlwaysOnTop);
     let options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
@@ -124,11 +129,18 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> eframe::Result {
         "MithrilZip",
         options,
         Box::new(move |cc| {
-            set_owner(cc, owner as HWND);
+            let owner_hwnd = owner as HWND;
+            if let Some(hwnd) = win32_hwnd(cc) {
+                promote_window_topmost(hwnd, owner_hwnd);
+            }
             chrome::configure_fonts(&cc.egui_ctx);
             theme.apply(&cc.egui_ctx);
             font_scale.apply(&cc.egui_ctx);
-            let acrylic = platform::desktop_acrylic(cc, true, theme == Theme::LiquidGlassDark);
+            let acrylic = platform::desktop_acrylic(
+                cc,
+                theme.is_glass(),
+                cc.egui_ctx.global_style().visuals.dark_mode,
+            );
             let state = Arc::new(ProgressState::default());
             let reader = state.clone();
             let ctx = cc.egui_ctx.clone();
@@ -145,6 +157,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> eframe::Result {
             Ok(Box::new(ProgressWindow {
                 state,
                 lang,
+                owner: owner_hwnd,
                 acrylic,
                 ready: false,
                 canceled: false,
@@ -153,41 +166,111 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> eframe::Result {
     )
 }
 
-fn set_owner(window: &impl raw_window_handle::HasWindowHandle, owner: HWND) {
+fn win32_hwnd(window: &impl raw_window_handle::HasWindowHandle) -> Option<HWND> {
     use raw_window_handle::RawWindowHandle;
-    use windows_sys::Win32::{
-        Foundation::RECT,
-        UI::WindowsAndMessaging::{
-            GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
-        },
-    };
-    if owner.is_null() {
-        return;
-    }
     let Ok(handle) = window.window_handle() else {
-        return;
+        return None;
     };
     let RawWindowHandle::Win32(window) = handle.as_raw() else {
-        return;
+        return None;
     };
-    let hwnd = window.hwnd.get() as HWND;
-    let (mut owner_rect, mut rect) = (RECT::default(), RECT::default());
+    Some(window.hwnd.get() as HWND)
+}
+
+pub(crate) fn hide_window(hwnd: HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, ShowWindow};
+    if !hwnd.is_null() {
+        unsafe {
+            ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+pub(crate) fn promote_window_topmost(hwnd: HWND, owner: HWND) {
+    use windows_sys::Win32::{
+        Foundation::{POINT, RECT},
+        Graphics::Gdi::{
+            GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+            MonitorFromRect,
+        },
+        UI::WindowsAndMessaging::{
+            GetCursorPos, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindow, SW_RESTORE,
+            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+            SetWindowPos, ShowWindow,
+        },
+    };
+    if hwnd.is_null() {
+        return;
+    }
     unsafe {
-        // Position over the paste target without setting GWLP_HWNDPARENT across
-        // processes, which would attach input queues to File Explorer.
-        if GetWindowRect(owner, &mut owner_rect) != 0 && GetWindowRect(hwnd, &mut rect) != 0 {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
             SetWindowPos(
                 hwnd,
-                std::ptr::null_mut(),
-                owner_rect.left
-                    + (owner_rect.right - owner_rect.left - (rect.right - rect.left)) / 2,
-                owner_rect.top
-                    + (owner_rect.bottom - owner_rect.top - (rect.bottom - rect.top)) / 2,
+                HWND_TOPMOST,
                 0,
                 0,
-                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            return;
         }
+        let width = (rect.right - rect.left).max(1);
+        let height = (rect.bottom - rect.top).max(1);
+
+        // Center over the active Explorer window if valid, otherwise center on cursor monitor work area.
+        let mut target_rect = RECT::default();
+        let has_owner = !owner.is_null()
+            && IsWindow(owner) != 0
+            && IsIconic(owner) == 0
+            && GetWindowRect(owner, &mut target_rect) != 0
+            && (target_rect.right - target_rect.left) > 40
+            && (target_rect.bottom - target_rect.top) > 40;
+
+        let monitor = if has_owner {
+            MonitorFromRect(&target_rect, MONITOR_DEFAULTTONEAREST)
+        } else {
+            let mut cursor = POINT::default();
+            if GetCursorPos(&mut cursor) != 0 {
+                MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST)
+            } else {
+                MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST)
+            }
+        };
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let work = if !monitor.is_null() && GetMonitorInfoW(monitor, &mut info) != 0 {
+            info.rcWork
+        } else if has_owner {
+            target_rect
+        } else {
+            rect
+        };
+        let anchor = if has_owner { target_rect } else { work };
+        let raw_x = anchor.left + (anchor.right - anchor.left - width) / 2;
+        let raw_y = anchor.top + (anchor.bottom - anchor.top - height) / 2;
+        let max_x = (work.right - width).max(work.left);
+        let max_y = (work.bottom - height).max(work.top);
+        let x = raw_x.clamp(work.left, max_x);
+        let y = raw_y.clamp(work.top, max_y);
+
+        SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
 }
 
@@ -200,6 +283,7 @@ struct ProgressState {
 struct ProgressWindow {
     state: Arc<ProgressState>,
     lang: Lang,
+    owner: HWND,
     acrylic: bool,
     ready: bool,
     canceled: bool,
@@ -214,14 +298,20 @@ impl eframe::App for ProgressWindow {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if !self.ready {
             self.ready = true;
+            if let Some(hwnd) = win32_hwnd(frame) {
+                promote_window_topmost(hwnd, self.owner);
+            }
             let _ = io::stdout()
                 .write_all(b"R")
                 .and_then(|_| io::stdout().flush());
         }
         if self.state.finished.load(Ordering::Acquire) {
+            if let Some(hwnd) = win32_hwnd(frame) {
+                hide_window(hwnd);
+            }
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -308,6 +398,7 @@ mod tests {
             let mut app = ProgressWindow {
                 state,
                 lang: Lang::Pt,
+                owner: std::ptr::null_mut(),
                 acrylic: true,
                 ready: true,
                 canceled: false,
