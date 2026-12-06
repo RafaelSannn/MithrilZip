@@ -3,7 +3,7 @@ use crate::{
     fs_browser::{FsAction, FsBrowser, is_archive_path},
     i18n::Lang,
     platform,
-    theme::Theme,
+    theme::{FontScale, Theme},
 };
 use eframe::egui::{self, Color32, Key, RichText, Vec2};
 use mithrilzip::archive::{
@@ -311,6 +311,7 @@ pub fn run(launch: Launch) -> eframe::Result {
             };
             chrome::configure_fonts(&cc.egui_ctx);
             desktop.theme.apply(&cc.egui_ctx);
+            desktop.font_scale.apply(&cc.egui_ctx);
             platform::prune_cache();
             Ok(Box::new(desktop))
         }),
@@ -659,6 +660,7 @@ enum RowAction {
 struct Desktop {
     lang: Lang,
     theme: Theme,
+    font_scale: FontScale,
     performance: Controller,
     language_preference: Option<Lang>,
     archive: Option<Arc<Archive>>,
@@ -693,6 +695,7 @@ impl Desktop {
         Self {
             lang,
             theme: Theme::load(),
+            font_scale: FontScale::load(),
             performance: Controller::new(performance_preference()),
             language_preference,
             archive: None,
@@ -1582,6 +1585,19 @@ impl Desktop {
                             }
                         }
                     });
+                    chrome::submenu(ui, self.lang.font_size_menu(), |ui| {
+                        for scale in FontScale::ALL {
+                            if ui
+                                .selectable_label(self.font_scale == scale, scale.label(self.lang))
+                                .clicked()
+                            {
+                                self.font_scale = scale;
+                                scale.apply(ctx);
+                                scale.save();
+                                ui.close();
+                            }
+                        }
+                    });
                     #[cfg(windows)]
                     if ui
                         .add_enabled(
@@ -1788,8 +1804,12 @@ impl Desktop {
         });
         ui.add_space(6.0);
         ui.add(
-            egui::Label::new(RichText::new(file_name(&archive.path)).size(17.0).strong())
-                .truncate(),
+            egui::Label::new(
+                RichText::new(file_name(&archive.path))
+                    .size(FontScale::current(ui).size(17.0))
+                    .strong(),
+            )
+            .truncate(),
         )
         .on_hover_text(archive.path.display().to_string());
         ui.add_space(8.0);
@@ -1947,8 +1967,12 @@ impl Desktop {
             self.text("Tamanho", "Size", "Tamaño"),
             self.text("Modificado", "Modified", "Modificado"),
         ];
+        let row_scale = FontScale::current(ui).factor();
         let row_width = ui.available_width();
-        let (head, _) = ui.allocate_exact_size(Vec2::new(row_width, 33.0), egui::Sense::hover());
+        let (head, _) = ui.allocate_exact_size(
+            Vec2::new(row_width, (33.0 * row_scale).round()),
+            egui::Sense::hover(),
+        );
         ui.painter()
             .rect_filled(head, 7.0, ui.visuals().faint_bg_color);
         columns(ui, head, labels, ui.visuals().weak_text_color(), false);
@@ -1969,143 +1993,143 @@ impl Desktop {
         }
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .show_rows(ui, 34.0, self.rows.len(), |ui, range| {
-                for row in range {
-                    let id = self.rows[row];
-                    let entry = &archive.entries[id];
-                    let (rect, response) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 30.0),
-                        egui::Sense::click(),
-                    );
-                    let selected = self.selected.contains(&id);
-                    if selected {
-                        if self.theme.is_glass() {
-                            ui.painter().add(chrome::glass_surface(
-                                ui.painter(),
-                                rect,
-                                8,
-                                self.theme,
-                                Surface::List,
-                                32,
-                            ));
-                        } else {
-                            ui.painter()
-                                .rect_filled(rect, 6.0, ui.visuals().selection.bg_fill);
-                        }
-                        ui.painter().rect_filled(
-                            egui::Rect::from_min_size(
-                                rect.left_top() + egui::vec2(0.0, 6.0),
-                                egui::vec2(2.0, rect.height() - 12.0),
-                            ),
-                            1.0,
-                            ui.visuals().hyperlink_color,
+            .show_rows(
+                ui,
+                (34.0 * row_scale).round(),
+                self.rows.len(),
+                |ui, range| {
+                    for row in range {
+                        let id = self.rows[row];
+                        let entry = &archive.entries[id];
+                        let (rect, response) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), (30.0 * row_scale).round()),
+                            egui::Sense::click(),
                         );
-                    } else if response.hovered() {
-                        if self.theme.is_glass() {
-                            ui.painter().add(chrome::glass_surface(
-                                ui.painter(),
-                                rect,
-                                8,
-                                self.theme,
-                                Surface::List,
-                                10,
-                            ));
-                        } else {
-                            ui.painter()
-                                .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
+                        let selected = self.selected.contains(&id);
+                        if selected {
+                            if self.theme.is_glass() {
+                                ui.painter().add(chrome::glass_surface(
+                                    ui.painter(),
+                                    rect,
+                                    8,
+                                    self.theme,
+                                    Surface::List,
+                                    32,
+                                ));
+                            } else {
+                                ui.painter()
+                                    .rect_filled(rect, 6.0, ui.visuals().selection.bg_fill);
+                            }
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_size(
+                                    rect.left_top() + egui::vec2(0.0, 6.0),
+                                    egui::vec2(2.0, rect.height() - 12.0),
+                                ),
+                                1.0,
+                                ui.visuals().hyperlink_color,
+                            );
+                        } else if response.hovered() {
+                            if self.theme.is_glass() {
+                                ui.painter().add(chrome::glass_surface(
+                                    ui.painter(),
+                                    rect,
+                                    8,
+                                    self.theme,
+                                    Surface::List,
+                                    10,
+                                ));
+                            } else {
+                                ui.painter()
+                                    .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
+                            }
                         }
-                    }
-                    let color = if entry.directory {
-                        ui.visuals().hyperlink_color
-                    } else {
-                        ui.visuals().weak_text_color()
-                    };
-                    let center = rect.left_center() + Vec2::new(15.0, 0.0);
-                    let icon = if entry.directory {
-                        Icon::Folder
-                    } else {
-                        Icon::File
-                    };
-                    icon.paint(
-                        ui.painter(),
-                        egui::Rect::from_center_size(center, Vec2::splat(17.0)),
-                        color,
-                    );
-                    let size = if entry.directory {
-                        "—".into()
-                    } else {
-                        entry.size.map(size_text).unwrap_or_else(|| "—".into())
-                    };
-                    let modified = entry.modified.get(..16).unwrap_or("—");
-                    let text_color =
-                        if self.theme == Theme::SolarizedDark && !selected && !response.hovered() {
-                            crate::theme::rgb(0x839496)
+                        let color = if entry.directory {
+                            ui.visuals().hyperlink_color
                         } else {
-                            ui.visuals().text_color()
+                            ui.visuals().weak_text_color()
                         };
-                    columns(
-                        ui,
-                        rect,
-                        [entry.name(), &size, modified],
-                        text_color,
-                        entry.encrypted,
-                    );
-                    let response = response.on_hover_text(entry.name());
-                    if response.clicked() {
-                        self.select(row, ctx.input(|input| input.modifiers));
-                    }
-                    if response.double_clicked() {
-                        action = Some(RowAction::Open(id));
-                    }
-                    if response.secondary_clicked() && !self.selected.contains(&id) {
-                        self.select(row, egui::Modifiers::NONE);
-                    }
-                    response.context_menu(|ui| {
-                        if ui
-                            .button(self.text("Abrir item", "Open item", "Abrir elemento"))
-                            .clicked()
-                        {
+                        let center = rect.left_center() + Vec2::new(15.0, 0.0);
+                        let icon = if entry.directory {
+                            Icon::Folder
+                        } else {
+                            Icon::File
+                        };
+                        icon.paint(
+                            ui.painter(),
+                            egui::Rect::from_center_size(center, Vec2::splat(17.0)),
+                            color,
+                        );
+                        let size = if entry.directory {
+                            "—".into()
+                        } else {
+                            entry.size.map(size_text).unwrap_or_else(|| "—".into())
+                        };
+                        let modified = entry.modified.get(..16).unwrap_or("—");
+                        let text_color = ui.visuals().text_color();
+                        columns(
+                            ui,
+                            rect,
+                            [entry.name(), &size, modified],
+                            text_color,
+                            entry.encrypted,
+                        );
+                        let response = response.on_hover_text(entry.name());
+                        if response.clicked() {
+                            self.select(row, ctx.input(|input| input.modifiers));
+                        }
+                        if response.double_clicked() {
                             action = Some(RowAction::Open(id));
-                            ui.close();
                         }
-                        if cfg!(windows)
-                            && ui
+                        if response.secondary_clicked() && !self.selected.contains(&id) {
+                            self.select(row, egui::Modifiers::NONE);
+                        }
+                        response.context_menu(|ui| {
+                            if ui
+                                .button(self.text("Abrir item", "Open item", "Abrir elemento"))
+                                .clicked()
+                            {
+                                action = Some(RowAction::Open(id));
+                                ui.close();
+                            }
+                            if cfg!(windows)
+                                && ui
+                                    .button(self.text(
+                                        "Copiar para o Explorer",
+                                        "Copy to Explorer",
+                                        "Copiar al Explorador",
+                                    ))
+                                    .clicked()
+                            {
+                                action = Some(RowAction::Copy);
+                                ui.close();
+                            }
+                            if ui
                                 .button(self.text(
-                                    "Copiar para o Explorer",
-                                    "Copy to Explorer",
-                                    "Copiar al Explorador",
+                                    "Extrair seleção",
+                                    "Extract selection",
+                                    "Extraer selección",
                                 ))
                                 .clicked()
-                        {
-                            action = Some(RowAction::Copy);
-                            ui.close();
-                        }
-                        if ui
-                            .button(self.text(
-                                "Extrair seleção",
-                                "Extract selection",
-                                "Extraer selección",
-                            ))
-                            .clicked()
-                        {
-                            action = Some(RowAction::Extract);
-                            ui.close();
-                        }
-                        if archive.editable
-                            && ui
-                                .button(self.text(
-                                    "Excluir do arquivo",
-                                    "Delete from archive",
-                                    "Eliminar del archivo",
-                                ))
-                                .clicked()
-                        {
-                            action = Some(RowAction::Delete);
-                            ui.close();
-                        }
-                    });
-                }
-            });
+                            {
+                                action = Some(RowAction::Extract);
+                                ui.close();
+                            }
+                            if archive.editable
+                                && ui
+                                    .button(self.text(
+                                        "Excluir do arquivo",
+                                        "Delete from archive",
+                                        "Eliminar del archivo",
+                                    ))
+                                    .clicked()
+                            {
+                                action = Some(RowAction::Delete);
+                                ui.close();
+                            }
+                        });
+                    }
+                },
+            );
         if let Some(action) = action {
             self.row_action(ctx, action);
         }
@@ -3070,6 +3094,8 @@ fn bar(ui: &egui::Ui, padding: i8) -> egui::Frame {
 }
 
 fn columns(ui: &egui::Ui, rect: egui::Rect, labels: [&str; 3], color: Color32, locked: bool) {
+    let scale = FontScale::current(ui);
+    let factor = scale.factor();
     let mut left = rect.left() + 31.0;
     if locked {
         let area =
@@ -3077,8 +3103,8 @@ fn columns(ui: &egui::Ui, rect: egui::Rect, labels: [&str; 3], color: Color32, l
         Icon::Lock.paint(ui.painter(), area, ui.visuals().hyperlink_color);
         left += 19.0;
     }
-    let size = (rect.right() - 247.0).max(left + 105.0);
-    let date = (rect.right() - 139.0).max(size + 62.0);
+    let size = (rect.right() - 247.0 * factor).max(left + 105.0 * factor);
+    let date = (rect.right() - 139.0 * factor).max(size + 62.0 * factor);
     for (index, (x, right, text)) in [
         (left, size - 8.0, labels[0]),
         (size, date - 8.0, labels[1]),
@@ -3098,7 +3124,7 @@ fn columns(ui: &egui::Ui, rect: egui::Rect, labels: [&str; 3], color: Color32, l
                 egui::pos2(x, rect.center().y),
                 egui::Align2::LEFT_CENTER,
                 text,
-                egui::FontId::proportional(14.0),
+                egui::FontId::proportional(scale.size(14.0)),
                 if index == 0 {
                     color
                 } else {

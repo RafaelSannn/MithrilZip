@@ -161,6 +161,26 @@ impl Lang {
         }
     }
 
+    pub fn font_size_menu(self) -> &'static str {
+        self.text("Tamanho da fonte", "Font size", "Tamaño de fuente")
+    }
+
+    pub fn font_normal(self) -> &'static str {
+        self.text("Padrão (100%)", "Normal (100%)", "Normal (100%)")
+    }
+
+    pub fn font_large(self) -> &'static str {
+        self.text("Grande (115%)", "Large (115%)", "Grande (115%)")
+    }
+
+    pub fn font_extra_large(self) -> &'static str {
+        self.text(
+            "Extra grande (130%)",
+            "Extra large (130%)",
+            "Extra grande (130%)",
+        )
+    }
+
     fn from_locale(locale: &str) -> Option<Self> {
         let language = locale.trim().split(['-', '_', '.', '@']).next()?;
         if language.eq_ignore_ascii_case("pt") {
@@ -317,6 +337,10 @@ mod tests {
                 lang.create_from_selection(),
                 lang.batch_extract_selected(),
                 lang.open_in_os(),
+                lang.font_size_menu(),
+                lang.font_normal(),
+                lang.font_large(),
+                lang.font_extra_large(),
             ] {
                 assert!(!value.trim().is_empty());
             }

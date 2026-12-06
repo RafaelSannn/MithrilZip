@@ -2,7 +2,7 @@ use crate::{
     chrome::{self, ButtonStyle, Icon, Surface},
     desktop::size_text,
     i18n::{Lang, settings_dir},
-    theme::Theme,
+    theme::{FontScale, Theme},
 };
 use eframe::egui::{self, Color32, Key, RichText, Vec2};
 use std::{
@@ -686,173 +686,178 @@ impl FsBrowser {
             return action;
         }
 
+        let row_scale = FontScale::current(ui).factor();
         egui::ScrollArea::vertical()
             .id_salt("fs-list-scroll")
             .auto_shrink([false, false])
-            .show_rows(ui, 34.0, self.rows.len(), |ui, range| {
-                for row in range {
-                    let entry = self.entries[self.rows[row]].clone();
-                    let (rect, response) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 30.0),
-                        egui::Sense::click(),
-                    );
-                    let selected = self.selected.contains(&entry.path);
-                    if selected {
-                        if theme.is_glass() {
-                            ui.painter().add(chrome::glass_surface(
-                                ui.painter(),
-                                rect,
-                                8,
-                                theme,
-                                Surface::List,
-                                32,
-                            ));
-                        } else {
-                            ui.painter()
-                                .rect_filled(rect, 6.0, ui.visuals().selection.bg_fill);
-                        }
-                        ui.painter().rect_filled(
-                            egui::Rect::from_min_size(
-                                rect.left_top() + egui::vec2(0.0, 6.0),
-                                egui::vec2(2.0, rect.height() - 12.0),
-                            ),
-                            1.0,
-                            ui.visuals().hyperlink_color,
+            .show_rows(
+                ui,
+                (34.0 * row_scale).round(),
+                self.rows.len(),
+                |ui, range| {
+                    for row in range {
+                        let entry = self.entries[self.rows[row]].clone();
+                        let (rect, response) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), (30.0 * row_scale).round()),
+                            egui::Sense::click(),
                         );
-                    } else if response.hovered() {
-                        if theme.is_glass() {
-                            ui.painter().add(chrome::glass_surface(
-                                ui.painter(),
-                                rect,
-                                8,
-                                theme,
-                                Surface::List,
-                                10,
-                            ));
-                        } else {
-                            ui.painter()
-                                .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
+                        let selected = self.selected.contains(&entry.path);
+                        if selected {
+                            if theme.is_glass() {
+                                ui.painter().add(chrome::glass_surface(
+                                    ui.painter(),
+                                    rect,
+                                    8,
+                                    theme,
+                                    Surface::List,
+                                    32,
+                                ));
+                            } else {
+                                ui.painter()
+                                    .rect_filled(rect, 6.0, ui.visuals().selection.bg_fill);
+                            }
+                            ui.painter().rect_filled(
+                                egui::Rect::from_min_size(
+                                    rect.left_top() + egui::vec2(0.0, 6.0),
+                                    egui::vec2(2.0, rect.height() - 12.0),
+                                ),
+                                1.0,
+                                ui.visuals().hyperlink_color,
+                            );
+                        } else if response.hovered() {
+                            if theme.is_glass() {
+                                ui.painter().add(chrome::glass_surface(
+                                    ui.painter(),
+                                    rect,
+                                    8,
+                                    theme,
+                                    Surface::List,
+                                    10,
+                                ));
+                            } else {
+                                ui.painter()
+                                    .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
+                            }
                         }
-                    }
 
-                    let (icon, color) = if entry.is_dir {
-                        (Icon::Folder, ui.visuals().hyperlink_color)
-                    } else if entry.is_archive {
-                        (Icon::Archive, ui.visuals().hyperlink_color)
-                    } else {
-                        (Icon::File, ui.visuals().weak_text_color())
-                    };
-                    let center = rect.left_center() + Vec2::new(15.0, 0.0);
-                    icon.paint(
-                        ui.painter(),
-                        egui::Rect::from_center_size(center, Vec2::splat(17.0)),
-                        color,
-                    );
-
-                    let kind = entry.kind_label(lang);
-                    let size = if entry.is_dir {
-                        "—".into()
-                    } else {
-                        entry.size.map(size_text).unwrap_or_else(|| "—".into())
-                    };
-                    let text_color =
-                        if theme == Theme::SolarizedDark && !selected && !response.hovered() {
-                            crate::theme::rgb(0x839496)
+                        let (icon, color) = if entry.is_dir {
+                            (Icon::Folder, ui.visuals().hyperlink_color)
+                        } else if entry.is_archive {
+                            (Icon::Archive, ui.visuals().hyperlink_color)
                         } else {
-                            ui.visuals().text_color()
+                            (Icon::File, ui.visuals().weak_text_color())
                         };
-                    paint_fs_columns(
-                        ui,
-                        rect,
-                        [&entry.name, &kind, &size, &entry.modified_text],
-                        text_color,
-                        None,
-                    );
+                        let center = rect.left_center() + Vec2::new(15.0, 0.0);
+                        icon.paint(
+                            ui.painter(),
+                            egui::Rect::from_center_size(center, Vec2::splat(17.0)),
+                            color,
+                        );
 
-                    let response = response.on_hover_text(&entry.name);
-                    if response.clicked() {
-                        self.select_row(row, ctx.input(|input| input.modifiers));
-                    }
-                    if response.double_clicked() {
-                        if entry.is_dir {
-                            *navigate_to = Some(entry.path.clone());
+                        let kind = entry.kind_label(lang);
+                        let size = if entry.is_dir {
+                            "—".into()
                         } else {
-                            action = Some(entry_open_action(&entry));
+                            entry.size.map(size_text).unwrap_or_else(|| "—".into())
+                        };
+                        let text_color = ui.visuals().text_color();
+                        paint_fs_columns(
+                            ui,
+                            rect,
+                            [&entry.name, &kind, &size, &entry.modified_text],
+                            text_color,
+                            None,
+                        );
+
+                        let response = response.on_hover_text(&entry.name);
+                        if response.clicked() {
+                            self.select_row(row, ctx.input(|input| input.modifiers));
                         }
-                    }
-                    if response.secondary_clicked() && !self.selected.contains(&entry.path) {
-                        self.select_row(row, egui::Modifiers::NONE);
-                    }
-                    let selected_paths = self.selected_paths();
-                    let selected_archives = self.selected_archives();
-                    response.context_menu(|ui| {
-                        if ui.button(lang.text("Abrir", "Open", "Abrir")).clicked() {
+                        if response.double_clicked() {
                             if entry.is_dir {
                                 *navigate_to = Some(entry.path.clone());
                             } else {
                                 action = Some(entry_open_action(&entry));
                             }
-                            ui.close();
                         }
-                        if entry.is_archive {
-                            if ui
-                                .button(lang.text("Extrair aqui", "Extract here", "Extraer aquí"))
-                                .clicked()
+                        if response.secondary_clicked() && !self.selected.contains(&entry.path) {
+                            self.select_row(row, egui::Modifiers::NONE);
+                        }
+                        let selected_paths = self.selected_paths();
+                        let selected_archives = self.selected_archives();
+                        response.context_menu(|ui| {
+                            if ui.button(lang.text("Abrir", "Open", "Abrir")).clicked() {
+                                if entry.is_dir {
+                                    *navigate_to = Some(entry.path.clone());
+                                } else {
+                                    action = Some(entry_open_action(&entry));
+                                }
+                                ui.close();
+                            }
+                            if entry.is_archive {
+                                if ui
+                                    .button(lang.text(
+                                        "Extrair aqui",
+                                        "Extract here",
+                                        "Extraer aquí",
+                                    ))
+                                    .clicked()
+                                {
+                                    action = Some(FsAction::ExtractHere(entry.path.clone()));
+                                    ui.close();
+                                }
+                                if ui
+                                    .button(lang.text("Extrair para…", "Extract to…", "Extraer a…"))
+                                    .clicked()
+                                {
+                                    action = Some(FsAction::ExtractTo(entry.path.clone()));
+                                    ui.close();
+                                }
+                                if ui
+                                    .button(lang.text(
+                                        "Testar integridade",
+                                        "Test integrity",
+                                        "Probar integridad",
+                                    ))
+                                    .clicked()
+                                {
+                                    action = Some(FsAction::TestArchive(entry.path.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("SHA-256").clicked() {
+                                    action = Some(FsAction::HashArchive(entry.path.clone()));
+                                    ui.close();
+                                }
+                            }
+                            if selected_archives.len() >= 2
+                                && ui.button(lang.batch_extract_selected()).clicked()
                             {
-                                action = Some(FsAction::ExtractHere(entry.path.clone()));
+                                action = Some(FsAction::BatchExtract(selected_archives.clone()));
                                 ui.close();
                             }
-                            if ui
-                                .button(lang.text("Extrair para…", "Extract to…", "Extraer a…"))
-                                .clicked()
-                            {
-                                action = Some(FsAction::ExtractTo(entry.path.clone()));
-                                ui.close();
-                            }
-                            if ui
-                                .button(lang.text(
-                                    "Testar integridade",
-                                    "Test integrity",
-                                    "Probar integridad",
-                                ))
-                                .clicked()
-                            {
-                                action = Some(FsAction::TestArchive(entry.path.clone()));
-                                ui.close();
-                            }
-                            if ui.button("SHA-256").clicked() {
-                                action = Some(FsAction::HashArchive(entry.path.clone()));
-                                ui.close();
-                            }
-                        }
-                        if selected_archives.len() >= 2
-                            && ui.button(lang.batch_extract_selected()).clicked()
-                        {
-                            action = Some(FsAction::BatchExtract(selected_archives.clone()));
-                            ui.close();
-                        }
-                        ui.separator();
-                        let create_targets = if selected_paths.is_empty() {
-                            vec![entry.path.clone()]
-                        } else {
-                            selected_paths.clone()
-                        };
-                        if ui.button(lang.create_from_selection()).clicked() {
-                            action = Some(FsAction::CreateArchive(create_targets));
-                            ui.close();
-                        }
-                        if ui.button(lang.open_in_os()).clicked() {
-                            let target = if entry.is_dir {
-                                entry.path.clone()
+                            ui.separator();
+                            let create_targets = if selected_paths.is_empty() {
+                                vec![entry.path.clone()]
                             } else {
-                                self.current_dir.clone()
+                                selected_paths.clone()
                             };
-                            action = Some(FsAction::RevealInOs(target));
-                            ui.close();
-                        }
-                    });
-                }
-            });
+                            if ui.button(lang.create_from_selection()).clicked() {
+                                action = Some(FsAction::CreateArchive(create_targets));
+                                ui.close();
+                            }
+                            if ui.button(lang.open_in_os()).clicked() {
+                                let target = if entry.is_dir {
+                                    entry.path.clone()
+                                } else {
+                                    self.current_dir.clone()
+                                };
+                                action = Some(FsAction::RevealInOs(target));
+                                ui.close();
+                            }
+                        });
+                    }
+                },
+            );
 
         action
     }
@@ -976,11 +981,15 @@ impl FsBrowser {
     }
 
     fn render_columns_header(&mut self, ui: &mut egui::Ui, lang: Lang) {
+        let scale = FontScale::current(ui);
         let row_width = ui.available_width();
-        let (head, _) = ui.allocate_exact_size(Vec2::new(row_width, 33.0), egui::Sense::hover());
+        let (head, _) = ui.allocate_exact_size(
+            Vec2::new(row_width, (33.0 * scale.factor()).round()),
+            egui::Sense::hover(),
+        );
         ui.painter()
             .rect_filled(head, 7.0, ui.visuals().faint_bg_color);
-        let bounds = column_bounds(head);
+        let bounds = column_bounds(head, scale.factor());
         let labels = [
             (SortColumn::Name, lang.text("Nome", "Name", "Nombre")),
             (SortColumn::Kind, lang.kind_column()),
@@ -1035,8 +1044,11 @@ fn entry_open_action(entry: &FsEntry) -> FsAction {
 }
 
 fn place_button(ui: &mut egui::Ui, icon: Icon, label: &str, active: bool, theme: Theme) -> bool {
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), egui::Sense::click());
+    let scale = FontScale::current(ui);
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), (28.0 * scale.factor()).round()),
+        egui::Sense::click(),
+    );
     if active {
         if theme.is_glass() {
             ui.painter().add(chrome::glass_surface(
@@ -1076,21 +1088,17 @@ fn place_button(ui: &mut egui::Ui, icon: Icon, label: &str, active: bool, theme:
             egui::pos2(text_rect.left(), rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
-            egui::FontId::proportional(13.5),
-            if active {
-                ui.visuals().text_color()
-            } else {
-                ui.visuals().weak_text_color()
-            },
+            egui::FontId::proportional(scale.size(13.5)),
+            ui.visuals().text_color(),
         );
     response.on_hover_text(label).clicked()
 }
 
-fn column_bounds(rect: Rect) -> [(f32, f32); 4] {
+fn column_bounds(rect: Rect, factor: f32) -> [(f32, f32); 4] {
     let left = rect.left() + 31.0;
-    let kind = (rect.right() - 340.0).max(left + 120.0);
-    let size = (rect.right() - 235.0).max(kind + 68.0);
-    let date = (rect.right() - 135.0).max(size + 62.0);
+    let kind = (rect.right() - 340.0 * factor).max(left + 120.0 * factor);
+    let size = (rect.right() - 235.0 * factor).max(kind + 68.0 * factor);
+    let date = (rect.right() - 135.0 * factor).max(size + 62.0 * factor);
     [
         (left, kind - 8.0),
         (kind, size - 8.0),
@@ -1106,13 +1114,18 @@ fn paint_fs_columns(
     color: Color32,
     sort: Option<(SortColumn, bool)>,
 ) {
+    let scale = FontScale::current(ui);
     let cols = [
         SortColumn::Name,
         SortColumn::Kind,
         SortColumn::Size,
         SortColumn::Modified,
     ];
-    for ((index, (x, right)), text) in column_bounds(rect).into_iter().enumerate().zip(labels) {
+    for ((index, (x, right)), text) in column_bounds(rect, scale.factor())
+        .into_iter()
+        .enumerate()
+        .zip(labels)
+    {
         if x >= right {
             continue;
         }
@@ -1124,7 +1137,7 @@ fn paint_fs_columns(
         };
         let galley = ui.painter().layout_no_wrap(
             text.to_owned(),
-            egui::FontId::proportional(14.0),
+            egui::FontId::proportional(scale.size(14.0)),
             text_color,
         );
         let text_width = galley.size().x;

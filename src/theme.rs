@@ -3,6 +3,86 @@ use eframe::egui::{self, Color32, Stroke, Vec2};
 use std::fs;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontScale {
+    #[default]
+    Normal,
+    Large,
+    ExtraLarge,
+}
+
+impl FontScale {
+    pub const ALL: [Self; 3] = [Self::Normal, Self::Large, Self::ExtraLarge];
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Large => "large",
+            Self::ExtraLarge => "extra-large",
+        }
+    }
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|scale| scale.key() == key.trim())
+    }
+
+    pub fn factor(self) -> f32 {
+        match self {
+            Self::Normal => 1.0,
+            Self::Large => 1.15,
+            Self::ExtraLarge => 1.30,
+        }
+    }
+
+    pub fn size(self, base: f32) -> f32 {
+        (base * self.factor()).round()
+    }
+
+    pub fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Normal => lang.font_normal(),
+            Self::Large => lang.font_large(),
+            Self::ExtraLarge => lang.font_extra_large(),
+        }
+    }
+
+    pub fn load() -> Self {
+        settings_dir()
+            .and_then(|root| fs::read_to_string(root.join("font-scale")).ok())
+            .and_then(|value| Self::from_key(&value))
+            .unwrap_or_default()
+    }
+
+    pub fn save(self) {
+        if let Some(root) = settings_dir()
+            && fs::create_dir_all(&root).is_ok()
+        {
+            let _ = fs::write(root.join("font-scale"), self.key());
+        }
+    }
+
+    pub fn apply(self, ctx: &egui::Context) {
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new("mithrilzip-font-scale"), self));
+        let factor = self.factor();
+        let base_styles = egui::Style::default().text_styles;
+        ctx.all_styles_mut(|style| {
+            for (text_style, base_font) in &base_styles {
+                let mut font = base_font.clone();
+                font.size = (base_font.size * factor * 2.0).round() * 0.5;
+                style.text_styles.insert(text_style.clone(), font);
+            }
+        });
+    }
+
+    pub(crate) fn current(ui: &egui::Ui) -> Self {
+        ui.ctx()
+            .data(|data| data.get_temp::<Self>(egui::Id::new("mithrilzip-font-scale")))
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
     #[default]
     System,
@@ -156,11 +236,7 @@ impl Theme {
 
     #[cfg(test)]
     pub(crate) fn heading_color(self) -> Color32 {
-        if self == Self::SolarizedDark {
-            rgb(0x93a1a1)
-        } else {
-            rgb(self.palette().text)
-        }
+        rgb(self.palette().text)
     }
 
     pub(crate) fn link_color(self) -> Color32 {
@@ -224,8 +300,8 @@ impl Theme {
                 control: 0x233736,
                 hover: 0x304641,
                 line: 0x46645e,
-                text: 0xebf7f3,
-                muted: 0xafc6c2,
+                text: 0xf1faf7,
+                muted: 0xc5dad6,
                 accent: 0xa5e6c9,
                 accent_end: 0x6dcfc1,
                 accent_ink: 0x0b2621,
@@ -245,7 +321,7 @@ impl Theme {
                 hover: 0x46475d,
                 line: 0x595d72,
                 text: 0xf8f8f2,
-                muted: 0xc8cae0,
+                muted: 0xd8daee,
                 accent: 0xbd93f9,
                 accent_end: 0xff79c6,
                 accent_ink: 0x221a2d,
@@ -264,8 +340,8 @@ impl Theme {
                 control: 0x313244,
                 hover: 0x45475a,
                 line: 0x45475a,
-                text: 0xcdd6f4,
-                muted: 0xa6adc8,
+                text: 0xdce3fb,
+                muted: 0xc0c6df,
                 accent: 0xcba6f7,
                 accent_end: 0xb4befe,
                 accent_ink: 0x11111b,
@@ -284,8 +360,8 @@ impl Theme {
                 control: 0x3b4252,
                 hover: 0x5e6a82,
                 line: 0x4c566a,
-                text: 0xeceff4,
-                muted: 0xd8dee9,
+                text: 0xf2f4f8,
+                muted: 0xdde3ed,
                 accent: 0x88c0d0,
                 accent_end: 0x81a1c1,
                 accent_ink: 0x1f242d,
@@ -303,14 +379,14 @@ impl Theme {
                 list: 0x002b36,
                 control: 0x0c4250,
                 hover: 0x124552,
-                line: 0x195463,
-                // Base0 and Base01 are lifted for text on raised surfaces.
-                text: 0xa4b3b6,
-                muted: 0xa0afb2,
+                line: 0x226677,
+                // Solarized Base2-inspired foreground for crisp legibility on Base03/Base02.
+                text: 0xeae4d3,
+                muted: 0xc2cecc,
                 accent: 0x268bd2,
                 accent_end: 0x2aa198,
                 accent_ink: 0x001016,
-                selection: 0x073642,
+                selection: 0x0e4756,
                 selected_line: 0x2aa198,
                 success: 0xa8bc57,
                 error: 0xfa8a85,
@@ -326,7 +402,7 @@ impl Theme {
                 hover: 0x29354d,
                 line: 0x2d364d,
                 text: 0xffffff,
-                muted: 0xb8c7d9,
+                muted: 0xcfdceb,
                 accent: 0x0077bb,
                 accent_end: 0x33bbee,
                 accent_ink: 0x101018,
@@ -345,8 +421,8 @@ impl Theme {
                 control: 0x272e47,
                 hover: 0x303951,
                 line: 0x3a4466,
-                text: 0xf3f5fa,
-                muted: 0xb3bdd4,
+                text: 0xf6f7fc,
+                muted: 0xc8d1e6,
                 accent: 0x1e6bb8,
                 accent_end: 0x4db8ff,
                 accent_ink: 0x0c0e18,
@@ -365,8 +441,8 @@ impl Theme {
                 control: 0x2b2842,
                 hover: 0x35314d,
                 line: 0x3e3a5c,
-                text: 0xeef0f6,
-                muted: 0xb5b8cc,
+                text: 0xf2f4fa,
+                muted: 0xcad0e3,
                 accent: 0x332288,
                 accent_end: 0x44aa99,
                 accent_ink: 0x100f18,
@@ -386,7 +462,7 @@ impl Theme {
                 hover: 0x28515b,
                 line: 0x4b7480,
                 text: 0xffffff,
-                muted: 0xe1edf4,
+                muted: 0xe8f2f7,
                 accent: 0x64e8de,
                 accent_end: 0x88f2ff,
                 accent_ink: 0xffffff,
@@ -405,8 +481,8 @@ impl Theme {
                 control: 0x15342b,
                 hover: 0x1b3e33,
                 line: 0x365b4e,
-                text: 0xeaf7f2,
-                muted: 0xc1ded3,
+                text: 0xf2fbf8,
+                muted: 0xd0e8df,
                 accent: 0x34d399,
                 accent_end: 0x10b981,
                 accent_ink: 0xeaf7f2,
@@ -636,7 +712,39 @@ mod tests {
                 assert!(contrast(color, rgb(p.card)) >= 3.0);
             }
         }
-        assert!(contrast(rgb(0x839496), rgb(Theme::SolarizedDark.palette().list)) >= 4.5);
+        assert!(
+            contrast(
+                rgb(Theme::SolarizedDark.palette().text),
+                rgb(Theme::SolarizedDark.palette().list)
+            ) >= 7.0
+        );
+        assert!(
+            contrast(
+                rgb(Theme::SolarizedDark.palette().muted),
+                rgb(Theme::SolarizedDark.palette().card)
+            ) >= 5.5
+        );
+    }
+
+    #[test]
+    fn font_scale_round_trips_and_scales_text_styles() {
+        for scale in FontScale::ALL {
+            assert_eq!(FontScale::from_key(scale.key()), Some(scale));
+        }
+        let ctx = egui::Context::default();
+        FontScale::ExtraLarge.apply(&ctx);
+        let body = ctx
+            .global_style()
+            .text_styles
+            .get(&egui::TextStyle::Body)
+            .unwrap()
+            .size;
+        let base_body = egui::Style::default()
+            .text_styles
+            .get(&egui::TextStyle::Body)
+            .unwrap()
+            .size;
+        assert!(body > base_body);
     }
 
     #[test]
