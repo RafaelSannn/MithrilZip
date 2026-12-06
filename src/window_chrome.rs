@@ -19,7 +19,7 @@ use windows_sys::Win32::{
     },
 };
 
-pub(crate) const CAPTION_BUTTON_SIZE: egui::Vec2 = egui::vec2(44.0, 38.0);
+pub(crate) const CAPTION_BUTTON_SIZE: egui::Vec2 = egui::vec2(44.0, 48.0);
 pub(crate) const INSET: f32 = 5.0;
 
 pub(crate) struct WindowChrome {

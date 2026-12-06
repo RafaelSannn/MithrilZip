@@ -33,6 +33,7 @@ pub(crate) enum Destination {
     Smart,
 }
 
+#[derive(Clone)]
 pub(crate) enum Launch {
     Empty,
     Open(PathBuf),
@@ -45,6 +46,7 @@ pub(crate) enum Launch {
     Error(String),
 }
 
+#[derive(Clone)]
 pub(crate) struct BatchRequest {
     paths: Vec<PathBuf>,
     destination: Option<PathBuf>,
@@ -292,30 +294,38 @@ pub fn run(launch: Launch) -> eframe::Result {
     {
         viewport = viewport.with_icon(icon);
     }
-    let options = eframe::NativeOptions {
-        viewport,
-        renderer: eframe::Renderer::Glow,
-        ..Default::default()
+    let start_with = |multisampling| {
+        let options = eframe::NativeOptions {
+            viewport: viewport.clone(),
+            renderer: eframe::Renderer::Glow,
+            multisampling,
+            ..Default::default()
+        };
+        let launch_arg = launch.clone();
+        eframe::run_native(
+            "MithrilZip",
+            options,
+            Box::new(move |cc| {
+                let desktop = Desktop::new(launch_arg);
+                chrome::configure_fonts(&cc.egui_ctx);
+                desktop.theme.apply(&cc.egui_ctx);
+                desktop.font_scale.apply(&cc.egui_ctx);
+                #[cfg(windows)]
+                let desktop = {
+                    let mut desktop = desktop;
+                    desktop.window_chrome = crate::window_chrome::WindowChrome::attach(cc);
+                    desktop.sync_backdrop(cc, cc.egui_ctx.global_style().visuals.dark_mode);
+                    desktop
+                };
+                platform::prune_cache();
+                Ok(Box::new(desktop))
+            }),
+        )
     };
-    eframe::run_native(
-        "MithrilZip",
-        options,
-        Box::new(move |cc| {
-            let desktop = Desktop::new(launch);
-            chrome::configure_fonts(&cc.egui_ctx);
-            desktop.theme.apply(&cc.egui_ctx);
-            desktop.font_scale.apply(&cc.egui_ctx);
-            #[cfg(windows)]
-            let desktop = {
-                let mut desktop = desktop;
-                desktop.window_chrome = crate::window_chrome::WindowChrome::attach(cc);
-                desktop.sync_backdrop(cc, cc.egui_ctx.global_style().visuals.dark_mode);
-                desktop
-            };
-            platform::prune_cache();
-            Ok(Box::new(desktop))
-        }),
-    )
+    match start_with(4) {
+        Err(eframe::Error::NoGlutinConfigs(..)) => start_with(0),
+        other => other,
+    }
 }
 
 #[derive(Clone)]
@@ -1539,15 +1549,21 @@ impl Desktop {
                 if !context_title.is_empty() && context_max >= 56.0 {
                     ui.label(RichText::new("·").color(ui.visuals().weak_text_color()));
                     let title_width = (context_max - 16.0).max(24.0);
-                    ui.add_sized(
-                        [title_width, 24.0],
-                        egui::Label::new(
-                            RichText::new(context_title)
-                                .size(13.0)
-                                .color(ui.visuals().weak_text_color()),
-                        )
-                        .truncate()
-                        .selectable(false),
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(title_width, 32.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_max_width(title_width);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(context_title)
+                                        .size(13.0)
+                                        .color(ui.visuals().weak_text_color()),
+                                )
+                                .truncate()
+                                .selectable(false),
+                            );
+                        },
                     );
                 }
                 ui.add_space(6.0);
@@ -3218,8 +3234,8 @@ fn columns(ui: &egui::Ui, rect: egui::Rect, labels: [&str; 3], color: Color32, l
         Icon::Lock.paint(ui.painter(), area, ui.visuals().hyperlink_color);
         left += 19.0;
     }
-    let size = (rect.right() - 247.0 * factor).max(left + 105.0 * factor);
-    let date = (rect.right() - 139.0 * factor).max(size + 62.0 * factor);
+    let size = (rect.right() - 252.0 * factor).max(left + 100.0 * factor);
+    let date = (rect.right() - 148.0 * factor).max(size + 58.0 * factor);
     for (index, (x, right, text)) in [
         (left, size - 8.0, labels[0]),
         (size, date - 8.0, labels[1]),
@@ -3465,5 +3481,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fs_browser_stays_within_minimum_window_width() {
+        let ctx = egui::Context::default();
+        let mut desktop = Desktop::new(Launch::Empty);
+        desktop.lang = Lang::Pt;
+        let folder = tempfile::tempdir().unwrap();
+        let long_dir = folder
+            .path()
+            .join("PastaComNomeExtremamenteLongoParaTestarOverflowHorizontal");
+        std::fs::create_dir_all(&long_dir).unwrap();
+        desktop.fs_browser = FsBrowser::with_dir(long_dir);
+
+        let screen = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(860.0, 505.0),
+            )),
+            ..Default::default()
+        };
+        let mut panel_rect = egui::Rect::NOTHING;
+        let _ = ctx.run_ui(screen, |ui| {
+            let panel = egui::CentralPanel::default()
+                .frame(egui::Frame::new().inner_margin(18))
+                .show_inside(ui, |ui| {
+                    desktop.fs_browser.ui(ui, &ctx, Lang::Pt, desktop.theme);
+                });
+            panel_rect = panel.response.rect;
+        });
+        assert!(
+            panel_rect.right() <= 860.5,
+            "FsBrowser overflowed minimum 860px window: right={}",
+            panel_rect.right()
+        );
     }
 }

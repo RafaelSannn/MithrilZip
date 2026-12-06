@@ -561,9 +561,12 @@ impl FsBrowser {
                 self.error = Some(err);
             }
 
-            let search_width = (ui.available_width() * 0.28).clamp(155.0, 210.0);
-            let path_width =
-                (ui.available_width() - search_width - ui.spacing().item_spacing.x).max(120.0);
+            let avail = ui.available_width();
+            let spacing = ui.spacing().item_spacing.x;
+            let search_width = (avail * 0.30)
+                .clamp(120.0, 210.0)
+                .min((avail - spacing - 80.0).max(72.0));
+            let path_width = (avail - search_width - spacing).max(60.0);
 
             self.render_path_bar(ui, ctx, lang, path_width, &mut action, navigate_to);
 
@@ -898,13 +901,16 @@ impl FsBrowser {
         let frame =
             chrome::frame(ui, egui::Margin::symmetric(8, 0), 8).fill(ui.visuals().extreme_bg_color);
         if self.editing_path {
+            let inner = (path_width - 18.0).max(40.0);
             let response = frame
                 .show(ui, |ui| {
-                    ui.set_min_width((path_width - 18.0).max(60.0));
+                    ui.set_width(inner);
                     let edit = ui.add_sized(
-                        [(path_width - 18.0).max(60.0), 32.0],
+                        [inner, 32.0],
                         egui::TextEdit::singleline(&mut self.path_input)
                             .id(edit_id)
+                            .desired_width(inner)
+                            .margin(egui::Margin::ZERO)
                             .vertical_align(egui::Align::Center)
                             .frame(egui::Frame::NONE),
                     );
@@ -932,9 +938,10 @@ impl FsBrowser {
             return;
         }
 
-        let inner_width = (path_width - 18.0).max(80.0);
+        let inner_width = (path_width - 18.0).max(40.0);
         frame.show(ui, |ui| {
             ui.set_width(inner_width);
+            ui.set_max_width(inner_width);
             ui.allocate_ui_with_layout(
                 Vec2::new(inner_width, 32.0),
                 egui::Layout::right_to_left(egui::Align::Center),
@@ -957,12 +964,16 @@ impl FsBrowser {
                         self.focus_path = true;
                     }
                     ui.add_space(4.0);
-                    let crumbs_width = ui.available_width().max(24.0);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(crumbs_width, 32.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
+                    let crumbs_width = ui.available_width().max(16.0);
+                    let crumbs_rect =
+                        egui::Rect::from_min_size(ui.cursor().min, Vec2::new(crumbs_width, 32.0));
+                    ui.allocate_rect(crumbs_rect, egui::Sense::hover());
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(crumbs_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
                         |ui| {
-                            ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                            ui.set_clip_rect(crumbs_rect.intersect(ui.clip_rect()));
                             let crumbs = breadcrumbs(&self.current_dir);
                             let start = crumbs.len().saturating_sub(3);
                             if start > 0 {
@@ -1119,9 +1130,9 @@ fn place_button(ui: &mut egui::Ui, icon: Icon, label: &str, active: bool, theme:
 
 fn column_bounds(rect: Rect, factor: f32) -> [(f32, f32); 4] {
     let left = rect.left() + 31.0;
-    let kind = (rect.right() - 340.0 * factor).max(left + 120.0 * factor);
-    let size = (rect.right() - 235.0 * factor).max(kind + 68.0 * factor);
-    let date = (rect.right() - 135.0 * factor).max(size + 62.0 * factor);
+    let kind = (rect.right() - 348.0 * factor).max(left + 112.0 * factor);
+    let size = (rect.right() - 248.0 * factor).max(kind + 64.0 * factor);
+    let date = (rect.right() - 148.0 * factor).max(size + 58.0 * factor);
     [
         (left, kind - 8.0),
         (kind, size - 8.0),

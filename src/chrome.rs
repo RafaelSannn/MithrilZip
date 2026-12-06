@@ -139,6 +139,10 @@ pub fn configure_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Light);
     ctx.set_fonts(fonts);
+    ctx.options_mut(|options| {
+        options.tessellation_options.feathering_size_in_pixels = 1.25;
+        options.tessellation_options.bezier_tolerance = 0.05;
+    });
 }
 
 #[cfg(windows)]
@@ -925,9 +929,9 @@ fn rounded_edge(rect: Rect, radius: f32) -> impl Iterator<Item = (Pos2, Vec2)> {
         .into_iter()
         .enumerate()
         .flat_map(move |(quarter, center)| {
-            (0..=16).map(move |step| {
+            (0..=24).map(move |step| {
                 let angle =
-                    (quarter as f32 - 1.0 + step as f32 / 16.0) * std::f32::consts::FRAC_PI_2;
+                    (quarter as f32 - 1.0 + step as f32 / 24.0) * std::f32::consts::FRAC_PI_2;
                 let normal = vec2(angle.cos(), angle.sin());
                 (center + normal * radius, normal)
             })
@@ -1019,21 +1023,23 @@ pub(crate) fn search_field(
     if ui.ctx().memory(|memory| memory.has_focus(id)) {
         box_frame = box_frame.stroke(Stroke::new(1.0_f32, ui.visuals().hyperlink_color));
     }
-    let inner_width = (width - 18.0).max(60.0);
+    let inner_width = (width - 18.0).max(40.0);
     let height = 32.0;
     box_frame
         .show(ui, |ui| {
+            ui.set_max_width(inner_width);
             ui.allocate_ui_with_layout(
                 vec2(inner_width, height),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), egui::Sense::hover());
                     Icon::Search.paint(ui.painter(), rect, ui.visuals().weak_text_color());
-                    let text_width = (inner_width - 23.0).max(40.0);
+                    let text_width = (inner_width - 23.0).max(24.0);
                     ui.add_sized(
                         [text_width, height],
                         egui::TextEdit::singleline(query)
                             .id(id)
+                            .desired_width(text_width)
                             .hint_text(hint)
                             .margin(egui::Margin::ZERO)
                             .vertical_align(egui::Align::Center)
