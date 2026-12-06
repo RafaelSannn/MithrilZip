@@ -239,28 +239,41 @@ pub(crate) fn run_batch_cli(args: impl Iterator<Item = OsString>) -> i32 {
 }
 
 impl Launch {
+    fn absolutize(path: PathBuf) -> PathBuf {
+        if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir().map_or(path.clone(), |cwd| cwd.join(path))
+        }
+    }
+
     pub fn parse(mut args: impl Iterator<Item = OsString>) -> Self {
         let Some(first) = args.next() else {
             return Self::Empty;
         };
         if first == "--add" {
-            return Self::Add(args.map(PathBuf::from).collect());
+            return Self::Add(args.map(PathBuf::from).map(Self::absolutize).collect());
         }
         if first == "--quick-zip" || first == "--quick-7z" {
             let format = usize::from(first == "--quick-7z");
             let paths = args
                 .skip_while(|arg| arg == "--")
                 .map(PathBuf::from)
+                .map(Self::absolutize)
                 .collect();
             return Self::QuickCreate(paths, format);
         }
         if first == "--extract-batch" {
             return match BatchRequest::parse(args) {
-                Ok(request) => Self::Batch(request),
+                Ok(mut request) => {
+                    request.paths = request.paths.into_iter().map(Self::absolutize).collect();
+                    request.destination = request.destination.map(Self::absolutize);
+                    Self::Batch(request)
+                }
                 Err(error) => Self::Error(error.to_string()),
             };
         }
-        let path = args.next().map(PathBuf::from);
+        let path = args.next().map(PathBuf::from).map(Self::absolutize);
         match first.to_str() {
             Some("--extract") => path
                 .map(|p| Self::Extract(p, Destination::Chosen))
@@ -277,12 +290,15 @@ impl Launch {
             Some("--test") => path.map(Self::Test).unwrap_or(Self::Empty),
             Some("--hash") => path.map(Self::Hash).unwrap_or(Self::Empty),
             Some("--") => path.map(Self::Open).unwrap_or(Self::Empty),
-            _ => Self::Open(first.into()),
+            _ => Self::Open(Self::absolutize(first.into())),
         }
     }
 }
 
 pub fn run(launch: Launch) -> eframe::Result {
+    // Release any folder CWD inherited from File Explorer so Windows never reports "Folder in Use".
+    #[cfg(windows)]
+    let _ = std::env::set_current_dir(std::env::temp_dir());
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1060.0, 675.0])
         .with_min_inner_size([860.0, 505.0])

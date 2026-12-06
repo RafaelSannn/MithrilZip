@@ -1600,4 +1600,48 @@ mod tests {
             assert!(opened.check().is_err());
         }
     }
+
+    #[test]
+    fn extracted_folder_can_be_deleted_immediately_after_extract_and_publish() {
+        let Ok(engine) = Engine::discover() else {
+            return;
+        };
+        let work = temporary(None).unwrap();
+        let src_dir = work.path().join("R.E.P.O");
+        let nested = src_dir.join("Data");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(src_dir.join("readme.txt"), b"hello").unwrap();
+        fs::write(nested.join("asset.bin"), vec![42u8; 4096]).unwrap();
+
+        let zip = work.path().join("repo.zip");
+        let stop = AtomicBool::new(false);
+        engine
+            .create(
+                &zip,
+                std::slice::from_ref(&src_dir),
+                CreateOptions {
+                    format: FORMATS[0],
+                    level: 1,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+
+        let opened = engine.open(&zip, None, &stop).unwrap();
+        let dest = work.path().join("out");
+        fs::create_dir_all(&dest).unwrap();
+        let stage = temporary(Some(&dest)).unwrap();
+        let files = engine
+            .extract(&opened, stage.path(), None, None, &stop)
+            .unwrap();
+        let target = dest.join("R.E.P.O");
+        move_new(&files[0], &target).unwrap();
+        drop(stage);
+
+        // Immediately delete the extracted directory tree to confirm zero lingering handles.
+        fs::remove_dir_all(&target).unwrap();
+        assert!(!target.exists());
+    }
 }

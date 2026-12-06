@@ -1,6 +1,12 @@
-use crate::{i18n::Lang, paste_progress::GlassProgress, platform, theme::Theme};
+use crate::{
+    i18n::Lang,
+    paste_progress::{GlassProgress, ProgressPhase},
+    platform,
+    theme::Theme,
+};
 use mithrilzip::archive::{self, Archive, Engine, Error, Result};
 use std::{
+    cell::RefCell,
     fs::File,
     io::{Read as _, Seek as _, SeekFrom},
     mem::{ManuallyDrop, size_of},
@@ -9,10 +15,11 @@ use std::{
     ptr,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
+    time::{Duration, Instant},
 };
 use tempfile::TempDir;
 use windows::{
@@ -231,8 +238,273 @@ struct OleWorkerState {
     next_token: u64,
 }
 
+struct TransferTracker {
+    total_files: usize,
+    total_bytes: u64,
+    staging_done: AtomicBool,
+    bytes_read: AtomicU64,
+    files_eof: AtomicUsize,
+    active_streams: AtomicUsize,
+    shell_ended: AtomicBool,
+    in_operation: AtomicBool,
+    canceled: Arc<AtomicBool>,
+    completed: AtomicBool,
+    started_at: Instant,
+    last_activity_ms: AtomicU64,
+    all_eof_at_ms: AtomicU64,
+}
+
+impl TransferTracker {
+    fn new(
+        entries: &[(String, FILEDESCRIPTORW)],
+        canceled: Arc<AtomicBool>,
+        in_operation: bool,
+    ) -> Self {
+        let mut total_files = 0usize;
+        let mut total_bytes = 0u64;
+        for (_, descriptor) in entries {
+            if descriptor.dwFileAttributes != FILE_ATTRIBUTE_DIRECTORY.0 {
+                total_files += 1;
+                let size = (u64::from(descriptor.nFileSizeHigh) << 32)
+                    | u64::from(descriptor.nFileSizeLow);
+                total_bytes = total_bytes.saturating_add(size);
+            }
+        }
+        Self {
+            total_files,
+            total_bytes,
+            staging_done: AtomicBool::new(false),
+            bytes_read: AtomicU64::new(0),
+            files_eof: AtomicUsize::new(0),
+            active_streams: AtomicUsize::new(0),
+            shell_ended: AtomicBool::new(false),
+            in_operation: AtomicBool::new(in_operation),
+            canceled,
+            completed: AtomicBool::new(false),
+            started_at: Instant::now(),
+            last_activity_ms: AtomicU64::new(0),
+            all_eof_at_ms: AtomicU64::new(0),
+        }
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        self.started_at.elapsed().as_millis() as u64
+    }
+
+    fn touch(&self) {
+        self.last_activity_ms
+            .store(self.elapsed_ms().max(1), Ordering::Release);
+    }
+
+    fn mark_staging_done(&self) {
+        self.staging_done.store(true, Ordering::Release);
+        let now = self.elapsed_ms().max(1);
+        self.last_activity_ms.store(now, Ordering::Release);
+        if self.total_files == 0 {
+            self.all_eof_at_ms.store(now, Ordering::Release);
+        }
+    }
+
+    fn on_stream_open(&self) {
+        self.active_streams.fetch_add(1, Ordering::AcqRel);
+        self.all_eof_at_ms.store(0, Ordering::Release);
+        self.touch();
+    }
+
+    fn on_bytes_read(&self, count: u64) {
+        if count > 0 {
+            self.bytes_read.fetch_add(count, Ordering::Relaxed);
+        }
+        self.touch();
+    }
+
+    fn on_stream_eof(&self) {
+        self.files_eof.fetch_add(1, Ordering::AcqRel);
+        self.touch();
+    }
+
+    fn on_stream_drop(&self) {
+        let prev = self.active_streams.fetch_sub(1, Ordering::AcqRel);
+        let now = self.elapsed_ms().max(1);
+        self.last_activity_ms.store(now, Ordering::Release);
+        if prev <= 1 && self.files_eof.load(Ordering::Acquire) >= self.total_files {
+            let _ =
+                self.all_eof_at_ms
+                    .compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+
+    fn mark_shell_ended(&self) {
+        self.in_operation.store(false, Ordering::Release);
+        self.shell_ended.store(true, Ordering::Release);
+        self.touch();
+    }
+
+    fn phase1_percent(extract_percent: u8) -> u8 {
+        ((u32::from(extract_percent.min(100)) * 69) / 100) as u8
+    }
+
+    fn phase2_percent(&self) -> u8 {
+        if self.completed.load(Ordering::Acquire) {
+            return 100;
+        }
+        let files_ratio = if self.total_files > 0 {
+            (self.files_eof.load(Ordering::Acquire).min(self.total_files) as f64)
+                / (self.total_files as f64)
+        } else {
+            1.0
+        };
+        let ratio = if self.total_bytes > 0 {
+            let bytes_ratio = (self
+                .bytes_read
+                .load(Ordering::Relaxed)
+                .min(self.total_bytes) as f64)
+                / (self.total_bytes as f64);
+            bytes_ratio * 0.8 + files_ratio * 0.2
+        } else {
+            files_ratio
+        };
+        (70 + (ratio * 29.0).round() as u8).clamp(70, 99)
+    }
+
+    fn should_finish(&self, now_ms: u64) -> bool {
+        if !self.staging_done.load(Ordering::Acquire) {
+            return false;
+        }
+        let active = self.active_streams.load(Ordering::Acquire);
+        let last = self.last_activity_ms.load(Ordering::Acquire);
+        if self.canceled.load(Ordering::Acquire) {
+            return active == 0 || now_ms.saturating_sub(last) >= 500;
+        }
+        if active > 0 {
+            return false;
+        }
+        if self.shell_ended.load(Ordering::Acquire) {
+            return true;
+        }
+        if self.files_eof.load(Ordering::Acquire) >= self.total_files {
+            if !self.in_operation.load(Ordering::Acquire) {
+                return true;
+            }
+            let eof_at = self.all_eof_at_ms.load(Ordering::Acquire);
+            if eof_at > 0 && now_ms.saturating_sub(eof_at) >= 1_200 {
+                return true;
+            }
+        }
+        // Watchdog if Explorer aborted silently or user canceled a Shell conflict dialog.
+        now_ms.saturating_sub(last) >= 8_000
+    }
+
+    fn mark_completed(&self) {
+        self.completed.store(true, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    fn is_completed(&self) -> bool {
+        self.completed.load(Ordering::Acquire)
+    }
+}
+
+struct ActiveTransfer {
+    dialog: Option<PasteDialog>,
+    tracker: Arc<TransferTracker>,
+    storage: Arc<Mutex<Option<Arc<TempDir>>>>,
+    owner: HWND,
+    lang: Lang,
+    last_percent: Option<u8>,
+    phase2_started: Instant,
+}
+
+thread_local! {
+    static ACTIVE_TRANSFERS: RefCell<Vec<ActiveTransfer>> = const { RefCell::new(Vec::new()) };
+}
+
+fn register_active_transfer(transfer: ActiveTransfer) {
+    ACTIVE_TRANSFERS.with(|list| {
+        list.borrow_mut().push(transfer);
+    });
+}
+
+fn has_active_transfers() -> bool {
+    ACTIVE_TRANSFERS.with(|list| !list.borrow().is_empty())
+}
+
+fn clear_active_transfers() {
+    ACTIVE_TRANSFERS.with(|list| {
+        let mut items = list.borrow_mut();
+        for item in items.drain(..) {
+            item.tracker.canceled.store(true, Ordering::Release);
+            item.tracker.mark_completed();
+            if let Ok(mut storage) = item.storage.lock() {
+                *storage = None;
+            }
+        }
+    });
+}
+
+fn poll_active_transfers() {
+    ACTIVE_TRANSFERS.with(|list| {
+        let Ok(mut items) = list.try_borrow_mut() else {
+            return;
+        };
+        let mut idx = 0;
+        while idx < items.len() {
+            let remove = {
+                let item = &mut items[idx];
+                let now_ms = item.tracker.elapsed_ms();
+                let done = item.tracker.should_finish(now_ms);
+                if !done
+                    && item.dialog.is_none()
+                    && item.phase2_started.elapsed() >= Duration::from_millis(300)
+                {
+                    item.dialog = PasteDialog::new(item.lang, item.owner);
+                }
+                if let Some(dialog) = &mut item.dialog {
+                    if dialog.canceled() {
+                        item.tracker.canceled.store(true, Ordering::Release);
+                    }
+                    let pct = item.tracker.phase2_percent().min(99);
+                    if dialog.restore_shell_if_needed(item.lang, item.owner)
+                        || item.last_percent != Some(pct)
+                    {
+                        dialog.update(pct, ProgressPhase::Finalizing);
+                        item.last_percent = Some(pct);
+                    }
+                }
+                if done {
+                    item.tracker.mark_completed();
+                    if let Some(mut dialog) = item.dialog.take()
+                        && !item.tracker.canceled.load(Ordering::Acquire)
+                    {
+                        dialog.update(100, ProgressPhase::Finalizing);
+                    }
+                    if let Ok(mut storage) = item.storage.lock() {
+                        *storage = None;
+                    }
+                    platform::ole_log(&format!(
+                        "finish transfer files_eof={}/{} bytes={}/{}",
+                        item.tracker.files_eof.load(Ordering::Acquire),
+                        item.tracker.total_files,
+                        item.tracker.bytes_read.load(Ordering::Relaxed),
+                        item.tracker.total_bytes
+                    ));
+                    true
+                } else {
+                    false
+                }
+            };
+            if remove {
+                items.remove(idx);
+            } else {
+                idx += 1;
+            }
+        }
+    });
+}
+
 impl OleWorkerState {
     fn clear_current(&mut self) {
+        clear_active_transfers();
         if let Some(slot) = self.current.take() {
             slot.canceled.store(true, Ordering::Release);
             unsafe {
@@ -309,11 +581,13 @@ impl OleApartment {
                     while let Ok(job) = rx.try_recv() {
                         job(&mut state);
                     }
+                    poll_active_transfers();
+                    let timeout_ms = if has_active_transfers() { 50 } else { INFINITE };
                     unsafe {
                         MsgWaitForMultipleObjectsEx(
                             1,
                             &wake_raw,
-                            INFINITE,
+                            timeout_ms,
                             QS_ALLINPUT,
                             MWMO_INPUTAVAILABLE | MWMO_ALERTABLE,
                         );
@@ -762,10 +1036,14 @@ fn read_effect_from_medium(medium: &STGMEDIUM) -> Option<u32> {
 
 #[implement(IStream)]
 struct StagingFileStream {
-    file: Mutex<File>,
+    path: PathBuf,
+    file: Mutex<Option<File>>,
+    pos: AtomicU64,
     size: u64,
-    _stage: Arc<TempDir>,
+    stage: Mutex<Option<Arc<TempDir>>>,
     canceled: Arc<AtomicBool>,
+    tracker: Option<Arc<TransferTracker>>,
+    eof_recorded: AtomicBool,
     logged_read: AtomicBool,
 }
 
@@ -774,16 +1052,49 @@ impl StagingFileStream {
         path: &std::path::Path,
         stage: Arc<TempDir>,
         canceled: Arc<AtomicBool>,
+        tracker: Option<Arc<TransferTracker>>,
     ) -> Result<Self> {
         let file = platform::open_shared_read(path)?;
         let size = file.metadata()?.len();
+        if let Some(tracker) = &tracker {
+            tracker.on_stream_open();
+        }
         Ok(Self {
-            file: Mutex::new(file),
+            path: path.to_path_buf(),
+            file: Mutex::new(Some(file)),
+            pos: AtomicU64::new(0),
             size,
-            _stage: stage,
+            stage: Mutex::new(Some(stage)),
             canceled,
+            tracker,
+            eof_recorded: AtomicBool::new(false),
             logged_read: AtomicBool::new(false),
         })
+    }
+
+    fn record_eof(&self) {
+        if !self.eof_recorded.swap(true, Ordering::AcqRel)
+            && let Some(tracker) = &self.tracker
+        {
+            tracker.on_stream_eof();
+        }
+    }
+}
+
+impl Drop for StagingFileStream {
+    fn drop(&mut self) {
+        if let Ok(mut file) = self.file.lock() {
+            *file = None;
+        }
+        if let Ok(mut stage) = self.stage.lock() {
+            *stage = None;
+        }
+        if self.size == 0 {
+            self.record_eof();
+        }
+        if let Some(tracker) = &self.tracker {
+            tracker.on_stream_drop();
+        }
     }
 }
 
@@ -804,20 +1115,55 @@ impl ISequentialStream_Impl for StagingFileStream_Impl {
         if !self.logged_read.swap(true, Ordering::AcqRel) {
             platform::ole_log(&format!("IStream::Read first size={}", self.size));
         }
-        let Ok(mut file) = self.file.lock() else {
+        let Ok(mut guard) = self.file.lock() else {
             return STG_E_READFAULT;
         };
+        let current_pos = self.pos.load(Ordering::Acquire);
+        if current_pos >= self.size {
+            *guard = None;
+            self.record_eof();
+            platform::ole_log("IStream::Read eof read=0");
+            return S_FALSE;
+        }
+        if guard.is_none() {
+            let Ok(mut reopened) = platform::open_shared_read(&self.path) else {
+                return STG_E_READFAULT;
+            };
+            if reopened.seek(SeekFrom::Start(current_pos)).is_err() {
+                return STG_E_READFAULT;
+            }
+            *guard = Some(reopened);
+        }
         let buf = unsafe { std::slice::from_raw_parts_mut(pv.cast::<u8>(), cb as usize) };
         let mut total = 0usize;
+        let mut hit_eof = false;
         while total < buf.len() {
             if self.canceled.load(Ordering::Acquire) {
                 return HRESULT::from_win32(ERROR_CANCELLED.0);
             }
+            let Some(file) = guard.as_mut() else {
+                hit_eof = true;
+                break;
+            };
             match file.read(&mut buf[total..]) {
-                Ok(0) => break,
-                Ok(n) => total += n,
+                Ok(0) => {
+                    hit_eof = true;
+                    break;
+                }
+                Ok(n) => {
+                    total += n;
+                    self.pos.fetch_add(n as u64, Ordering::AcqRel);
+                    if let Some(tracker) = &self.tracker {
+                        tracker.on_bytes_read(n as u64);
+                    }
+                }
                 Err(_) => return STG_E_READFAULT,
             }
+        }
+        // Release the OS file handle immediately upon reaching EOF instead of waiting for IUnknown::Release.
+        if hit_eof || self.pos.load(Ordering::Acquire) >= self.size {
+            *guard = None;
+            self.record_eof();
         }
         if !pcbread.is_null() {
             unsafe { *pcbread = total as u32 };
@@ -845,23 +1191,21 @@ impl IStream_Impl for StagingFileStream_Impl {
         dworigin: STREAM_SEEK,
         plibnewposition: *mut u64,
     ) -> windows::core::Result<()> {
-        let pos = match dworigin {
-            STREAM_SEEK_SET => {
-                let offset = u64::try_from(dlibmove).map_err(|_| E_INVALIDARG)?;
-                SeekFrom::Start(offset)
-            }
-            STREAM_SEEK_CUR => SeekFrom::Current(dlibmove),
-            STREAM_SEEK_END => SeekFrom::End(dlibmove),
+        let current = self.pos.load(Ordering::Acquire);
+        let target = match dworigin {
+            STREAM_SEEK_SET => u64::try_from(dlibmove).map_err(|_| E_INVALIDARG)?,
+            STREAM_SEEK_CUR => current.checked_add_signed(dlibmove).ok_or(E_INVALIDARG)?,
+            STREAM_SEEK_END => self.size.checked_add_signed(dlibmove).ok_or(E_INVALIDARG)?,
             _ => return Err(E_INVALIDARG.into()),
         };
-        let new_pos = self
-            .file
-            .lock()
-            .map_err(|_| STG_E_READFAULT)?
-            .seek(pos)
-            .map_err(|_| STG_E_INVALIDFUNCTION)?;
+        let mut guard = self.file.lock().map_err(|_| STG_E_READFAULT)?;
+        if let Some(file) = guard.as_mut() {
+            file.seek(SeekFrom::Start(target))
+                .map_err(|_| STG_E_INVALIDFUNCTION)?;
+        }
+        self.pos.store(target, Ordering::Release);
         if !plibnewposition.is_null() {
-            unsafe { *plibnewposition = new_pos };
+            unsafe { *plibnewposition = target };
         }
         Ok(())
     }
@@ -949,17 +1293,25 @@ impl IStream_Impl for StagingFileStream_Impl {
     }
 
     fn Clone(&self) -> windows::core::Result<IStream> {
-        let file = self
-            .file
-            .lock()
-            .map_err(|_| STG_E_READFAULT)?
-            .try_clone()
-            .map_err(|_| STG_E_READFAULT)?;
+        let pos = self.pos.load(Ordering::Acquire);
+        let stage = self.stage.lock().map_err(|_| STG_E_READFAULT)?.clone();
+        let file = {
+            let guard = self.file.lock().map_err(|_| STG_E_READFAULT)?;
+            if let Some(existing) = guard.as_ref() {
+                Some(existing.try_clone().map_err(|_| STG_E_READFAULT)?)
+            } else {
+                None
+            }
+        };
         Ok(StagingFileStream {
+            path: self.path.clone(),
             file: Mutex::new(file),
+            pos: AtomicU64::new(pos),
             size: self.size,
-            _stage: self._stage.clone(),
+            stage: Mutex::new(stage),
             canceled: self.canceled.clone(),
+            tracker: None,
+            eof_recorded: AtomicBool::new(self.eof_recorded.load(Ordering::Acquire)),
             logged_read: AtomicBool::new(false),
         }
         .into())
@@ -970,7 +1322,8 @@ impl IStream_Impl for StagingFileStream_Impl {
 struct VirtualFiles {
     selection: Selection,
     formats: Formats,
-    storage: Mutex<Option<Arc<TempDir>>>,
+    storage: Arc<Mutex<Option<Arc<TempDir>>>>,
+    tracker: Mutex<Option<Arc<TransferTracker>>>,
     prepare_lock: Mutex<()>,
     preparing_tid: AtomicU32,
     canceled: Arc<AtomicBool>,
@@ -986,7 +1339,8 @@ impl VirtualFiles {
         Self {
             selection,
             formats,
-            storage: Mutex::new(None),
+            storage: Arc::new(Mutex::new(None)),
+            tracker: Mutex::new(None),
             prepare_lock: Mutex::new(()),
             preparing_tid: AtomicU32::new(0),
             canceled: Arc::new(AtomicBool::new(false)),
@@ -1078,7 +1432,7 @@ impl VirtualFiles {
                 self.preparing_tid.store(tid, Ordering::Release);
                 let res = self.prepare_selection();
                 self.preparing_tid.store(0, Ordering::Release);
-                let staged = res.map_err(|err| {
+                let (staged, active_transfer) = res.map_err(|err| {
                     let code = if err.canceled {
                         HRESULT::from_win32(ERROR_CANCELLED.0)
                     } else {
@@ -1088,21 +1442,32 @@ impl VirtualFiles {
                 })?;
                 let arc = Arc::new(staged);
                 *self.storage.lock().map_err(|_| STG_E_READFAULT)? = Some(arc.clone());
+                register_active_transfer(active_transfer);
                 arc
             }
         };
+        let tracker = self.tracker.lock().map_err(|_| STG_E_READFAULT)?.clone();
         let path = stage.path().join(relative);
-        let stream = StagingFileStream::open(&path, stage, self.canceled.clone())
+        let stream = StagingFileStream::open(&path, stage, self.canceled.clone(), tracker)
             .map_err(|_| windows::core::Error::from(STG_E_READFAULT))?;
+        poll_active_transfers();
         Ok(stream.into())
     }
 
-    fn prepare_selection(&self) -> Result<TempDir> {
+    fn prepare_selection(&self) -> Result<(TempDir, ActiveTransfer)> {
         let owner =
             HWND(unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() });
         let selection = &self.selection;
         let cancel = &*self.canceled;
         cancel.store(false, Ordering::Release);
+        let tracker = Arc::new(TransferTracker::new(
+            &selection.entries,
+            self.canceled.clone(),
+            self.in_operation.load(Ordering::Acquire),
+        ));
+        if let Ok(mut slot) = self.tracker.lock() {
+            *slot = Some(tracker.clone());
+        }
         let percent = Arc::new(AtomicU8::new(0));
         let engine = selection
             .engine
@@ -1147,11 +1512,11 @@ impl VirtualFiles {
                     if dialog.canceled() {
                         cancel.store(true, Ordering::Release);
                     }
-                    let value = percent.load(Ordering::Relaxed).min(99);
+                    let value = TransferTracker::phase1_percent(percent.load(Ordering::Relaxed));
                     if dialog.restore_shell_if_needed(self.lang, owner)
                         || last_percent != Some(value)
                     {
-                        dialog.update(value);
+                        dialog.update(value, ProgressPhase::Extracting);
                         last_percent = Some(value);
                     }
                     event.wait_pumping(50);
@@ -1165,10 +1530,22 @@ impl VirtualFiles {
                 .recv()
                 .map_err(|_| Error::new("Clipboard extraction worker failed."))??;
             archive::check(cancel)?;
-            if let Some(mut dialog) = dialog {
-                dialog.update(100);
+            tracker.mark_staging_done();
+            let mut last_percent = None;
+            if let Some(dialog) = &mut dialog {
+                dialog.update(70, ProgressPhase::Finalizing);
+                last_percent = Some(70);
             }
-            Ok(stage)
+            let active = ActiveTransfer {
+                dialog,
+                tracker,
+                storage: self.storage.clone(),
+                owner,
+                lang: self.lang,
+                last_percent,
+                phase2_started: Instant::now(),
+            };
+            Ok((stage, active))
         })
     }
 
@@ -1193,6 +1570,11 @@ impl IDataObjectAsyncCapability_Impl for VirtualFiles_Impl {
     fn StartOperation(&self, _: Ref<IBindCtx>) -> windows::core::Result<()> {
         platform::ole_log("StartOperation VirtualFiles");
         self.in_operation.store(true, Ordering::Release);
+        if let Ok(slot) = self.tracker.lock()
+            && let Some(tracker) = slot.as_ref()
+        {
+            tracker.in_operation.store(true, Ordering::Release);
+        }
         Ok(())
     }
 
@@ -1211,7 +1593,13 @@ impl IDataObjectAsyncCapability_Impl for VirtualFiles_Impl {
             hr.0 as u32
         ));
         self.in_operation.store(false, Ordering::Release);
+        if let Ok(slot) = self.tracker.lock()
+            && let Some(tracker) = slot.as_ref()
+        {
+            tracker.mark_shell_ended();
+        }
         self.release_storage();
+        poll_active_transfers();
         Ok(())
     }
 }
@@ -1305,7 +1693,26 @@ impl IDataObject_Impl for VirtualFiles_Impl {
             if let Some(effect) = read_effect_from_medium(medium) {
                 self.performed_effect.store(effect, Ordering::Release);
                 if effect != DROPEFFECT_NONE.0 {
-                    self.release_storage();
+                    let can_release = self
+                        .tracker
+                        .lock()
+                        .ok()
+                        .and_then(|slot| slot.as_ref().cloned())
+                        .is_none_or(|tracker| {
+                            let active = tracker.active_streams.load(Ordering::Acquire);
+                            if active == 0
+                                && (!self.in_operation.load(Ordering::Acquire)
+                                    || tracker.files_eof.load(Ordering::Acquire)
+                                        >= tracker.total_files)
+                            {
+                                tracker.mark_shell_ended();
+                            }
+                            active == 0
+                        });
+                    if can_release {
+                        self.release_storage();
+                    }
+                    poll_active_transfers();
                 }
             }
             if frelease.as_bool() {
@@ -1773,7 +2180,7 @@ impl PasteDialog {
     fn canceled(&self) -> bool {
         match self {
             Self::Glass(dialog) => dialog.canceled(),
-            Self::Shell(dialog) => unsafe { dialog.0.HasUserCancelled() }.as_bool(),
+            Self::Shell(dialog) => unsafe { dialog.dialog.HasUserCancelled() }.as_bool(),
         }
     }
 
@@ -1789,15 +2196,19 @@ impl PasteDialog {
         }
     }
 
-    fn update(&mut self, percent: u8) {
+    fn update(&mut self, percent: u8, phase: ProgressPhase) {
         match self {
-            Self::Glass(dialog) => dialog.update(percent),
-            Self::Shell(dialog) => dialog.update(percent),
+            Self::Glass(dialog) => dialog.update(percent, phase),
+            Self::Shell(dialog) => dialog.update(percent, phase),
         }
     }
 }
 
-struct PasteProgress(IProgressDialog);
+struct PasteProgress {
+    dialog: IProgressDialog,
+    lang: Lang,
+    phase: Option<ProgressPhase>,
+}
 
 impl PasteProgress {
     fn new(lang: Lang, owner: HWND) -> windows::core::Result<Self> {
@@ -1810,9 +2221,9 @@ impl PasteProgress {
             )?;
             dialog.SetTitle(windows::core::w!("MithrilZip"))?;
             let message = HSTRING::from(lang.text(
-                "Preparando arquivos para colar no Explorador…",
-                "Preparing files to paste in File Explorer…",
-                "Preparando archivos para pegar en el Explorador…",
+                "Extraindo arquivos…",
+                "Extracting files…",
+                "Extrayendo archivos…",
             ));
             dialog.SetLine(1, &message, false, None)?;
             // Run without owning Explorer's HWND so UI input never locks up,
@@ -1828,15 +2239,35 @@ impl PasteProgress {
             {
                 crate::paste_progress::promote_window_topmost(hwnd.0 as _, owner.0);
             }
-            Ok(Self(dialog))
+            Ok(Self {
+                dialog,
+                lang,
+                phase: Some(ProgressPhase::Extracting),
+            })
         }
     }
 
-    fn update(&self, percent: u8) {
+    fn update(&mut self, percent: u8, phase: ProgressPhase) {
         let label = HSTRING::from(format!("{percent}%"));
         unsafe {
-            let _ = self.0.SetProgress(u32::from(percent), 100);
-            let _ = self.0.SetLine(2, &label, false, None);
+            if self.phase != Some(phase) {
+                let text = match phase {
+                    ProgressPhase::Extracting => self.lang.text(
+                        "Extraindo arquivos…",
+                        "Extracting files…",
+                        "Extrayendo archivos…",
+                    ),
+                    ProgressPhase::Finalizing => self.lang.text(
+                        "Finalizando cópia no destino…",
+                        "Finalizing copy to destination…",
+                        "Finalizando copia en destino…",
+                    ),
+                };
+                let _ = self.dialog.SetLine(1, &HSTRING::from(text), false, None);
+                self.phase = Some(phase);
+            }
+            let _ = self.dialog.SetProgress(u32::from(percent), 100);
+            let _ = self.dialog.SetLine(2, &label, false, None);
         }
     }
 }
@@ -1845,12 +2276,12 @@ impl Drop for PasteProgress {
     fn drop(&mut self) {
         platform::ole_log("finish progress fallback");
         unsafe {
-            if let Ok(win) = self.0.cast::<IOleWindow>()
+            if let Ok(win) = self.dialog.cast::<IOleWindow>()
                 && let Ok(hwnd) = win.GetWindow()
             {
                 crate::paste_progress::hide_window(hwnd.0 as _);
             }
-            let _ = self.0.StopProgressDialog();
+            let _ = self.dialog.StopProgressDialog();
         }
     }
 }
@@ -2229,5 +2660,120 @@ mod tests {
         assert!(!clipboard.check_owner());
         fs::remove_file(&zip).unwrap();
         assert!(!zip.exists());
+    }
+
+    #[test]
+    fn two_phase_transfer_waits_for_all_streams_and_end_operation_and_releases_handles() {
+        let _ole = OleScope::enter().unwrap();
+        let Ok(engine) = Engine::discover() else {
+            return;
+        };
+        let work = mithrilzip::archive::temporary(None).unwrap();
+        let folder = work.path().join("R.E.P.O");
+        fs::create_dir_all(&folder).unwrap();
+        let file_a = folder.join("a.bin");
+        let file_b = folder.join("b.bin");
+        fs::write(&file_a, vec![0xAAu8; 4096]).unwrap();
+        fs::write(&file_b, vec![0xBBu8; 8192]).unwrap();
+        let zip = work.path().join("repo.zip");
+        let stop = AtomicBool::new(false);
+        engine
+            .create(
+                &zip,
+                std::slice::from_ref(&folder),
+                mithrilzip::archive::CreateOptions {
+                    format: mithrilzip::archive::FORMATS[0],
+                    level: 1,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+
+        let archive = Arc::new(engine.open(&zip, None, &stop).unwrap());
+        let root_ids = archive.children("").to_vec();
+        let selection = Selection::new(engine, archive, root_ids, "", None).unwrap();
+        let files = windows_core::ComObject::new(VirtualFiles::new(
+            selection,
+            Formats::register().unwrap(),
+            Lang::Pt,
+        ));
+        let async_cap: IDataObjectAsyncCapability = files.to_interface();
+        let data_object: IDataObject = files.to_interface();
+        let formats = files.formats;
+
+        // Phase 1 percent stays in 0..=69 until 7z finishes.
+        assert_eq!(TransferTracker::phase1_percent(0), 0);
+        assert_eq!(TransferTracker::phase1_percent(100), 69);
+
+        unsafe { async_cap.StartOperation(None) }.unwrap();
+        let dest = work.path().join("pasted");
+        fs::create_dir_all(&dest).unwrap();
+
+        let mut file_indices = Vec::new();
+        for (idx, (_, desc)) in files.selection.entries.iter().enumerate() {
+            if desc.dwFileAttributes != FILE_ATTRIBUTE_DIRECTORY.0 {
+                file_indices.push(idx);
+            }
+        }
+        assert_eq!(file_indices.len(), 2);
+
+        // Read first file completely into destination; transfer must NOT be complete yet.
+        for (step, &idx) in file_indices.iter().enumerate() {
+            let fmt = format_etc(formats.contents, idx as i32, TYMED_ISTREAM.0);
+            let mut medium = unsafe { data_object.GetData(&fmt) }.unwrap();
+            let tracker = files.tracker.lock().unwrap().clone().unwrap();
+            assert!(!tracker.is_completed());
+            assert!(!tracker.should_finish(tracker.elapsed_ms()));
+
+            let stream = unsafe { (*medium.u.pstm).as_ref().unwrap().clone() };
+            let mut out = Vec::new();
+            let mut buf = [0u8; 2048];
+            loop {
+                let mut n = 0u32;
+                let hr =
+                    unsafe { stream.Read(buf.as_mut_ptr().cast(), buf.len() as u32, Some(&mut n)) };
+                if n > 0 {
+                    out.extend_from_slice(&buf[..n as usize]);
+                }
+                if hr == S_FALSE || n == 0 {
+                    break;
+                }
+            }
+            let out_path = dest.join(format!("item-{step}.bin"));
+            fs::write(&out_path, &out).unwrap();
+            // Even before dropping `stream`, the underlying staging file handle was closed at EOF.
+            let stage_file = files
+                .storage
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .path()
+                .join(&files.selection.entries[idx].0);
+            fs::remove_file(&stage_file).unwrap();
+
+            drop(stream);
+            unsafe { ReleaseStgMedium(&mut medium) };
+            poll_active_transfers();
+            if step == 0 {
+                assert!(tracker.phase2_percent() >= 70 && tracker.phase2_percent() < 100);
+                assert!(!tracker.is_completed());
+            }
+        }
+
+        let tracker = files.tracker.lock().unwrap().clone().unwrap();
+        // Still waiting for Explorer's EndOperation while StartOperation is active.
+        assert!(!tracker.is_completed());
+
+        unsafe { async_cap.EndOperation(S_OK, None, DROPEFFECT_COPY.0) }.unwrap();
+        assert!(tracker.is_completed());
+        assert_eq!(tracker.phase2_percent(), 100);
+        assert!(files.storage.lock().unwrap().is_none());
+
+        // Destination folder must be immediately deletable with zero open handles.
+        fs::remove_dir_all(&dest).unwrap();
+        assert!(!dest.exists());
     }
 }

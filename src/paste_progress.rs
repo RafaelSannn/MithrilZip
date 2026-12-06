@@ -20,6 +20,12 @@ pub(crate) struct GlassProgress {
     canceled: Arc<AtomicBool>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProgressPhase {
+    Extracting,
+    Finalizing,
+}
+
 impl GlassProgress {
     pub(crate) fn start(theme: Theme, lang: Lang, owner: HWND) -> io::Result<Self> {
         platform::ole_log(&format!(
@@ -63,9 +69,15 @@ impl GlassProgress {
         })
     }
 
-    pub(crate) fn update(&mut self, percent: u8) {
+    pub(crate) fn update(&mut self, percent: u8, phase: ProgressPhase) {
+        let encoded = percent.min(100)
+            | if phase == ProgressPhase::Finalizing {
+                0x80
+            } else {
+                0
+            };
         if let Some(input) = &mut self.input
-            && input.write_all(&[percent]).is_err()
+            && input.write_all(&[encoded]).is_err()
         {
             self.input = None;
         }
@@ -148,7 +160,10 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> eframe::Result {
                 let mut input = io::stdin().lock();
                 let mut byte = [0];
                 while input.read_exact(&mut byte).is_ok() {
-                    reader.percent.store(byte[0].min(100), Ordering::Relaxed);
+                    let phase = u8::from((byte[0] & 0x80) != 0);
+                    let pct = (byte[0] & 0x7f).min(100);
+                    reader.phase.store(phase, Ordering::Relaxed);
+                    reader.percent.store(pct, Ordering::Relaxed);
                     ctx.request_repaint();
                 }
                 reader.finished.store(true, Ordering::Release);
@@ -277,6 +292,7 @@ pub(crate) fn promote_window_topmost(hwnd: HWND, owner: HWND) {
 #[derive(Default)]
 struct ProgressState {
     percent: AtomicU8,
+    phase: AtomicU8,
     finished: AtomicBool,
 }
 
@@ -325,6 +341,7 @@ impl eframe::App for ProgressWindow {
         let bounds = ui.max_rect();
         chrome::paint_surface(ui.painter(), bounds, 8, theme, chrome::Surface::Card);
         let percent = self.state.percent.load(Ordering::Relaxed);
+        let finalizing = self.state.phase.load(Ordering::Relaxed) != 0;
         let scale = crate::theme::FontScale::current(ui);
         let margin = 20_i8;
         let inner_width = (bounds.width() - f32::from(margin) * 2.0).max(120.0);
@@ -333,15 +350,20 @@ impl eframe::App for ProgressWindow {
             ui.horizontal(|ui| {
                 chrome::brand(ui, (26.0 * scale.factor()).round());
                 ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new(self.lang.text(
-                        "Preparando para colar",
-                        "Preparing to paste",
-                        "Preparando para pegar",
-                    ))
-                    .size(scale.size(16.0))
-                    .strong(),
-                );
+                let title = if finalizing {
+                    self.lang.text(
+                        "Finalizando cópia no destino…",
+                        "Finalizing copy to destination…",
+                        "Finalizando copia en destino…",
+                    )
+                } else {
+                    self.lang.text(
+                        "Extraindo arquivos…",
+                        "Extracting files…",
+                        "Extrayendo archivos…",
+                    )
+                };
+                ui.label(egui::RichText::new(title).size(scale.size(16.0)).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         egui::RichText::new(format!("{percent}%"))
