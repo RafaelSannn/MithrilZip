@@ -4,7 +4,7 @@ use eframe::egui::{
     Vec2, pos2, vec2,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Open,
     New,
@@ -29,6 +29,11 @@ pub enum Icon {
     Refresh,
     Drive,
     Home,
+    Desktop,
+    Pictures,
+    Music,
+    Videos,
+    Pin,
     Edit,
     Search,
     Chevron,
@@ -81,6 +86,11 @@ impl Icon {
             Self::Refresh => glyphs::ARROW_COUNTER_CLOCKWISE,
             Self::Drive => glyphs::HARD_DRIVES,
             Self::Home => glyphs::HOUSE,
+            Self::Desktop => glyphs::DESKTOP,
+            Self::Pictures => glyphs::IMAGE,
+            Self::Music => glyphs::MUSIC_NOTE,
+            Self::Videos => glyphs::FILM_STRIP,
+            Self::Pin => glyphs::PUSH_PIN,
             Self::Edit => glyphs::PENCIL_SIMPLE,
             Self::Search => glyphs::MAGNIFYING_GLASS,
             Self::Chevron => glyphs::CARET_DOWN,

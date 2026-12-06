@@ -121,8 +121,24 @@ impl Lang {
         self.text("Área de Trabalho", "Desktop", "Escritorio")
     }
 
+    pub fn downloads_place(self) -> &'static str {
+        self.text("Downloads", "Downloads", "Descargas")
+    }
+
     pub fn documents_place(self) -> &'static str {
         self.text("Documentos", "Documents", "Documentos")
+    }
+
+    pub fn pictures_place(self) -> &'static str {
+        self.text("Imagens", "Pictures", "Imágenes")
+    }
+
+    pub fn music_place(self) -> &'static str {
+        self.text("Músicas", "Music", "Música")
+    }
+
+    pub fn videos_place(self) -> &'static str {
+        self.text("Vídeos", "Videos", "Vídeos")
     }
 
     pub fn edit_path(self) -> &'static str {

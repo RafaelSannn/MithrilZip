@@ -58,6 +58,20 @@ pub(crate) enum FsAction {
     Drag(Vec<PathBuf>),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SidebarPlace {
+    icon: Icon,
+    label: String,
+    path: PathBuf,
+    remapped: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SidebarDrive {
+    path: PathBuf,
+    label: String,
+}
+
 pub(crate) struct FsBrowser {
     current_dir: PathBuf,
     back: Vec<PathBuf>,
@@ -73,7 +87,9 @@ pub(crate) struct FsBrowser {
     path_input: String,
     focus_path: bool,
     error: Option<String>,
-    drives: Vec<PathBuf>,
+    places: Vec<SidebarPlace>,
+    places_lang: Option<Lang>,
+    drives: Vec<SidebarDrive>,
     persist: bool,
     drag_origin: Option<(usize, egui::Pos2)>,
 }
@@ -107,6 +123,8 @@ impl FsBrowser {
             path_input: dir.display().to_string(),
             focus_path: false,
             error: None,
+            places: Vec::new(),
+            places_lang: None,
             drives: Vec::new(),
             persist,
             drag_origin: None,
@@ -215,6 +233,9 @@ impl FsBrowser {
                 .collect();
         }
         self.refresh_drives();
+        if let Some(lang) = self.places_lang {
+            self.places = build_sidebar_places(lang);
+        }
         res
     }
 
@@ -436,6 +457,13 @@ impl FsBrowser {
         self.drives = enumerate_drives();
     }
 
+    fn ensure_sidebar_places(&mut self, lang: Lang) {
+        if self.places_lang != Some(lang) {
+            self.places = build_sidebar_places(lang);
+            self.places_lang = Some(lang);
+        }
+    }
+
     pub(crate) fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -446,9 +474,8 @@ impl FsBrowser {
         let mut action = None;
         let mut navigate_to = None;
 
+        self.ensure_sidebar_places(lang);
         let scale = FontScale::current(ui);
-        let places = quick_places(lang);
-        let drive_labels: Vec<String> = self.drives.iter().map(|d| drive_label(d)).collect();
         let label_font = egui::FontId::proportional(scale.size(13.5));
         let heading_font = egui::TextStyle::Small.resolve(ui.style());
         let max_text_w = ui.fonts_mut(|fonts| {
@@ -460,16 +487,16 @@ impl FsBrowser {
                     .x;
                 max_w = max_w.max(w);
             }
-            for (_, label, _) in &places {
+            for place in &self.places {
                 let w = fonts
-                    .layout_no_wrap(label.clone(), label_font.clone(), Color32::WHITE)
+                    .layout_no_wrap(place.label.clone(), label_font.clone(), Color32::WHITE)
                     .size()
                     .x;
                 max_w = max_w.max(w);
             }
-            for label in &drive_labels {
+            for drive in &self.drives {
                 let w = fonts
-                    .layout_no_wrap(label.clone(), label_font.clone(), Color32::WHITE)
+                    .layout_no_wrap(drive.label.clone(), label_font.clone(), Color32::WHITE)
                     .size()
                     .x;
                 max_w = max_w.max(w);
@@ -485,34 +512,51 @@ impl FsBrowser {
             .exact_size(sidebar_width)
             .frame(egui::Frame::new().inner_margin(12))
             .show_inside(ui, |ui| {
-                ui.label(
-                    RichText::new(lang.quick_access())
-                        .small()
-                        .strong()
-                        .color(ui.visuals().weak_text_color()),
-                );
-                ui.add_space(4.0);
-                for (icon, label, path) in places {
-                    let active = self.current_dir == path;
-                    if place_button(ui, icon, &label, active, theme) {
-                        navigate_to = Some(path);
-                    }
-                }
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new(lang.drives())
-                        .small()
-                        .strong()
-                        .color(ui.visuals().weak_text_color()),
-                );
-                ui.add_space(4.0);
                 egui::ScrollArea::vertical()
-                    .id_salt("fs-drives-scroll")
+                    .id_salt("fs-sidebar-scroll")
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        for (drive, label) in self.drives.iter().zip(&drive_labels) {
-                            let active = self.current_dir == *drive;
-                            if place_button(ui, Icon::Drive, label, active, theme) {
-                                navigate_to = Some(drive.clone());
+                        ui.label(
+                            RichText::new(lang.quick_access())
+                                .small()
+                                .strong()
+                                .color(ui.visuals().weak_text_color()),
+                        );
+                        ui.add_space(4.0);
+                        for place in &self.places {
+                            let active = same_path(&self.current_dir, &place.path);
+                            if place_button(
+                                ui,
+                                place.icon,
+                                &place.label,
+                                Some(&place.path),
+                                place.remapped,
+                                active,
+                                theme,
+                            ) {
+                                navigate_to = Some(place.path.clone());
+                            }
+                        }
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(lang.drives())
+                                .small()
+                                .strong()
+                                .color(ui.visuals().weak_text_color()),
+                        );
+                        ui.add_space(4.0);
+                        for drive in &self.drives {
+                            let active = same_path(&self.current_dir, &drive.path);
+                            if place_button(
+                                ui,
+                                Icon::Drive,
+                                &drive.label,
+                                Some(&drive.path),
+                                false,
+                                active,
+                                theme,
+                            ) {
+                                navigate_to = Some(drive.path.clone());
                             }
                         }
                     });
@@ -1158,7 +1202,33 @@ pub(crate) fn compute_sidebar_width(
     (max_text_width + overhead).ceil().clamp(min_w, max_w)
 }
 
-fn place_button(ui: &mut egui::Ui, icon: Icon, label: &str, active: bool, theme: Theme) -> bool {
+fn sidebar_tooltip(
+    label: &str,
+    path: Option<&Path>,
+    truncated: bool,
+    remapped: bool,
+) -> Option<String> {
+    if truncated {
+        Some(match path {
+            Some(path) => format!("{label}\n{}", path.display()),
+            None => label.to_owned(),
+        })
+    } else if remapped {
+        path.map(|path| path.display().to_string())
+    } else {
+        None
+    }
+}
+
+fn place_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    tooltip_path: Option<&Path>,
+    remapped: bool,
+    active: bool,
+    theme: Theme,
+) -> bool {
     let scale = FontScale::current(ui);
     let (rect, response) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), (28.0 * scale.factor()).round()),
@@ -1217,8 +1287,8 @@ fn place_button(ui: &mut egui::Ui, icon: Icon, label: &str, active: bool, theme:
     ui.painter()
         .with_clip_rect(ui.clip_rect().intersect(text_rect))
         .galley(text_pos, galley, ui.visuals().text_color());
-    if truncated {
-        response.on_hover_text(label).clicked()
+    if let Some(tip) = sidebar_tooltip(label, tooltip_path, truncated, remapped) {
+        response.on_hover_text(tip).clicked()
     } else {
         response.clicked()
     }
@@ -1347,6 +1417,10 @@ fn initial_dir() -> PathBuf {
     {
         return saved;
     }
+    #[cfg(windows)]
+    if let Some(downloads) = known_folder(&windows::Win32::UI::Shell::FOLDERID_Downloads) {
+        return downloads;
+    }
     if let Some(home) = home_dir() {
         let downloads = home.join("Downloads");
         if downloads.is_dir() {
@@ -1406,22 +1480,305 @@ fn breadcrumbs(dir: &Path) -> Vec<(String, PathBuf)> {
     parts
 }
 
-fn quick_places(lang: Lang) -> Vec<(Icon, String, PathBuf)> {
-    let mut list = Vec::new();
-    if let Some(home) = home_dir() {
-        let candidates = [
-            (Icon::Home, lang.home_place(), home.clone()),
-            (Icon::Folder, lang.desktop_place(), home.join("Desktop")),
-            (Icon::Extract, "Downloads", home.join("Downloads")),
-            (Icon::Folder, lang.documents_place(), home.join("Documents")),
-        ];
-        for (icon, label, path) in candidates {
-            if path.is_dir() {
-                list.push((icon, label.to_owned(), path));
+fn path_compare_key(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let trimmed = if cfg!(windows) {
+        let s = raw.trim_end_matches(['\\', '/']);
+        if s.is_empty() { raw.as_ref() } else { s }
+    } else if raw.len() > 1 {
+        raw.trim_end_matches('/')
+    } else {
+        raw.as_ref()
+    };
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    path_compare_key(a) == path_compare_key(b)
+}
+
+fn is_remapped_outside_profile(path: &Path, profile: Option<&Path>) -> bool {
+    let Some(profile) = profile else {
+        return false;
+    };
+    let p_key = path_compare_key(path);
+    let root_key = path_compare_key(profile);
+    if p_key == root_key {
+        return false;
+    }
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    let Some(rest) = p_key.strip_prefix(&root_key) else {
+        return true;
+    };
+    !rest.starts_with(sep) && !rest.starts_with('/')
+}
+
+fn dedupe_sidebar_places(
+    standard: Vec<SidebarPlace>,
+    pinned: Vec<(String, PathBuf)>,
+) -> Vec<SidebarPlace> {
+    let mut seen = BTreeSet::new();
+    let mut result = Vec::with_capacity(standard.len() + pinned.len());
+    for place in standard {
+        if seen.insert(path_compare_key(&place.path)) {
+            result.push(place);
+        }
+    }
+    for (label, path) in pinned {
+        if seen.insert(path_compare_key(&path)) {
+            result.push(SidebarPlace {
+                icon: Icon::Pin,
+                label,
+                path,
+                remapped: false,
+            });
+        }
+    }
+    result
+}
+
+#[cfg(any(not(windows), test))]
+fn parse_xdg_user_dirs(contents: &str, home: &Path) -> std::collections::BTreeMap<String, PathBuf> {
+    let mut map = std::collections::BTreeMap::new();
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if !key.starts_with("XDG_") || !key.ends_with("_DIR") {
+            continue;
+        }
+        let mut val = value.trim();
+        if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
+            val = &val[1..val.len() - 1];
+        }
+        let unescaped = val.replace(r#"\""#, "\"").replace(r"\\", r"\");
+        let expanded = if unescaped == "$HOME" || unescaped == "${HOME}" {
+            home.to_path_buf()
+        } else if let Some(rest) = unescaped
+            .strip_prefix("$HOME/")
+            .or_else(|| unescaped.strip_prefix("${HOME}/"))
+        {
+            home.join(rest)
+        } else if unescaped.is_empty() {
+            continue;
+        } else {
+            PathBuf::from(unescaped)
+        };
+        map.insert(key.to_owned(), expanded);
+    }
+    map
+}
+
+#[cfg(windows)]
+fn known_folder(id: &windows::core::GUID) -> Option<PathBuf> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+
+    let raw = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()? };
+    let text = unsafe { raw.to_string().ok() };
+    unsafe { CoTaskMemFree(Some(raw.as_ptr().cast())) };
+    let path = PathBuf::from(text?);
+    path.is_dir().then(|| normalize_dir(&path))
+}
+
+#[cfg(windows)]
+fn enumerate_quick_access_pins() -> Vec<(String, PathBuf)> {
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    };
+    use windows::Win32::UI::Shell::{
+        BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+    };
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe { CoUninitialize() };
             }
         }
     }
-    list
+
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let _guard = if hr.is_ok() {
+        ComGuard(true)
+    } else if hr == RPC_E_CHANGED_MODE {
+        ComGuard(false)
+    } else {
+        return Vec::new();
+    };
+
+    let Ok(root) = (unsafe {
+        SHCreateItemFromParsingName::<_, _, IShellItem>(
+            windows::core::w!("shell:::{679f85cb-0220-4080-b29b-5540cc05aab6}"),
+            None,
+        )
+    }) else {
+        return Vec::new();
+    };
+    let Ok(enum_items) =
+        (unsafe { root.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) })
+    else {
+        return Vec::new();
+    };
+
+    let mut pins = Vec::new();
+    loop {
+        let mut batch = [None];
+        let mut fetched = 0u32;
+        if unsafe { enum_items.Next(&mut batch, Some(&mut fetched)) }.is_err() || fetched == 0 {
+            break;
+        }
+        let Some(item) = batch[0].take() else {
+            continue;
+        };
+        let Ok(raw) = (unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }) else {
+            continue;
+        };
+        let text = unsafe { raw.to_string().ok() };
+        unsafe { CoTaskMemFree(Some(raw.as_ptr().cast())) };
+        let Some(fs_path) = text else {
+            continue;
+        };
+        // Skip UNC / network paths so Explorer Quick Access never stalls on unreachable shares.
+        if fs_path.starts_with(r"\\") {
+            continue;
+        }
+        let path = PathBuf::from(&fs_path);
+        if !path.is_dir() {
+            continue;
+        }
+        let normalized = normalize_dir(&path);
+        let label = normalized
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| drive_label(&normalized));
+        pins.push((label, normalized));
+    }
+    pins
+}
+
+#[cfg(windows)]
+fn build_sidebar_places(lang: Lang) -> Vec<SidebarPlace> {
+    use windows::Win32::UI::Shell::{
+        FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
+        FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos,
+    };
+
+    let profile = known_folder(&FOLDERID_Profile)
+        .or_else(|| home_dir().filter(|p| p.is_dir()).map(|p| normalize_dir(&p)));
+    let mut standard = Vec::with_capacity(7);
+    if let Some(home) = profile.clone() {
+        standard.push(SidebarPlace {
+            icon: Icon::Home,
+            label: lang.home_place().to_owned(),
+            path: home,
+            remapped: false,
+        });
+    }
+    let known = [
+        (Icon::Desktop, lang.desktop_place(), &FOLDERID_Desktop),
+        (Icon::Extract, lang.downloads_place(), &FOLDERID_Downloads),
+        (Icon::Folder, lang.documents_place(), &FOLDERID_Documents),
+        (Icon::Pictures, lang.pictures_place(), &FOLDERID_Pictures),
+        (Icon::Music, lang.music_place(), &FOLDERID_Music),
+        (Icon::Videos, lang.videos_place(), &FOLDERID_Videos),
+    ];
+    for (icon, label, folder_id) in known {
+        if let Some(path) = known_folder(folder_id) {
+            let remapped = is_remapped_outside_profile(&path, profile.as_deref());
+            standard.push(SidebarPlace {
+                icon,
+                label: label.to_owned(),
+                path,
+                remapped,
+            });
+        }
+    }
+    dedupe_sidebar_places(standard, enumerate_quick_access_pins())
+}
+
+#[cfg(not(windows))]
+fn build_sidebar_places(lang: Lang) -> Vec<SidebarPlace> {
+    let Some(home) = home_dir().filter(|p| p.is_dir()).map(|p| normalize_dir(&p)) else {
+        return Vec::new();
+    };
+    let config_dir = env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".config"));
+    let parsed = fs::read_to_string(config_dir.join("user-dirs.dirs"))
+        .map(|text| parse_xdg_user_dirs(&text, &home))
+        .unwrap_or_default();
+
+    let mut standard = vec![SidebarPlace {
+        icon: Icon::Home,
+        label: lang.home_place().to_owned(),
+        path: home.clone(),
+        remapped: false,
+    }];
+    let defs = [
+        (
+            Icon::Desktop,
+            lang.desktop_place(),
+            "XDG_DESKTOP_DIR",
+            "Desktop",
+        ),
+        (
+            Icon::Extract,
+            lang.downloads_place(),
+            "XDG_DOWNLOAD_DIR",
+            "Downloads",
+        ),
+        (
+            Icon::Folder,
+            lang.documents_place(),
+            "XDG_DOCUMENTS_DIR",
+            "Documents",
+        ),
+        (
+            Icon::Pictures,
+            lang.pictures_place(),
+            "XDG_PICTURES_DIR",
+            "Pictures",
+        ),
+        (Icon::Music, lang.music_place(), "XDG_MUSIC_DIR", "Music"),
+        (
+            Icon::Videos,
+            lang.videos_place(),
+            "XDG_VIDEOS_DIR",
+            "Videos",
+        ),
+    ];
+    for (icon, label, xdg_key, fallback_name) in defs {
+        let candidate = env::var_os(xdg_key)
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| parsed.get(xdg_key).cloned())
+            .unwrap_or_else(|| home.join(fallback_name));
+        if candidate.is_dir() {
+            let path = normalize_dir(&candidate);
+            let remapped = is_remapped_outside_profile(&path, Some(&home));
+            standard.push(SidebarPlace {
+                icon,
+                label: label.to_owned(),
+                path,
+                remapped,
+            });
+        }
+    }
+    dedupe_sidebar_places(standard, Vec::new())
 }
 
 fn drive_label(path: &Path) -> String {
@@ -1429,20 +1786,80 @@ fn drive_label(path: &Path) -> String {
     text.strip_suffix('\\').unwrap_or(&text).to_owned()
 }
 
+fn format_drive_label(letter: char, volume_name: Option<&str>) -> String {
+    match volume_name.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => format!("{name} ({letter}:)"),
+        None => format!("{letter}:"),
+    }
+}
+
 #[cfg(windows)]
-fn enumerate_drives() -> Vec<PathBuf> {
-    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
-    (0..26u32)
-        .filter(|bit| mask & (1 << bit) != 0)
-        .map(|bit| {
-            let letter = (b'A' + bit as u8) as char;
-            PathBuf::from(format!("{letter}:\\"))
-        })
-        .collect()
+fn enumerate_drives() -> Vec<SidebarDrive> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    };
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        SEM_FAILCRITICALERRORS, SetThreadErrorMode,
+    };
+    use windows_sys::Win32::System::WindowsProgramming::{
+        DRIVE_NO_ROOT_DIR, DRIVE_REMOTE, DRIVE_UNKNOWN,
+    };
+
+    let mask = unsafe { GetLogicalDrives() };
+    let mut prev_mode = 0u32;
+    let error_mode_changed =
+        unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, &mut prev_mode) } != 0;
+
+    let mut drives = Vec::new();
+    for bit in 0..26u32 {
+        if mask & (1 << bit) == 0 {
+            continue;
+        }
+        let letter = (b'A' + bit as u8) as char;
+        let wide_root = [letter as u16, b':' as u16, b'\\' as u16, 0];
+        let kind = unsafe { GetDriveTypeW(wide_root.as_ptr()) };
+        if kind == DRIVE_UNKNOWN || kind == DRIVE_NO_ROOT_DIR {
+            continue;
+        }
+        let vol_name = if kind == DRIVE_REMOTE {
+            None
+        } else {
+            let mut buf = [0u16; 261];
+            let ok = unsafe {
+                GetVolumeInformationW(
+                    wide_root.as_ptr(),
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if ok != 0 {
+                let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                Some(String::from_utf16_lossy(&buf[..len]))
+            } else {
+                None
+            }
+        };
+        drives.push(SidebarDrive {
+            path: PathBuf::from(format!("{letter}:\\")),
+            label: format_drive_label(letter, vol_name.as_deref()),
+        });
+    }
+
+    if error_mode_changed {
+        unsafe {
+            SetThreadErrorMode(prev_mode, std::ptr::null_mut());
+        }
+    }
+    drives
 }
 
 #[cfg(not(windows))]
-fn enumerate_drives() -> Vec<PathBuf> {
+fn enumerate_drives() -> Vec<SidebarDrive> {
     let mut mounts = vec![PathBuf::from("/")];
     for base in ["/mnt", "/media"] {
         if let Ok(read) = fs::read_dir(base) {
@@ -1466,6 +1883,12 @@ fn enumerate_drives() -> Vec<PathBuf> {
         }
     }
     mounts
+        .into_iter()
+        .map(|path| {
+            let label = drive_label(&path);
+            SidebarDrive { path, label }
+        })
+        .collect()
 }
 
 fn format_unix_timestamp(secs: i64) -> String {
@@ -1669,5 +2092,113 @@ mod tests {
                 .elided
             );
         });
+    }
+
+    #[test]
+    fn parses_xdg_user_dirs_dedupes_places_and_formats_drive_labels() {
+        let home = Path::new("/home/alice");
+        let parsed = parse_xdg_user_dirs(
+            r#"
+            # Comment line
+            XDG_DESKTOP_DIR="$HOME/Área de Trabalho"
+            XDG_DOWNLOAD_DIR="/mnt/fast/Downloads"
+            XDG_DOCUMENTS_DIR="${HOME}/Documentos"
+            XDG_PICTURES_DIR="$HOME/Imagens"
+            XDG_MUSIC_DIR="$HOME/Músicas"
+            XDG_VIDEOS_DIR="$HOME/Vídeos"
+            "#,
+            home,
+        );
+        assert_eq!(
+            parsed.get("XDG_DESKTOP_DIR").map(PathBuf::as_path),
+            Some(Path::new("/home/alice/Área de Trabalho"))
+        );
+        assert_eq!(
+            parsed.get("XDG_DOWNLOAD_DIR").map(PathBuf::as_path),
+            Some(Path::new("/mnt/fast/Downloads"))
+        );
+        assert_eq!(
+            parsed.get("XDG_DOCUMENTS_DIR").map(PathBuf::as_path),
+            Some(Path::new("/home/alice/Documentos"))
+        );
+
+        // Volume label formatting.
+        assert_eq!(format_drive_label('B', Some("SSD 120GB")), "SSD 120GB (B:)");
+        assert_eq!(format_drive_label('C', Some("   ")), "C:");
+        assert_eq!(format_drive_label('D', None), "D:");
+
+        // Remapped folder detection & deduplication between standard and pinned places.
+        let profile = Path::new(if cfg!(windows) {
+            r"C:\Users\Alice"
+        } else {
+            "/home/alice"
+        });
+        let desktop = profile.join("Desktop");
+        let remapped_downloads = PathBuf::from(if cfg!(windows) {
+            r"H:\Downloads"
+        } else {
+            "/mnt/fast/Downloads"
+        });
+        let pinned_work = PathBuf::from(if cfg!(windows) {
+            r"D:\Projetos\MithrilZip"
+        } else {
+            "/srv/work/MithrilZip"
+        });
+        assert!(!is_remapped_outside_profile(&desktop, Some(profile)));
+        assert!(is_remapped_outside_profile(
+            &remapped_downloads,
+            Some(profile)
+        ));
+
+        let standard = vec![
+            SidebarPlace {
+                icon: Icon::Desktop,
+                label: "Área de Trabalho".into(),
+                path: desktop.clone(),
+                remapped: false,
+            },
+            SidebarPlace {
+                icon: Icon::Extract,
+                label: "Downloads".into(),
+                path: remapped_downloads.clone(),
+                remapped: true,
+            },
+        ];
+        let dup_downloads = if cfg!(windows) {
+            PathBuf::from(r"h:\downloads\")
+        } else {
+            PathBuf::from("/mnt/fast/Downloads/")
+        };
+        let merged = dedupe_sidebar_places(
+            standard,
+            vec![
+                ("Downloads".into(), dup_downloads),
+                ("MithrilZip".into(), pinned_work.clone()),
+            ],
+        );
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].icon, Icon::Desktop);
+        assert_eq!(merged[1].icon, Icon::Extract);
+        assert_eq!(merged[2].icon, Icon::Pin);
+        assert_eq!(merged[2].path, pinned_work);
+
+        // Tooltip appears only when truncated or remapped outside user profile.
+        assert_eq!(
+            sidebar_tooltip("Área de Trabalho", Some(&desktop), false, false),
+            None
+        );
+        assert_eq!(
+            sidebar_tooltip("Downloads", Some(&remapped_downloads), false, true),
+            Some(remapped_downloads.display().to_string())
+        );
+        assert_eq!(
+            sidebar_tooltip(
+                "SSD Corporativo Enorme (B:)",
+                Some(Path::new("B:\\")),
+                true,
+                false
+            ),
+            Some("SSD Corporativo Enorme (B:)\nB:\\".to_owned())
+        );
     }
 }
