@@ -557,9 +557,9 @@ impl FsBrowser {
                 self.error = Some(err);
             }
 
-            let search_width = (ui.available_width() * 0.28).clamp(138.0, 210.0);
+            let search_width = (ui.available_width() * 0.28).clamp(155.0, 210.0);
             let path_width =
-                (ui.available_width() - search_width - ui.spacing().item_spacing.x).max(80.0);
+                (ui.available_width() - search_width - ui.spacing().item_spacing.x).max(120.0);
 
             self.render_path_bar(ui, ctx, lang, path_width, &mut action, navigate_to);
 
@@ -576,6 +576,7 @@ impl FsBrowser {
             );
             if search
                 .show(ui, |ui| {
+                    ui.set_width((search_width - 18.0).max(90.0));
                     ui.horizontal(|ui| {
                         let width = (search_width - 42.0).max(60.0);
                         let (rect, _) =
@@ -903,45 +904,14 @@ impl FsBrowser {
             return;
         }
 
+        let inner_width = (path_width - 18.0).max(80.0);
         frame.show(ui, |ui| {
-            ui.set_min_width((path_width - 18.0).max(60.0));
-            ui.set_max_width((path_width - 18.0).max(60.0));
-            ui.horizontal(|ui| {
-                ui.set_height(32.0);
-                let crumbs = breadcrumbs(&self.current_dir);
-                let start = crumbs.len().saturating_sub(4);
-                if start > 0 {
-                    ui.label(RichText::new("…").color(ui.visuals().weak_text_color()));
-                    ui.label("›");
-                }
-                for (offset, (label, path)) in crumbs.into_iter().skip(start).enumerate() {
-                    if offset > 0 {
-                        ui.label("›");
-                    }
-                    if ui
-                        .add(egui::Button::new(label).frame_when_inactive(false))
-                        .clicked()
-                    {
-                        *navigate_to = Some(path);
-                    }
-                }
-                let remaining = ui.available_rect_before_wrap();
-                if remaining.width() > 28.0 {
-                    let blank = Rect::from_min_max(
-                        remaining.min,
-                        egui::pos2(remaining.right() - 26.0, remaining.bottom()),
-                    );
-                    if ui
-                        .interact(blank, ui.id().with("path-blank"), egui::Sense::click())
-                        .clicked()
-                    {
-                        self.path_input = self.current_dir.display().to_string();
-                        self.editing_path = true;
-                        self.focus_path = true;
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (rect, btn) =
+            ui.set_width(inner_width);
+            ui.allocate_ui_with_layout(
+                Vec2::new(inner_width, 32.0),
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    let (edit_rect, btn) =
                         ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::click());
                     let color = if btn.hovered() {
                         ui.visuals().text_color()
@@ -950,7 +920,7 @@ impl FsBrowser {
                     };
                     Icon::Edit.paint(
                         ui.painter(),
-                        egui::Rect::from_center_size(rect.center(), Vec2::splat(13.0)),
+                        egui::Rect::from_center_size(edit_rect.center(), Vec2::splat(13.0)),
                         color,
                     );
                     if btn.on_hover_text(lang.edit_path()).clicked() {
@@ -958,8 +928,50 @@ impl FsBrowser {
                         self.editing_path = true;
                         self.focus_path = true;
                     }
-                });
-            });
+                    ui.add_space(4.0);
+                    let crumbs_width = ui.available_width().max(24.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(crumbs_width, 32.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+                            let crumbs = breadcrumbs(&self.current_dir);
+                            let start = crumbs.len().saturating_sub(3);
+                            if start > 0 {
+                                ui.label(RichText::new("…").color(ui.visuals().weak_text_color()));
+                                ui.label("›");
+                            }
+                            for (offset, (label, path)) in
+                                crumbs.into_iter().skip(start).enumerate()
+                            {
+                                if offset > 0 {
+                                    ui.label("›");
+                                }
+                                if ui
+                                    .add(egui::Button::new(label).frame_when_inactive(false))
+                                    .clicked()
+                                {
+                                    *navigate_to = Some(path);
+                                }
+                            }
+                            let remaining = ui.available_rect_before_wrap();
+                            if remaining.width() > 8.0
+                                && ui
+                                    .interact(
+                                        remaining,
+                                        ui.id().with("path-blank"),
+                                        egui::Sense::click(),
+                                    )
+                                    .clicked()
+                            {
+                                self.path_input = self.current_dir.display().to_string();
+                                self.editing_path = true;
+                                self.focus_path = true;
+                            }
+                        },
+                    );
+                },
+            );
         });
     }
 

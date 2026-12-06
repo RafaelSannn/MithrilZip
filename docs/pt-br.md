@@ -18,7 +18,7 @@ A versão instalada consulta a última release estável do GitHub ao abrir. Apó
 
 Abra o **MithrilZip** no menu Iniciar ou escolha-o em **Abrir com** para os formatos disponíveis.
 
-![MithrilZip em português com um item selecionado em um RAR de demonstração](media/app-pt-br.jpg)
+![MithrilZip em português com um item selecionado em um 7z de demonstração](media/app-pt-br.jpg)
 
 Para ver o ícone RAR nos arquivos `.rar`, escolha o MithrilZip como aplicativo padrão para esse formato. O aplicativo padrão pode ser alterado em **Abrir com → Escolher outro aplicativo** ou nas **Configurações** do Windows.
 

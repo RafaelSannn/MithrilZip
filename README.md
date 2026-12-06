@@ -22,6 +22,8 @@ The installed app checks GitHub for a newer stable release when it opens. After 
 
 ![MithrilZip in English with a file selected in a sample 7z archive](docs/media/app-en.jpg)
 
+![MithrilZip built-in file browser in Liquid Glass Dark](docs/media/browser-en.jpg)
+
 MithrilZip starts extracting the selection when you paste. For longer extractions, a progress window shows the percentage and offers **Cancel**. File Explorer then writes the files to the destination and handles name conflicts. A selected folder keeps its internal structure.
 
 | Task | Where to find it |
@@ -48,7 +50,7 @@ Select **Add the MithrilZip submenu to Explorer** in Setup. On Windows 11, right
 - In **Create archive → Advanced options**, reuse compression settings, choose solid mode for 7z, split ZIP or 7z into volumes, and test a new archive before publishing it to the destination. Split volumes are kept together in a `.volumes` folder. Open the `.001` file first.
 - In the **SHA-256** dialog, paste an expected digest or open a checksum file to verify the archive.
 
-![MithrilZip showing a completed batch with a sample RAR and ZIP](docs/media/batch-en.jpg)
+![MithrilZip showing a completed batch with a sample ZIP and 7z](docs/media/batch-en.jpg)
 
 ## Formats and passwords
 
