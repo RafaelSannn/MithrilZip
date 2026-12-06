@@ -302,16 +302,16 @@ pub fn run(launch: Launch) -> eframe::Result {
         options,
         Box::new(move |cc| {
             let desktop = Desktop::new(launch);
+            chrome::configure_fonts(&cc.egui_ctx);
+            desktop.theme.apply(&cc.egui_ctx);
+            desktop.font_scale.apply(&cc.egui_ctx);
             #[cfg(windows)]
             let desktop = {
                 let mut desktop = desktop;
                 desktop.window_chrome = crate::window_chrome::WindowChrome::attach(cc);
-                desktop.sync_backdrop(cc);
+                desktop.sync_backdrop(cc, cc.egui_ctx.global_style().visuals.dark_mode);
                 desktop
             };
-            chrome::configure_fonts(&cc.egui_ctx);
-            desktop.theme.apply(&cc.egui_ctx);
-            desktop.font_scale.apply(&cc.egui_ctx);
             platform::prune_cache();
             Ok(Box::new(desktop))
         }),
@@ -684,7 +684,7 @@ struct Desktop {
     #[cfg(windows)]
     window_chrome: Option<std::rc::Rc<crate::window_chrome::WindowChrome>>,
     #[cfg(windows)]
-    backdrop_requested: bool,
+    backdrop_state: Option<(bool, bool)>,
     acrylic: bool,
 }
 
@@ -719,17 +719,17 @@ impl Desktop {
             #[cfg(windows)]
             window_chrome: None,
             #[cfg(windows)]
-            backdrop_requested: false,
+            backdrop_state: None,
             acrylic: false,
         }
     }
 
     #[cfg(windows)]
-    fn sync_backdrop(&mut self, window: &impl raw_window_handle::HasWindowHandle) {
-        let requested = self.theme.is_glass();
-        if self.backdrop_requested != requested {
-            self.acrylic = platform::desktop_acrylic(window, requested);
-            self.backdrop_requested = requested;
+    fn sync_backdrop(&mut self, window: &impl raw_window_handle::HasWindowHandle, dark: bool) {
+        let state = (self.theme.is_glass(), dark);
+        if self.backdrop_state != Some(state) {
+            self.acrylic = platform::desktop_acrylic(window, state.0, state.1);
+            self.backdrop_state = Some(state);
         }
     }
 
@@ -2942,7 +2942,7 @@ impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         #[cfg(windows)]
-        self.sync_backdrop(frame);
+        self.sync_backdrop(frame, ui.visuals().dark_mode);
         #[cfg(not(windows))]
         let _ = frame;
         self.poll(&ctx);

@@ -109,7 +109,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> eframe::Result {
         Box::new(move |cc| {
             set_owner(cc, owner as HWND);
             theme.apply(&cc.egui_ctx);
-            let acrylic = platform::desktop_acrylic(cc, true);
+            let acrylic = platform::desktop_acrylic(cc, true, theme == Theme::LiquidGlassDark);
             let state = Arc::new(ProgressState::default());
             let reader = state.clone();
             let ctx = cc.egui_ctx.clone();

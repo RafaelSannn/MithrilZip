@@ -14,7 +14,7 @@ Selecciona el submenú del Explorador durante la instalación. En Windows 11, ap
 
 A partir de la versión 0.3.4, el selector de idioma ofrece la opción **Del sistema** y el Explorador puede mostrar iconos por formato. El Explorador muestra estos iconos cuando MithrilZip es la aplicación predeterminada para ese formato.
 
-En **Configuración → Tema** puedes seguir al sistema o elegir Claro, Oscuro, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Cyberpunk (Protanopia Comfort), Arcane (Protanopia Comfort), Paul Tol – Muted, Liquid Glass o Liquid Glass Dark. Los dos temas Protanopia Comfort combinan acentos azules y amarillos con texto e iconos para distinguir estados. Liquid Glass tiene un vidrio translúcido de tono frío y Liquid Glass Dark añade un tinte esmeralda. Ambos usan Acrylic en sistemas Windows compatibles y un degradado opaco cuando el desenfoque no está disponible o el alto contraste de Windows está activo.
+En **Configuración → Tema** puedes seguir al sistema o elegir Claro, Oscuro, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Cyberpunk (Protanopia Comfort), Arcane (Protanopia Comfort), Paul Tol – Muted, Liquid Glass o Liquid Glass Dark. Los dos temas Protanopia Comfort combinan acentos azules y amarillos con texto e iconos para distinguir estados. Liquid Glass ofrece un vidrio esmerilado claro en tono menta esmeralda, y Liquid Glass Dark aporta su contraparte oscura en esmeralda. Ambos usan Acrylic en sistemas Windows compatibles y un degradado opaco cuando el desenfoque no está disponible o el alto contraste de Windows está activo.
 
 **Configuración → Asociaciones de archivos** abre la pantalla de Windows donde puedes elegir MithrilZip como aplicación predeterminada para cada extensión.
 

@@ -19,7 +19,7 @@ Download and run the Windows x64 Setup, then open **MithrilZip** from Start. Sel
 
 ## Customize MithrilZip
 
-Open **Settings → Theme** to follow the operating system or select Light, Dark, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Cyberpunk (Protanopia Comfort), Arcane (Protanopia Comfort), Paul Tol – Muted, Liquid Glass, or Liquid Glass Dark. The two Protanopia Comfort themes pair blue and yellow accents with text and icons to distinguish states. Liquid Glass is a cool translucent surface, and Liquid Glass Dark adds an emerald tint. Both use Windows Acrylic on compatible systems and an opaque gradient when blur is unavailable or Windows high contrast is active.
+Open **Settings → Theme** to follow the operating system or select Light, Dark, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Cyberpunk (Protanopia Comfort), Arcane (Protanopia Comfort), Paul Tol – Muted, Liquid Glass, or Liquid Glass Dark. The two Protanopia Comfort themes pair blue and yellow accents with text and icons to distinguish states. Liquid Glass is a light frosted mint-emerald glass theme, and Liquid Glass Dark is its deep emerald dark counterpart. Both use Windows Acrylic on compatible systems and an opaque gradient when blur is unavailable or Windows high contrast is active.
 
 On Windows, **Settings → File associations** opens Default apps, where you can choose each extension for the installed MithrilZip.
 

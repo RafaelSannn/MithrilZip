@@ -197,16 +197,16 @@ impl Theme {
     pub fn apply(self, ctx: &egui::Context) {
         use egui::{Theme as EguiTheme, ThemePreference};
         ctx.data_mut(|data| data.insert_temp(egui::Id::new("mithrilzip-theme"), self));
-        ctx.set_visuals_of(EguiTheme::Light, visuals(Self::Light));
+        ctx.set_visuals_of(EguiTheme::Light, visuals(self.effective(false)));
         ctx.set_visuals_of(EguiTheme::Dark, visuals(self.effective(true)));
         ctx.set_theme(match self {
             Self::System => ThemePreference::System,
-            Self::Light => ThemePreference::Light,
+            Self::Light | Self::LiquidGlass => ThemePreference::Light,
             _ => ThemePreference::Dark,
         });
         ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(match self {
             Self::System => egui::SystemTheme::SystemDefault,
-            Self::Light => egui::SystemTheme::Light,
+            Self::Light | Self::LiquidGlass => egui::SystemTheme::Light,
             _ => egui::SystemTheme::Dark,
         }));
         ctx.global_style_mut(|style| {
@@ -245,7 +245,7 @@ impl Theme {
             Self::CyberpunkProtanopia => rgb(0x33bbee),
             Self::ArcaneProtanopia => rgb(0x5cc8ff),
             Self::PaulTolMuted => rgb(0x88ccee),
-            Self::LiquidGlass => rgb(0xa2f8ff),
+            Self::LiquidGlass => rgb(0x04583f),
             Self::LiquidGlassDark => rgb(0xa0f0d3),
             _ => rgb(self.palette().accent),
         }
@@ -254,6 +254,7 @@ impl Theme {
     pub(crate) fn progress_colors(self) -> [Color32; 2] {
         let p = self.palette();
         match self {
+            Self::LiquidGlass => [rgb(0x0d9488), rgb(0x15803d)],
             Self::SolarizedDark => [rgb(0x859900), rgb(p.success)],
             Self::CyberpunkProtanopia => [rgb(0x33bbee), rgb(0x86dcfa)],
             Self::ArcaneProtanopia => [rgb(0x4db8ff), rgb(0x5cc8ff)],
@@ -453,24 +454,24 @@ impl Theme {
                 warning: 0xddcc77,
             },
             Self::LiquidGlass => Palette {
-                base: 0x102b38,
-                top: 0x153c48,
-                depth: 0x07141f,
-                card: 0x122431,
-                list: 0x10232e,
-                control: 0x1d3a47,
-                hover: 0x28515b,
-                line: 0x4b7480,
-                text: 0xffffff,
-                muted: 0xe8f2f7,
-                accent: 0x64e8de,
-                accent_end: 0x88f2ff,
+                base: 0xeefaf5,
+                top: 0xedf8f3,
+                depth: 0xd8efe5,
+                card: 0xf4fcf8,
+                list: 0xe2f5ed,
+                control: 0xe2f5ed,
+                hover: 0x10b981,
+                line: 0x0f4c3a,
+                text: 0x0a221c,
+                muted: 0x2f574b,
+                accent: 0x059669,
+                accent_end: 0x10b981,
                 accent_ink: 0xffffff,
-                selection: 0x24505b,
-                selected_line: 0x64e8de,
-                success: 0x9ceac0,
-                error: 0xff9dab,
-                warning: 0xffd394,
+                selection: 0x10b981,
+                selected_line: 0x059669,
+                success: 0x15803d,
+                error: 0xdc2626,
+                warning: 0xb45309,
             },
             Self::LiquidGlassDark => Palette {
                 base: 0x07110f,
@@ -512,38 +513,65 @@ fn visuals(theme: Theme) -> egui::Visuals {
         };
         Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
     };
-    let mut style = if theme == Theme::Light {
+    let mut style = if matches!(theme, Theme::Light | Theme::LiquidGlass) {
         egui::Visuals::light()
     } else {
         egui::Visuals::dark()
     };
     style.panel_fill = rgb(palette.base);
-    style.window_fill = layer(palette.card, 42, 84);
-    style.window_stroke.color = rgb(palette.line);
+    style.window_fill = layer(palette.card, 214, 84);
+    style.window_stroke.color = if theme == Theme::LiquidGlass {
+        Color32::from_rgba_unmultiplied(15, 76, 58, 52)
+    } else {
+        rgb(palette.line)
+    };
     style.window_corner_radius = 17.into();
     style.menu_corner_radius = 12.into();
-    style.extreme_bg_color = layer(palette.depth, 38, 75);
-    style.faint_bg_color = layer(palette.control, 24, 54);
+    style.extreme_bg_color = layer(
+        if theme == Theme::LiquidGlass {
+            palette.control
+        } else {
+            palette.depth
+        },
+        170,
+        75,
+    );
+    style.faint_bg_color = layer(
+        if theme == Theme::LiquidGlass {
+            palette.hover
+        } else {
+            palette.control
+        },
+        22,
+        54,
+    );
     style.override_text_color = Some(rgb(palette.text));
     style.weak_text_color = Some(rgb(palette.muted));
     style.hyperlink_color = theme.link_color();
     style.error_fg_color = rgb(palette.error);
     style.warn_fg_color = rgb(palette.warning);
-    style.selection.bg_fill = layer(palette.selection, 48, 90);
-    style.selection.stroke = Stroke::new(1.0_f32, rgb(palette.selected_line));
+    style.selection.bg_fill = layer(palette.selection, 36, 90);
+    style.selection.stroke = Stroke::new(
+        1.0_f32,
+        if theme == Theme::LiquidGlass {
+            Color32::from_rgba_unmultiplied(5, 150, 105, 115)
+        } else {
+            rgb(palette.selected_line)
+        },
+    );
     for (widget, fill, line, light, dark) in [
         (
             &mut style.widgets.inactive,
             palette.control,
             palette.line,
-            29,
+            155,
             60,
         ),
         (
             &mut style.widgets.hovered,
             palette.hover,
             palette.selected_line,
-            43,
+            32,
             79,
         ),
         (
@@ -553,14 +581,28 @@ fn visuals(theme: Theme) -> egui::Visuals {
             48,
             92,
         ),
-        (&mut style.widgets.open, palette.hover, palette.line, 43, 79),
+        (
+            &mut style.widgets.open,
+            palette.control,
+            palette.line,
+            185,
+            79,
+        ),
     ] {
         widget.bg_fill = layer(fill, light, dark);
         widget.weak_bg_fill = widget.bg_fill;
-        let border = if theme.is_glass() {
-            layer(palette.text, light.saturating_add(30), dark).gamma_multiply(0.75)
-        } else {
-            rgb(line)
+        let border = match theme {
+            Theme::LiquidGlass => {
+                if fill == palette.hover || fill == palette.selection {
+                    Color32::from_rgba_unmultiplied(5, 150, 105, 95)
+                } else {
+                    Color32::from_rgba_unmultiplied(15, 76, 58, 48)
+                }
+            }
+            Theme::LiquidGlassDark => {
+                layer(palette.text, light.saturating_add(30), dark).gamma_multiply(0.75)
+            }
+            _ => rgb(line),
         };
         widget.bg_stroke = Stroke::new(1.0_f32, border);
         widget.fg_stroke.color = rgb(palette.text);
@@ -757,18 +799,24 @@ mod tests {
         for theme in [Theme::LiquidGlass, Theme::LiquidGlassDark] {
             let style = visuals(theme);
             let p = theme.palette();
-            // The Acrylic backing is tinted dark. Use a light sample of that material,
-            // then also check the opaque gradient used when the system backdrop is unavailable.
-            for backdrop in backdrop_colors(theme, true)
-                .map(|base| over(base, rgb(0x535a62)))
+            assert_eq!(style.dark_mode, theme == Theme::LiquidGlassDark);
+            let acrylic_tint = if theme == Theme::LiquidGlass {
+                Color32::from_rgba_unmultiplied(0xee, 0xfa, 0xf5, 156)
+            } else {
+                Color32::from_rgba_unmultiplied(0x14, 0x18, 0x20, 181)
+            };
+            let backdrops = [rgb(0xf4fbf8), rgb(0x6b7c76), rgb(0x182420)]
                 .into_iter()
-                .chain(backdrop_colors(theme, false))
-            {
+                .flat_map(|wallpaper| {
+                    let material = over(acrylic_tint, wallpaper);
+                    backdrop_colors(theme, true).map(|base| over(base, material))
+                })
+                .chain(backdrop_colors(theme, false));
+            for backdrop in backdrops {
                 for surface in [
                     Surface::Header,
                     Surface::Card,
                     Surface::List,
-                    Surface::Action,
                     Surface::Overlay,
                 ] {
                     for fill in glass_fill(theme, surface) {
@@ -787,9 +835,13 @@ mod tests {
                         }
                     }
                 }
-                assert!(
-                    contrast(rgb(p.accent_ink), over(style.selection.bg_fill, backdrop)) >= 4.5
-                );
+                for fill in glass_fill(theme, Surface::Action) {
+                    let background = over(fill, backdrop);
+                    let ratio = contrast(rgb(p.accent_ink), background);
+                    assert!(ratio >= 4.5, "{} action ink contrast {ratio}", theme.key());
+                }
+                let selected_bg = over(style.selection.bg_fill, backdrop);
+                assert!(contrast(style.text_color(), selected_bg) >= 4.5);
             }
         }
     }

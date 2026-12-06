@@ -41,7 +41,7 @@ Na 0.4.0, arraste vários arquivos compactados ou clique em **Extrair em lote**.
 
 O `Ctrl+C` registra a seleção. A extração começa quando o Explorador solicita os dados ao colar. Durante extrações mais demoradas, uma janela mostra o percentual e oferece o botão **Cancelar**. Um arquivo selecionado dentro de uma subpasta vai para o destino e uma pasta selecionada preserva sua estrutura.
 
-Em **Configurações → Tema**, escolha Do sistema, Claro, Escuro, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Cyberpunk (Protanopia Comfort), Arcane (Protanopia Comfort), Paul Tol – Muted, Liquid Glass ou Liquid Glass Dark. Os dois temas Protanopia Comfort combinam azul e amarelo com texto e ícones para distinguir estados. Liquid Glass tem vidro translúcido em tom frio, e Liquid Glass Dark adiciona um tom esmeralda. Ambos usam Acrylic em sistemas Windows compatíveis e um gradiente opaco quando o desfoque está indisponível ou o alto contraste do Windows está ativo.
+Em **Configurações → Tema**, escolha Do sistema, Claro, Escuro, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Cyberpunk (Protanopia Comfort), Arcane (Protanopia Comfort), Paul Tol – Muted, Liquid Glass ou Liquid Glass Dark. Os dois temas Protanopia Comfort combinam azul e amarelo com texto e ícones para distinguir estados. Liquid Glass traz vidro fosco claro em cristal esmeralda/menta, enquanto o Liquid Glass Dark oferece a contraparte escura em tom esmeralda. Ambos usam Acrylic em sistemas Windows compatíveis e um gradiente opaco quando o desfoque está indisponível ou o alto contraste do Windows está ativo.
 
 **Configurações → Associações de arquivos** abre a tela de aplicativos padrão do Windows, onde você escolhe o MithrilZip para cada extensão.
 

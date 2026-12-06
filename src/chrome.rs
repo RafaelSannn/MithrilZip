@@ -245,8 +245,8 @@ fn caption_button(
 ) -> Response {
     let close = matches!(icon, Icon::Close);
     ui.scope(|ui| {
+        let theme = Theme::current(ui);
         if close {
-            let theme = Theme::current(ui);
             let visuals = ui.visuals_mut();
             let (hover_color, press_color) = match theme {
                 Theme::SolarizedDark => (rgb(0xdc322f), rgb(0xdc322f)),
@@ -255,18 +255,22 @@ fn caption_button(
                 Theme::PaulTolMuted => (rgb(0xcc6677), rgb(0x882255)),
                 _ => (visuals.error_fg_color, visuals.error_fg_color),
             };
-            let hover = if theme.is_glass() {
-                fade(hover_color, 36)
-            } else {
-                mix(visuals.window_fill, hover_color, 0.22)
+            let hover = match theme {
+                Theme::LiquidGlass => rgb(0xdc2626),
+                _ if theme.is_glass() => fade(hover_color, 36),
+                _ => mix(visuals.window_fill, hover_color, 0.22),
             };
-            let pressed = if theme.is_glass() {
-                fade(press_color, 55)
-            } else {
-                mix(visuals.window_fill, press_color, 0.35)
+            let pressed = match theme {
+                Theme::LiquidGlass => rgb(0xb91c1c),
+                _ if theme.is_glass() => fade(press_color, 55),
+                _ => mix(visuals.window_fill, press_color, 0.35),
             };
             visuals.widgets.hovered.weak_bg_fill = hover;
             visuals.widgets.active.weak_bg_fill = pressed;
+        } else if theme == Theme::LiquidGlass {
+            let visuals = ui.visuals_mut();
+            visuals.widgets.hovered.weak_bg_fill = fade(rgb(0x10b981), 32);
+            visuals.widgets.active.weak_bg_fill = fade(rgb(0x10b981), 52);
         }
         let mut button = egui::Button::new("")
             .min_size(rect.size())
@@ -280,8 +284,13 @@ fn caption_button(
         let response = ui.put(rect, button);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
         let visuals = ui.visuals();
-        let color = if close && (response.hovered() || response.is_pointer_button_down_on()) {
-            visuals.error_fg_color
+        let active_close = close && (response.hovered() || response.is_pointer_button_down_on());
+        let color = if active_close {
+            if theme == Theme::LiquidGlass {
+                Color32::WHITE
+            } else {
+                visuals.error_fg_color
+            }
         } else {
             visuals.text_color()
         };
@@ -415,9 +424,10 @@ pub(crate) fn backdrop_colors(theme: Theme, acrylic: bool) -> [Color32; 2] {
     let top = rgb(palette.top);
     let depth = rgb(palette.depth);
     match (theme, acrylic) {
-        (Theme::LiquidGlass, true) => [fade(rgb(0xa1d8ee), 9), fade(depth, 27)],
+        (Theme::LiquidGlass, true) => [fade(rgb(0xeefaf5), 108), fade(rgb(0xd8efe5), 115)],
         (Theme::LiquidGlassDark, true) => [fade(rgb(0x0b3027), 48), fade(rgb(0x040b09), 84)],
-        (Theme::LiquidGlass | Theme::LiquidGlassDark, false) => [top, depth],
+        (Theme::LiquidGlass, false) => [rgb(0xedf8f3), rgb(0xd8efe5)],
+        (Theme::LiquidGlassDark, false) => [top, depth],
         (Theme::SolarizedDark, _) => [rgb(palette.base), rgb(0x04313c)],
         (Theme::CyberpunkProtanopia | Theme::ArcaneProtanopia | Theme::PaulTolMuted, _) => {
             [rgb(palette.base), rgb(palette.list)]
@@ -519,20 +529,15 @@ pub(crate) enum Surface {
 
 pub(crate) fn glass_fill(theme: Theme, surface: Surface) -> [Color32; 2] {
     let dark = theme == Theme::LiquidGlassDark;
-    let [start, end] = if dark {
-        [rgb(0x123b30), rgb(0x071712)]
-    } else {
-        [rgb(0x87afc1), rgb(0x12232c)]
-    };
     match (surface, dark) {
         (Surface::Header, _) => [Color32::TRANSPARENT; 2],
-        (Surface::Card, false) => [fade(start, 24), fade(end, 38)],
-        (Surface::Card, true) => [fade(start, 60), fade(end, 79)],
-        (Surface::List, false) => [fade(start, 18), fade(end, 28)],
-        (Surface::List, true) => [fade(start, 55), fade(end, 69)],
-        (Surface::Action, false) => [fade(rgb(0x3e9ca5), 42), fade(rgb(0x146176), 48)],
+        (Surface::Card, false) => [fade(Color32::WHITE, 160), fade(rgb(0xe2f5ed), 182)],
+        (Surface::Card, true) => [fade(rgb(0x123b30), 60), fade(rgb(0x071712), 79)],
+        (Surface::List, false) => [fade(Color32::WHITE, 152), fade(rgb(0xe2f5ed), 174)],
+        (Surface::List, true) => [fade(rgb(0x123b30), 55), fade(rgb(0x071712), 69)],
+        (Surface::Action, false) => [rgb(0x046c4e), rgb(0x047857)],
         (Surface::Action, true) => [fade(rgb(0x1f8867), 77), fade(rgb(0x0c4438), 95)],
-        (Surface::Overlay, false) => [fade(rgb(0x132c3b), 166), fade(rgb(0x0d1e2b), 184)],
+        (Surface::Overlay, false) => [fade(rgb(0xf4fcf8), 216), fade(rgb(0xe6f6ef), 225)],
         (Surface::Overlay, true) => [fade(rgb(0x12362b), 184), fade(rgb(0x061b14), 201)],
     }
 }
@@ -559,20 +564,90 @@ pub(crate) fn glass_surface(
         return Shape::Noop;
     }
     let dark = theme == Theme::LiquidGlassDark;
-    let reflection = if dark { rgb(0xa5ffe1) } else { Color32::WHITE };
-    let peak: u8 = if dark { 120 } else { 145 };
-    let sheen: u8 = if dark { 8 } else { 11 };
     let [start, end] = glass_fill(theme, surface);
     let shadow = egui::Shadow {
         offset: [0, 3],
         blur: 10,
         spread: 0,
         color: Color32::from_black_alpha(if matches!(surface, Surface::Overlay) {
-            66
+            if dark { 66 } else { 42 }
         } else {
             19
         }),
     };
+    if !dark {
+        let mut shapes = vec![shadow.as_shape(rect, radius).into()];
+        if matches!(surface, Surface::Action) {
+            let weight = f32::from(reflection_boost) / 300.0;
+            let fill = [
+                mix(start, rgb(0x059669), weight),
+                mix(end, rgb(0x059669), weight),
+            ];
+            shapes.push(gradient(
+                painter,
+                rect,
+                radius,
+                rgb(0x059669),
+                rgb(0x10b981),
+                true,
+            ));
+            shapes.push(gradient(
+                painter,
+                rect.shrink(1.0),
+                radius.saturating_sub(1),
+                fill[0],
+                fill[1],
+                true,
+            ));
+            shapes.push(glass_rim(
+                painter,
+                rect.shrink(0.5),
+                radius,
+                Color32::WHITE,
+                145_u8.saturating_add(reflection_boost),
+            ));
+            return Shape::Vec(shapes);
+        }
+        shapes.push(gradient(painter, rect, radius, start, end, false));
+        if reflection_boost > 0 {
+            let mint_alpha = if reflection_boost >= 30 { 42 } else { 32 };
+            shapes.push(Shape::rect_filled(
+                rect,
+                radius,
+                fade(rgb(0x10b981), mint_alpha),
+            ));
+        }
+        shapes.push(gradient(
+            painter,
+            rect.shrink(1.0),
+            radius.saturating_sub(1),
+            fade(Color32::WHITE, 20 + reflection_boost / 2),
+            Color32::TRANSPARENT,
+            false,
+        ));
+        shapes.push(glass_rim(
+            painter,
+            rect.shrink(0.5),
+            radius,
+            Color32::WHITE,
+            230,
+        ));
+        let outer = if reflection_boost > 0 {
+            fade(rgb(0x059669), 95)
+        } else {
+            fade(rgb(0x0f4c3a), 48)
+        };
+        shapes.push(Shape::rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0_f32, outer),
+            egui::StrokeKind::Inside,
+        ));
+        return Shape::Vec(shapes);
+    }
+    let reflection = rgb(0xa5ffe1);
+    let peak: u8 = 120;
+    let sheen: u8 = 8;
     Shape::Vec(vec![
         shadow.as_shape(rect, radius).into(),
         gradient(painter, rect, radius, start, end, false),
@@ -866,7 +941,12 @@ pub fn brand(ui: &mut Ui, size: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     if theme.is_glass() {
         paint_surface(ui.painter(), rect, 15, theme, Surface::Action);
-        Icon::Brand.paint(ui.painter(), rect.shrink(size * 0.19), theme.link_color());
+        let icon_color = if theme == Theme::LiquidGlass {
+            rgb(p.accent_ink)
+        } else {
+            theme.link_color()
+        };
+        Icon::Brand.paint(ui.painter(), rect.shrink(size * 0.19), icon_color);
         return;
     }
     ui.painter().add(gradient(

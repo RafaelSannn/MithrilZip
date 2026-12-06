@@ -125,6 +125,7 @@ pub fn open_file_associations() -> Result<()> {
 pub(crate) fn desktop_acrylic(
     window: &impl raw_window_handle::HasWindowHandle,
     enabled: bool,
+    dark: bool,
 ) -> bool {
     use raw_window_handle::RawWindowHandle;
     let Ok(handle) = window.window_handle() else {
@@ -133,16 +134,20 @@ pub(crate) fn desktop_acrylic(
     let RawWindowHandle::Win32(window) = handle.as_raw() else {
         return false;
     };
-    set_acrylic(window.hwnd.get() as _, enabled)
+    set_acrylic(window.hwnd.get() as _, enabled, dark)
 }
 
 #[cfg(windows)]
-pub(crate) fn set_acrylic(hwnd: windows_sys::Win32::Foundation::HWND, enabled: bool) -> bool {
+pub(crate) fn set_acrylic(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    enabled: bool,
+    dark: bool,
+) -> bool {
     use windows_sys::Win32::{
         Graphics::Dwm::{
             DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
-            DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
-            DwmSetWindowAttribute,
+            DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+            DwmExtendFrameIntoClientArea, DwmSetWindowAttribute,
         },
         UI::{
             Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
@@ -174,6 +179,7 @@ pub(crate) fn set_acrylic(hwnd: windows_sys::Win32::Foundation::HWND, enabled: b
         } != 0
         && contrast.dwFlags & HCF_HIGHCONTRASTON != 0;
     set(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND);
+    set(DWMWA_USE_IMMERSIVE_DARK_MODE, i32::from(dark));
     // Extending the native frame across the client also paints its caption buttons
     // below the transparent egui title bar. Keep the native styles for Snap.
     unsafe { DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default()) };
@@ -182,9 +188,10 @@ pub(crate) fn set_acrylic(hwnd: windows_sys::Win32::Foundation::HWND, enabled: b
     const ACCENT_DISABLED: u32 = 0;
     if active {
         set(DWMWA_SYSTEMBACKDROP_TYPE, DWMSBT_NONE);
-        // ABGR tint limits the brightness of a white backdrop without adding
-        // another opaque application layer over the blurred content.
-        if accent_policy(hwnd, ACCENT_ENABLE_ACRYLICBLURBEHIND, 0xb5201814) {
+        // ABGR tint prevents opaque-looking smoke gray in light glass and darkens
+        // white wallpaper glow in dark glass without hiding the blur.
+        let tint = if dark { 0xb5201814 } else { 0x9cf5faee };
+        if accent_policy(hwnd, ACCENT_ENABLE_ACRYLICBLURBEHIND, tint) {
             return true;
         }
     }
