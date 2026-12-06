@@ -136,7 +136,11 @@ fn conflict_helpers_suggest_validate_and_safely_replace_targets() {
     );
 
     assert!(validate_entry_name("valid-name (2).zip").is_ok());
-    for bad in ["", " ", "CON", "a/b", r"a\b", "bad:name", "trail.", ".."] {
+    for bad in ["", " ", "a/b", r"a\b", "..", "."] {
+        assert!(validate_entry_name(bad).is_err(), "{bad:?} must fail");
+    }
+    #[cfg(windows)]
+    for bad in ["CON", "bad:name", "trail."] {
         assert!(validate_entry_name(bad).is_err(), "{bad:?} must fail");
     }
 

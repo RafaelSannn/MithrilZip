@@ -549,9 +549,9 @@ pub(crate) fn is_mithrilzip_prog_id(prog_id: &str, spec: &FormatSpec) -> bool {
 #[cfg(any(windows, test))]
 pub(crate) fn is_mithrilzip_executable(path: &str) -> bool {
     let trimmed = path.trim().trim_matches('"');
-    Path::new(trimmed)
-        .file_name()
-        .and_then(|name| name.to_str())
+    trimmed
+        .rsplit(['\\', '/'])
+        .next()
         .is_some_and(|name| name.eq_ignore_ascii_case("mithrilzip.exe"))
 }
 
