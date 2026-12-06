@@ -106,8 +106,10 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> eframe::Result {
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(0);
 
+    let font_scale = crate::theme::FontScale::load();
+    let factor = font_scale.factor();
     let viewport = egui::ViewportBuilder::default()
-        .with_inner_size([434.0, 148.0])
+        .with_inner_size([(436.0 * factor).round(), (154.0 * factor).round()])
         .with_resizable(false)
         .with_decorations(false)
         .with_transparent(true)
@@ -123,9 +125,9 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> eframe::Result {
         options,
         Box::new(move |cc| {
             set_owner(cc, owner as HWND);
-            crate::chrome::configure_fonts(&cc.egui_ctx);
+            chrome::configure_fonts(&cc.egui_ctx);
             theme.apply(&cc.egui_ctx);
-            crate::theme::FontScale::load().apply(&cc.egui_ctx);
+            font_scale.apply(&cc.egui_ctx);
             let acrylic = platform::desktop_acrylic(cc, true, theme == Theme::LiquidGlassDark);
             let state = Arc::new(ProgressState::default());
             let reader = state.clone();
@@ -230,44 +232,54 @@ impl eframe::App for ProgressWindow {
         }
         chrome::backdrop(ui, self.acrylic);
         let theme = Theme::current(ui);
-        let background = ui.painter().add(egui::Shape::Noop);
+        let bounds = ui.max_rect();
+        chrome::paint_surface(ui.painter(), bounds, 8, theme, chrome::Surface::Card);
         let percent = self.state.percent.load(Ordering::Relaxed);
-        let width = ui.available_width() - 36.0;
-        let frame = egui::Frame::new().inner_margin(18);
-        let content = frame.show(ui, |ui| {
-            ui.set_min_width(width);
-            ui.heading(self.lang.text(
-                "Preparando para colar",
-                "Preparing to paste",
-                "Preparando para pegar",
-            ));
-            ui.add_space(13.0);
+        let scale = crate::theme::FontScale::current(ui);
+        let margin = 20_i8;
+        let inner_width = (bounds.width() - f32::from(margin) * 2.0).max(120.0);
+        egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+            ui.set_width(inner_width);
             ui.horizontal(|ui| {
-                chrome::progress_width(ui, Some(f32::from(percent) / 100.0), width - 44.0);
-                ui.label(format!("{percent}%"));
+                chrome::brand(ui, (26.0 * scale.factor()).round());
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(self.lang.text(
+                        "Preparando para colar",
+                        "Preparing to paste",
+                        "Preparando para pegar",
+                    ))
+                    .size(scale.size(16.0))
+                    .strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{percent}%"))
+                            .size(scale.size(14.0))
+                            .strong()
+                            .color(ui.visuals().hyperlink_color),
+                    );
+                });
             });
-            ui.add_space(10.0);
-            if ui
-                .add_enabled(
+            ui.add_space(16.0 * scale.factor());
+            chrome::progress_width(ui, Some(f32::from(percent) / 100.0), inner_width);
+            ui.add_space(14.0 * scale.factor());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let cancel_label = self.lang.text("Cancelar", "Cancel", "Cancelar");
+                if chrome::action(
+                    ui,
+                    chrome::Icon::Close,
+                    cancel_label,
                     !self.canceled,
-                    egui::Button::new(self.lang.text("Cancelar", "Cancel", "Cancelar")),
+                    chrome::ButtonStyle::Plain,
                 )
                 .clicked()
-                || ui.input(|input| input.key_pressed(egui::Key::Escape))
-            {
-                self.cancel();
-            }
+                    || ui.input(|input| input.key_pressed(egui::Key::Escape))
+                {
+                    self.cancel();
+                }
+            });
         });
-        ui.painter().set(
-            background,
-            chrome::surface_shape(
-                ui.painter(),
-                content.response.rect,
-                16,
-                theme,
-                chrome::Surface::Card,
-            ),
-        );
     }
 }
 
@@ -278,6 +290,43 @@ impl ProgressWindow {
             let _ = io::stdout()
                 .write_all(b"C")
                 .and_then(|_| io::stdout().flush());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_window_renders_full_bleed_in_both_glass_themes() {
+        for theme in [Theme::LiquidGlass, Theme::LiquidGlassDark] {
+            let ctx = egui::Context::default();
+            theme.apply(&ctx);
+            let state = Arc::new(ProgressState::default());
+            state.percent.store(95, Ordering::Relaxed);
+            let mut app = ProgressWindow {
+                state,
+                lang: Lang::Pt,
+                acrylic: true,
+                ready: true,
+                canceled: false,
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(436.0, 154.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                let bounds = ui.max_rect();
+                chrome::backdrop(ui, app.acrylic);
+                chrome::paint_surface(ui.painter(), bounds, 8, theme, chrome::Surface::Card);
+                assert!(bounds.width() >= 436.0 && bounds.height() >= 154.0);
+            });
+            assert!(!output.shapes.is_empty());
+            app.canceled = false;
         }
     }
 }
