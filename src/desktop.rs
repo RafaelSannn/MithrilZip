@@ -1417,8 +1417,18 @@ impl Desktop {
         ctx: &egui::Context,
     ) -> (Option<egui::Rect>, Vec<egui::Rect>) {
         let idle = self.running.is_none();
-        let compact = ui.available_width() < 1020.0;
+        #[cfg(windows)]
+        let has_updater = idle && self.updater.is_some();
+        #[cfg(not(windows))]
+        let has_updater = false;
+        let width = ui.available_width();
+        let compact = width < if has_updater { 1120.0 } else { 1020.0 };
         let utility = if compact {
+            ButtonStyle::Compact
+        } else {
+            ButtonStyle::Plain
+        };
+        let create_style = if width < 900.0 {
             ButtonStyle::Compact
         } else {
             ButtonStyle::Plain
@@ -1442,18 +1452,6 @@ impl Desktop {
                     .strong()
                     .color(ui.visuals().hyperlink_color),
             );
-            if !context_title.is_empty() && ui.available_width() > 680.0 {
-                ui.label(RichText::new("·").color(ui.visuals().weak_text_color()));
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(context_title)
-                            .size(13.0)
-                            .color(ui.visuals().weak_text_color()),
-                    )
-                    .truncate()
-                    .selectable(false),
-                );
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 #[cfg(windows)]
                 {
@@ -1486,7 +1484,7 @@ impl Desktop {
                     Icon::New,
                     self.text("Criar arquivo", "Create archive", "Crear archivo"),
                     idle,
-                    ButtonStyle::Plain,
+                    create_style,
                 )
                 .on_hover_text("Ctrl+N");
                 interactive.push(create_btn.rect);
@@ -1613,22 +1611,40 @@ impl Desktop {
                     }
                 });
 
+                let free = ui.available_rect_before_wrap();
+                if !context_title.is_empty() && free.width() >= 56.0 {
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(free)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        |ui| {
+                            ui.set_clip_rect(free.intersect(ui.clip_rect()));
+                            ui.label(RichText::new("·").color(ui.visuals().weak_text_color()));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(context_title)
+                                        .size(13.0)
+                                        .color(ui.visuals().weak_text_color()),
+                                )
+                                .truncate()
+                                .selectable(false),
+                            );
+                        },
+                    );
+                }
                 #[cfg(windows)]
-                if self.window_chrome.is_none() {
-                    let free = ui.available_rect_before_wrap();
-                    if free.width() > 8.0 {
-                        let drag = ui.interact(
-                            free,
-                            ui.id().with("header-drag-fallback"),
-                            egui::Sense::click_and_drag(),
-                        );
-                        if drag.double_clicked() {
-                            let maximized =
-                                ui.input(|input| input.viewport().maximized.unwrap_or(false));
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                        } else if drag.drag_started() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                        }
+                if self.window_chrome.is_none() && free.width() > 8.0 {
+                    let drag = ui.interact(
+                        free,
+                        ui.id().with("header-drag-fallback"),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if drag.double_clicked() {
+                        let maximized =
+                            ui.input(|input| input.viewport().maximized.unwrap_or(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    } else if drag.drag_started() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                     }
                 }
             });
@@ -3236,6 +3252,62 @@ mod tests {
                     "Missing {text} in the {} credits dialog",
                     lang.code()
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn header_context_title_never_overlaps_action_buttons() {
+        for width in [860.0, 980.0, 1060.0, 1280.0] {
+            let ctx = egui::Context::default();
+            let mut desktop = Desktop::new(Launch::Empty);
+            desktop.lang = Lang::Pt;
+            let folder = tempfile::tempdir().unwrap();
+            let long_dir = folder.path().join("Desktop-muito-longo-para-testar-limite");
+            std::fs::create_dir_all(&long_dir).unwrap();
+            desktop.fs_browser = FsBrowser::with_dir(long_dir);
+
+            let screen = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(width, 505.0),
+                )),
+                ..Default::default()
+            };
+            let mut header_result = None;
+            let output = ctx.run_ui(screen, |ui| {
+                egui::Panel::top("header")
+                    .show_separator_line(false)
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 10)))
+                    .show_inside(ui, |ui| {
+                        header_result = Some(desktop.header(ui, &ctx));
+                    });
+            });
+            let (maximize, interactive) = header_result.unwrap();
+            let leftmost_button_x = interactive
+                .into_iter()
+                .chain(maximize)
+                .map(|r| r.left())
+                .fold(f32::INFINITY, f32::min);
+            // Every text glyph painted in the header left section must stay strictly left of all buttons.
+            for placed in &output.shapes {
+                if let egui::Shape::Text(shape) = &placed.shape {
+                    let text = shape.galley.text();
+                    if text == "MithrilZip"
+                        || text == "·"
+                        || text.starts_with("Desktop-muito-longo")
+                    {
+                        assert!(
+                            placed
+                                .clip_rect
+                                .right()
+                                .min(shape.visual_bounding_rect().right())
+                                <= leftmost_button_x + 1.0,
+                            "Header text '{text}' overlapped button at width {width}: right={} vs button={leftmost_button_x}",
+                            shape.visual_bounding_rect().right()
+                        );
+                    }
+                }
             }
         }
     }
