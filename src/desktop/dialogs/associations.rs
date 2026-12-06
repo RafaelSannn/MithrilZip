@@ -1,8 +1,9 @@
+#[cfg(windows)]
+use crate::platform;
 use crate::{
     associations::{self, AssociationStatus, FORMAT_SPECS, FormatGroup},
     chrome,
     i18n::Lang,
-    platform,
     theme::Theme,
 };
 use eframe::egui::{self, RichText};
@@ -15,6 +16,10 @@ pub(in crate::desktop) struct AssociationsDialog {
     pub(in crate::desktop) feedback: Option<String>,
     pub(in crate::desktop) error: Option<String>,
     pub(in crate::desktop) was_focused: bool,
+    #[cfg(target_os = "linux")]
+    pub(in crate::desktop) dolphin_available: bool,
+    #[cfg(target_os = "linux")]
+    pub(in crate::desktop) dolphin_installed: bool,
 }
 
 impl AssociationsDialog {
@@ -44,6 +49,10 @@ impl AssociationsDialog {
             feedback: None,
             error,
             was_focused: focused,
+            #[cfg(target_os = "linux")]
+            dolphin_available: associations::dolphin_kio_available(),
+            #[cfg(target_os = "linux")]
+            dolphin_installed: associations::dolphin_service_menu_installed(),
         }
     }
 
@@ -73,6 +82,10 @@ impl AssociationsDialog {
                     .collect();
                 self.statuses = list;
                 self.error = None;
+                #[cfg(target_os = "linux")]
+                {
+                    self.dolphin_installed = associations::dolphin_service_menu_installed();
+                }
             }
             Err(err) => self.error = Some(err.to_string()),
         }
@@ -137,6 +150,10 @@ pub(super) fn render_associations_sheet(
     }
     if !state.pending_confirm.is_empty() {
         reserved += 116.0;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        reserved += 58.0;
     }
     if state.error.is_some() || state.feedback.is_some() {
         reserved += 28.0;
@@ -262,6 +279,64 @@ pub(super) fn render_associations_sheet(
                 {
                     state.error = Some(err.to_string());
                 }
+            });
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        ui.add_space(4.0);
+        egui::Frame::new()
+            .fill(ui.visuals().faint_bg_color)
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                ui.visuals().widgets.inactive.bg_stroke.color,
+            ))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(lang.assoc_dolphin_button()).clicked() {
+                        match associations::install_dolphin_service_menu() {
+                            Ok(_) => {
+                                state.dolphin_installed = true;
+                                state.error = None;
+                                state.feedback = Some(lang.assoc_dolphin_installed().into());
+                                *status = lang.assoc_dolphin_installed().into();
+                            }
+                            Err(err) => {
+                                state.feedback = None;
+                                state.error = Some(err.to_string());
+                            }
+                        }
+                    }
+                    if state.dolphin_installed {
+                        let fg = theme.success_color(ui.visuals());
+                        egui::Frame::new()
+                            .fill(fg.linear_multiply(0.18))
+                            .corner_radius(7)
+                            .inner_margin(egui::Margin::symmetric(6, 1))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(lang.text("Instalado", "Installed", "Instalado"))
+                                        .small()
+                                        .strong()
+                                        .color(fg),
+                                );
+                            });
+                    } else if state.dolphin_available {
+                        ui.label(
+                            RichText::new("KDE Dolphin")
+                                .small()
+                                .color(ui.visuals().hyperlink_color),
+                        );
+                    }
+                });
+                ui.label(
+                    RichText::new(lang.assoc_dolphin_hint())
+                        .small()
+                        .color(ui.visuals().weak_text_color()),
+                );
             });
     }
 

@@ -400,6 +400,32 @@ impl Clipboard {
         Ok(())
     }
 
+    pub(crate) fn copy_local(&mut self, paths: &[PathBuf], _lang: Lang) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let owned = paths.to_vec();
+        let first = paths[0].clone();
+        let (token, seq) = OleApartment::global()?.run_sync(move |state| {
+            state.clear_current();
+            let formats = Formats::register().map_err(|err| Error::new(err.to_string()))?;
+            let local = windows_core::ComObject::new(LocalFiles::new(owned, formats));
+            let object: IDataObject = local.to_interface();
+            unsafe { OleSetClipboard(&object) }.map_err(|err| Error::new(err.to_string()))?;
+            state.next_token += 1;
+            let token = state.next_token;
+            state.current = Some(ClipboardSlot {
+                token,
+                canceled: Arc::new(AtomicBool::new(false)),
+                object,
+            });
+            let seq = unsafe { GetClipboardSequenceNumber() };
+            Ok::<_, Error>((token, seq))
+        })??;
+        self.entry = Some((token, first, seq));
+        Ok(())
+    }
+
     pub(crate) fn check_owner(&mut self) -> bool {
         if let Some((_, _, seq)) = &self.entry
             && unsafe { GetClipboardSequenceNumber() } != *seq

@@ -987,11 +987,11 @@ impl Engine {
             // checking getppid() closes the race if the parent dies before prctl().
             unsafe {
                 process.pre_exec(move || {
-                    if unsafe { prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) } != 0 {
+                    if prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 {
                         return Err(io::Error::last_os_error());
                     }
-                    if unsafe { getppid() } != parent_pid {
-                        unsafe { _exit(128 + SIGKILL as i32) };
+                    if getppid() != parent_pid {
+                        _exit(128 + SIGKILL as i32);
                     }
                     Ok(())
                 });

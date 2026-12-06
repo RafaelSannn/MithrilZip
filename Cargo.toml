@@ -16,6 +16,9 @@ tempfile = "3.23"
 eframe = { version = "0.34.2", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"], optional = true }
 egui-phosphor = { version = "0.12", default-features = false, features = ["light"], optional = true }
 rfd = { version = "0.16", optional = true }
+semver = { version = "1", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+ureq = { version = "3.5", default-features = false, features = ["json", "native-tls"], optional = true }
 
 [build-dependencies]
 embed-resource = "3"
@@ -29,10 +32,7 @@ clipboard-win = { version = "5.4", features = ["std"], optional = true }
 raw-window-handle = { version = "0.6", optional = true }
 windows = { version = "0.62", optional = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Com_Marshal", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_System_SystemServices", "Win32_UI_Shell"] }
 windows-core = { version = "0.62", optional = true }
-semver = { version = "1", optional = true }
-serde = { version = "1", features = ["derive"], optional = true }
 sha2 = { version = "0.10", optional = true }
-ureq = { version = "3.5", default-features = false, features = ["json", "native-tls"], optional = true }
 
 [[bin]]
 name = "mithrilzip"

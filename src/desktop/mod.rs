@@ -32,7 +32,7 @@ pub fn run(launch: Launch) -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1060.0, 675.0])
         .with_min_inner_size([860.0, 505.0])
-        .with_app_id("MithrilZip");
+        .with_app_id("mithrilzip");
     #[cfg(windows)]
     {
         viewport = viewport.with_decorations(false).with_transparent(true);
@@ -98,9 +98,7 @@ struct Desktop {
     output: Option<PathBuf>,
     archive_drag: Option<(usize, egui::Pos2)>,
     was_focused: bool,
-    #[cfg(windows)]
     clipboard: Option<crate::clipboard::Clipboard>,
-    #[cfg(windows)]
     updater: Option<crate::update::Updater>,
     #[cfg(windows)]
     window_chrome: Option<std::rc::Rc<crate::window_chrome::WindowChrome>>,
@@ -135,9 +133,7 @@ impl Desktop {
             output: None,
             archive_drag: None,
             was_focused: true,
-            #[cfg(windows)]
             clipboard: None,
-            #[cfg(windows)]
             updater: crate::update::Updater::configured(),
             #[cfg(windows)]
             window_chrome: None,
@@ -161,12 +157,28 @@ impl Desktop {
     }
 
     fn clear_clipboard_for_paths(&mut self, paths: &[PathBuf]) {
-        #[cfg(windows)]
         if let Some(clipboard) = &mut self.clipboard {
             clipboard.clear_if_matches(paths);
         }
-        #[cfg(not(windows))]
-        let _ = paths;
+    }
+
+    fn copy_local_paths(&mut self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let result = (|| -> mithrilzip::archive::Result<()> {
+            if self.clipboard.is_none() {
+                self.clipboard = Some(crate::clipboard::Clipboard::new()?);
+            }
+            if let Some(clipboard) = &mut self.clipboard {
+                clipboard.copy_local(paths, self.lang)?;
+            }
+            Ok(())
+        })();
+        match result {
+            Ok(()) => self.status = self.lang.clipboard_ready_local().into(),
+            Err(error) => self.error(error),
+        }
     }
 
     fn check_open_archive_exists(&mut self, ctx: &egui::Context, show_notice: bool) -> bool {
@@ -246,7 +258,12 @@ impl Desktop {
             && (consume(Modifiers::COMMAND, Key::C)
                 || ctx.input(|input| input.events.contains(&egui::Event::Copy)))
         {
-            self.row_action(ctx, RowAction::Copy);
+            if self.archive.is_some() {
+                self.row_action(ctx, RowAction::Copy);
+            } else {
+                let paths = self.fs_browser.selected_paths();
+                self.copy_local_paths(&paths);
+            }
         } else if !editing && consume(Modifiers::COMMAND, Key::A) {
             if self.archive.is_some() {
                 self.selected = self.rows.iter().copied().collect();
@@ -322,6 +339,7 @@ impl Desktop {
                     self.sheet = Some(Sheet::DeleteLocal(paths));
                 }
             }
+            FsAction::Copy(paths) => self.copy_local_paths(&paths),
             FsAction::RevealInOs(path) => {
                 if let Err(error) = platform::open(&path) {
                     self.error(error);
@@ -358,10 +376,7 @@ impl Desktop {
         ctx: &egui::Context,
     ) -> (Option<egui::Rect>, Vec<egui::Rect>) {
         let idle = self.running.is_none();
-        #[cfg(windows)]
         let has_updater = idle && self.updater.is_some();
-        #[cfg(not(windows))]
-        let has_updater = false;
         let header_rect = ui.available_rect_before_wrap();
         let (bar_rect, _) =
             ui.allocate_exact_size(Vec2::new(header_rect.width(), 48.0), egui::Sense::hover());
@@ -518,6 +533,25 @@ impl Desktop {
                         let focused = ctx.input(|input| input.focused);
                         self.sheet = Some(Sheet::Associations(AssociationsDialog::open(focused)));
                     }
+                    #[cfg(not(windows))]
+                    if let Some(notice) = self
+                        .updater
+                        .as_ref()
+                        .and_then(crate::update::Updater::available_notice)
+                        .cloned()
+                    {
+                        ui.separator();
+                        let label = format!(
+                            "{} v{} — {}",
+                            self.lang.update_available_short(),
+                            notice.version,
+                            self.lang.update_open_release_page()
+                        );
+                        if ui.button(label).clicked() {
+                            let _ = platform::open(Path::new(&notice.page_url));
+                            ui.close();
+                        }
+                    }
                     if ui
                         .add_enabled(
                             idle,
@@ -530,7 +564,6 @@ impl Desktop {
                     }
                 });
 
-                #[cfg(windows)]
                 if idle && let Some(updater) = &mut self.updater {
                     let update_btn = updater.ui(ui, ctx, self.lang, utility);
                     interactive.push(update_btn.rect);
@@ -794,13 +827,15 @@ impl eframe::App for Desktop {
             visuals.panel_fill.to_normalized_gamma_f32()
         }
     }
-    #[cfg(windows)]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.clipboard = None;
         if let Some(running) = &self.running {
             running.stop.store(true, Ordering::Relaxed);
-        } else if let Some(updater) = &mut self.updater {
-            updater.start_install();
+        } else {
+            #[cfg(windows)]
+            if let Some(updater) = &mut self.updater {
+                updater.start_install();
+            }
         }
     }
 
@@ -831,12 +866,10 @@ impl eframe::App for Desktop {
             let _ = self.check_open_archive_exists(&ctx, true);
             self.fs_browser.refresh_os_settings();
         }
-        #[cfg(windows)]
         let clipboard_active = self
             .clipboard
             .as_mut()
             .is_some_and(crate::clipboard::Clipboard::check_owner);
-        #[cfg(windows)]
         if clipboard_active {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }

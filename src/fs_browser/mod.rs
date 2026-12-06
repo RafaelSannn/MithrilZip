@@ -83,6 +83,7 @@ pub(crate) enum FsAction {
     BatchExtract(Vec<PathBuf>),
     CreateArchive(Vec<PathBuf>),
     Delete(Vec<PathBuf>),
+    Copy(Vec<PathBuf>),
     RevealInOs(PathBuf),
     Drag(Vec<PathBuf>),
 }
@@ -1081,6 +1082,10 @@ impl FsBrowser {
                             };
                             if ui.button(lang.create_from_selection()).clicked() {
                                 action = Some(FsAction::CreateArchive(create_targets.clone()));
+                                ui.close();
+                            }
+                            if ui.button(lang.text("Copiar", "Copy", "Copiar")).clicked() {
+                                action = Some(FsAction::Copy(create_targets.clone()));
                                 ui.close();
                             }
                             if ui

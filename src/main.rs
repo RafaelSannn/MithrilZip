@@ -10,7 +10,6 @@ mod i18n;
 mod paste_progress;
 mod platform;
 mod theme;
-#[cfg(windows)]
 mod update;
 #[cfg(windows)]
 mod window_chrome;

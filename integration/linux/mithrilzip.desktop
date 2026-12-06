@@ -1,0 +1,17 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=MithrilZip
+GenericName=Archive Manager
+GenericName[pt_BR]=Gerenciador de Arquivos Compactados
+GenericName[es]=Gestor de Archivos Comprimidos
+Comment=Fast archive manager with selective extraction and copy-paste
+Comment[pt_BR]=Gerenciador rápido de arquivos compactados com extração seletiva e copiar/colar
+Comment[es]=Gestor rápido de archivos comprimidos con extracción selectiva y copiar/pegar
+Exec=mithrilzip %F
+Icon=mithrilzip
+Terminal=false
+Categories=Utility;Archiving;Compression;
+Keywords=zip;rar;7z;tar;archive;extract;compress;
+StartupWMClass=mithrilzip
+MimeType=application/zip;application/vnd.rar;application/x-rar;application/x-7z-compressed;application/x-tar;application/gzip;application/x-compressed-tar;application/x-bzip2;application/x-bzip;application/x-bzip-compressed-tar;application/x-bzip2-compressed-tar;application/x-xz;application/x-xz-compressed-tar;application/zstd;application/x-zstd-compressed-tar;application/x-zipx;application/vnd.ms-cab-compressed;application/x-iso9660-image;application/x-ms-wim;application/x-ms-esd;application/x-lzh-compressed;application/x-arj;application/x-rpm;application/vnd.debian.binary-package;application/x-apple-diskimage;application/x-vhd-disk;application/x-vhdx-disk;application/x-vmdk-disk;application/vnd.squashfs;application/x-archive-split;

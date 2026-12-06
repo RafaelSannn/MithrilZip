@@ -44,7 +44,6 @@ pub(super) enum Task {
     },
     Test(Arc<Archive>),
     Hash(PathBuf),
-    #[cfg(windows)]
     Copy {
         archive: Arc<Archive>,
         ids: Vec<usize>,
@@ -86,9 +85,8 @@ impl Task {
             | Self::Delete { archive, .. }
             | Self::Test(archive)
             | Self::OpenItem { archive, .. }
-            | Self::Extract { archive, .. } => &archive.path,
-            #[cfg(windows)]
-            Self::Copy { archive, .. } => &archive.path,
+            | Self::Extract { archive, .. }
+            | Self::Copy { archive, .. } => &archive.path,
         }
     }
 
@@ -187,18 +185,34 @@ impl Task {
                     cancel,
                 )))
             }
-            #[cfg(windows)]
             Self::Copy {
                 archive,
                 ids,
                 folder,
-            } => Ok(Answer::Clipboard(crate::clipboard::Selection::new(
-                engine,
-                archive.clone(),
-                ids.clone(),
-                folder,
-                password.map(str::to_owned),
-            )?)),
+            } => {
+                #[cfg(windows)]
+                {
+                    Ok(Answer::Clipboard(crate::clipboard::Selection::new(
+                        engine,
+                        archive.clone(),
+                        ids.clone(),
+                        folder,
+                        password.map(str::to_owned),
+                    )?))
+                }
+                #[cfg(not(windows))]
+                {
+                    Ok(Answer::Clipboard(crate::clipboard::Selection::stage(
+                        engine,
+                        archive.clone(),
+                        ids.clone(),
+                        folder,
+                        password.map(str::to_owned),
+                        cancel,
+                        progress,
+                    )?))
+                }
+            }
             Self::OpenItem { archive, id } => {
                 let engine = engine.with_extract_progress(progress);
                 let storage = platform::staging("open")?;
@@ -326,7 +340,6 @@ pub(super) enum Answer {
     StagedPublish(PendingPublish),
     BatchItem(batch::Extraction),
     BatchPair([Result<batch::Extraction>; 2]),
-    #[cfg(windows)]
     Clipboard(crate::clipboard::Selection),
     Transfer {
         storage: TempDir,
@@ -813,7 +826,6 @@ impl Desktop {
             Answer::StagedPublish(pending) => {
                 self.advance_pending_publish(ctx, pending);
             }
-            #[cfg(windows)]
             Answer::Clipboard(selection) => {
                 let result = (|| -> Result<()> {
                     if self.clipboard.is_none() {
@@ -826,13 +838,7 @@ impl Desktop {
                 })();
                 match result {
                     Ok(()) => {
-                        self.status = self
-                            .text(
-                                "Seleção pronta. Cole no Explorador com o MithrilZip aberto.",
-                                "Selection ready. Paste in File Explorer while MithrilZip is open.",
-                                "Selección lista. Pega en el Explorador con MithrilZip abierto.",
-                            )
-                            .into();
+                        self.status = self.lang.clipboard_ready_archive().into();
                     }
                     Err(error) => self.error(error),
                 }

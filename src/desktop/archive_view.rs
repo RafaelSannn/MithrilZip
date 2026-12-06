@@ -5,13 +5,16 @@ use super::{
     file_name, size_text,
     tasks::Task,
 };
+#[cfg(windows)]
+use crate::fs_browser::is_archive_path;
 use crate::{
     chrome::{self, ButtonStyle, Icon, Surface, brand},
-    fs_browser::is_archive_path,
     theme::FontScale,
 };
 use eframe::egui::{self, Color32, RichText, Vec2};
-use mithrilzip::archive::{self, Archive, Engine};
+#[cfg(windows)]
+use mithrilzip::archive::Engine;
+use mithrilzip::archive::{self, Archive};
 use std::path::Path;
 
 #[derive(Clone, Copy)]
@@ -90,7 +93,6 @@ impl Desktop {
                     self.start(ctx, Task::OpenItem { archive, id }, self.password.clone());
                 }
             }
-            #[cfg(windows)]
             RowAction::Copy if !self.selected.is_empty() => {
                 let copy_folder = if self.filter.trim().is_empty() {
                     self.folder.clone()
@@ -196,16 +198,15 @@ impl Desktop {
             {
                 self.extract(ctx, true, Destination::Chosen);
             }
-            if cfg!(windows)
-                && chrome::action(
-                    ui,
-                    Icon::Copy,
-                    self.text("Copiar", "Copy", "Copiar"),
-                    selected,
-                    ButtonStyle::Plain,
-                )
-                .on_hover_text("Ctrl+C")
-                .clicked()
+            if chrome::action(
+                ui,
+                Icon::Copy,
+                self.text("Copiar", "Copy", "Copiar"),
+                selected,
+                ButtonStyle::Plain,
+            )
+            .on_hover_text("Ctrl+C")
+            .clicked()
             {
                 self.row_action(ctx, RowAction::Copy);
             }
@@ -315,27 +316,13 @@ impl Desktop {
                 "El archivo tiene rutas incompatibles",
             ));
         }
-        if cfg!(windows) {
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(self.text(
-                    "Colar no Explorer",
-                    "Paste in Explorer",
-                    "Pegar en el Explorador",
-                ))
-                .strong(),
-            );
-            ui.label(
-                RichText::new(self.text(
-                    "Selecione e copie com Ctrl+C. Cole no Explorer com Ctrl+V.",
-                    "Select and copy with Ctrl+C. Paste in Explorer with Ctrl+V.",
-                    "Selecciona y copia con Ctrl+C. Pega con Ctrl+V en el Explorador.",
-                ))
-                .color(ui.visuals().weak_text_color()),
-            );
-        }
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(6.0);
+        ui.label(RichText::new(self.lang.archive_paste_title()).strong());
+        ui.label(
+            RichText::new(self.lang.archive_paste_hint()).color(ui.visuals().weak_text_color()),
+        );
     }
 
     pub(super) fn contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, archive: &Archive) {
@@ -529,15 +516,7 @@ impl Desktop {
                                 action = Some(RowAction::Open(id));
                                 ui.close();
                             }
-                            if cfg!(windows)
-                                && ui
-                                    .button(self.text(
-                                        "Copiar para o Explorer",
-                                        "Copy to Explorer",
-                                        "Copiar al Explorador",
-                                    ))
-                                    .clicked()
-                            {
+                            if ui.button(self.lang.copy_to_file_manager()).clicked() {
                                 action = Some(RowAction::Copy);
                                 ui.close();
                             }
