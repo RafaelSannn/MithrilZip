@@ -78,7 +78,7 @@ The updater verifies HTTPS downloads using the digest in the official release me
 
 ### Authenticode signing
 
-Official releases are compiled exclusively via GitHub Actions from the public repository (see [SECURITY.md](../SECURITY.md) and the **Code Signing & Build Integrity Policy** in [README.md](../README.md)). Current `0.6.x` releases are not yet Authenticode-signed while the repository prepares for open-source signing through the **SignPath Foundation**.
+Official releases are compiled exclusively via GitHub Actions from the public repository (see [SECURITY.md](../SECURITY.md) and **Code signing policy** in [README.md](../README.md)). Current `0.6.x` releases are not yet Authenticode-signed while the repository applies for open-source signing through the **SignPath Foundation**.
 
 On a Windows signing machine or CI runner with the Windows SDK and a trusted code-signing certificate in the current user's certificate store, pass the certificate thumbprint and the issuer's HTTPS RFC 3161 timestamp URL:
 

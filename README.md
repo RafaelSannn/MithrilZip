@@ -65,11 +65,15 @@ Setup offers English, Brazilian Portuguese, and Spanish. Starting with 0.3.4, th
 
 The Linux source build uses an installed 7-Zip CLI. The repository includes a KDE Dolphin service menu. The official installer and selective clipboard workflow target Windows x64. [Linux build and integration instructions](docs/dev.md#linux-and-dolphin)
 
-## Code Signing & Build Integrity Policy
+## Code signing policy
 
-- **Exclusive CI builds:** Official releases are compiled exclusively via GitHub Actions (`.github/workflows/release.yml`) directly from the public source repository. No manually built local binaries are published as official releases.
-- **Checksums and updater checks:** Each release publishes `SHA256SUMS.txt`. The Windows updater verifies HTTPS downloads against the release length and SHA-256 digest before executing Setup. See [SECURITY.md](SECURITY.md) for vulnerability reporting and verification details.
-- **SignPath Foundation status:** This repository is being prepared for free open-source code signing through the **SignPath Foundation**. Releases prior to enrollment approval (including `0.6.x` preview/prep builds) are **not yet Authenticode-signed**; once approved, signing will be executed directly from the verified GitHub Actions workflow and strict publisher-subject verification in the updater is scheduled for activation in `0.8.0`.
+Official Windows releases are built exclusively from this public repository through GitHub Actions (`.github/workflows/release.yml`), without manually uploaded local binaries.
+
+- **Signing status:** Applying for free open-source code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). Current `0.6.x` releases are not yet Authenticode-signed; once approved, signing will run directly inside the GitHub Actions release workflow and strict publisher-subject verification in the updater is scheduled for activation in `0.8.0`.
+- **Roles:** Repository owner (`RafaelSannn`) acts as Committer, Reviewer, and Approver for official releases.
+- **Privacy policy:** MithrilZip does not collect telemetry, analytics, or personal data, and does not transfer user files over the network. The only network activity is the optional built-in updater, which queries the official GitHub Releases API over HTTPS to check for newer stable versions and verifies downloaded installers via SHA-256 before installation.
+
+See [SECURITY.md](SECURITY.md) for vulnerability reporting and build integrity details.
 
 ## Credits
 
