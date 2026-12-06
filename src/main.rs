@@ -2,7 +2,6 @@
 
 mod associations;
 mod chrome;
-#[cfg(windows)]
 mod clipboard;
 mod desktop;
 mod fs_browser;
