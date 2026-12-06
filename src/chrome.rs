@@ -689,6 +689,54 @@ pub(crate) fn submenu(ui: &mut Ui, label: &str, content: impl FnOnce(&mut Ui)) {
     ui.menu_button(label, |ui| overlay_contents(ui, frame, content));
 }
 
+pub(crate) fn menu_option(ui: &mut Ui, selected: bool, label: &str) -> Response {
+    let check_id = Id::new("menu-option-check");
+    let text = if selected {
+        RichText::new(label).strong()
+    } else {
+        RichText::new(label)
+    };
+    let mut atoms = Atoms::new(Atom::custom(check_id, Vec2::splat(14.0)));
+    atoms.push_right(text);
+    let result = egui::Button::selectable(selected, atoms)
+        .gap(8.0)
+        .atom_ui(ui);
+    if let Some(rect) = result.rect(check_id) {
+        let theme = Theme::current(ui);
+        let box_rect = Rect::from_center_size(rect.center(), Vec2::splat(14.0));
+        if selected {
+            let accent = theme.link_color();
+            ui.painter().rect_filled(box_rect, 3.5, accent);
+            let luma = u32::from(accent.r()) * 299
+                + u32::from(accent.g()) * 587
+                + u32::from(accent.b()) * 114;
+            let ink = if luma > 128_000 {
+                rgb(0x0b161a)
+            } else {
+                Color32::WHITE
+            };
+            let point = |x, y| {
+                pos2(
+                    box_rect.left() + box_rect.width() * x,
+                    box_rect.top() + box_rect.height() * y,
+                )
+            };
+            ui.painter().add(Shape::line(
+                vec![point(0.22, 0.52), point(0.42, 0.72), point(0.78, 0.30)],
+                Stroke::new(1.8_f32, ink),
+            ));
+        } else {
+            ui.painter().rect_stroke(
+                box_rect,
+                3.5,
+                Stroke::new(1.3_f32, ui.visuals().weak_text_color()),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    result.response
+}
+
 pub(crate) fn progress(ui: &mut Ui, fraction: Option<f32>) {
     progress_width(ui, fraction, 112.0);
 }
@@ -932,5 +980,27 @@ mod tests {
                 });
             });
         });
+    }
+
+    #[test]
+    fn menu_option_paints_checkmark_only_for_selected_item() {
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let active = menu_option(ui, true, "Turbo");
+            let inactive = menu_option(ui, false, "Auto");
+            assert!(active.rect.width() > 0.0);
+            assert!(inactive.rect.width() > 0.0);
+        });
+        let count_checkmarks = |shapes: &[egui::epaint::ClippedShape]| -> usize {
+            fn walk(shape: &Shape) -> usize {
+                match shape {
+                    Shape::Path(path) if path.points.len() == 3 && !path.closed => 1,
+                    Shape::Vec(items) => items.iter().map(walk).sum(),
+                    _ => 0,
+                }
+            }
+            shapes.iter().map(|clipped| walk(&clipped.shape)).sum()
+        };
+        assert_eq!(count_checkmarks(&output.shapes), 1);
     }
 }

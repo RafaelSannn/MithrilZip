@@ -1531,21 +1531,21 @@ impl Desktop {
                 interactive.push(language.rect);
                 chrome::popup(ui, &language, |ui| {
                     ui.set_min_width(148.0);
-                    if ui
-                        .selectable_value(&mut self.language_preference, None, automatic)
+                    if chrome::menu_option(ui, self.language_preference.is_none(), automatic)
                         .clicked()
                     {
+                        self.language_preference = None;
                         ui.close();
                     }
                     for lang in Lang::ALL {
-                        if ui
-                            .selectable_value(
-                                &mut self.language_preference,
-                                Some(lang),
-                                lang.name(),
-                            )
-                            .clicked()
+                        if chrome::menu_option(
+                            ui,
+                            self.language_preference == Some(lang),
+                            lang.name(),
+                        )
+                        .clicked()
                         {
+                            self.language_preference = Some(lang);
                             ui.close();
                         }
                     }
@@ -1574,8 +1574,7 @@ impl Desktop {
                     self.performance_menu(ui, ctx);
                     chrome::submenu(ui, self.text("Tema", "Theme", "Tema"), |ui| {
                         for theme in Theme::ALL {
-                            if ui
-                                .selectable_label(self.theme == theme, theme.label(self.lang))
+                            if chrome::menu_option(ui, self.theme == theme, theme.label(self.lang))
                                 .clicked()
                             {
                                 self.theme = theme;
@@ -1587,9 +1586,12 @@ impl Desktop {
                     });
                     chrome::submenu(ui, self.lang.font_size_menu(), |ui| {
                         for scale in FontScale::ALL {
-                            if ui
-                                .selectable_label(self.font_scale == scale, scale.label(self.lang))
-                                .clicked()
+                            if chrome::menu_option(
+                                ui,
+                                self.font_scale == scale,
+                                scale.label(self.lang),
+                            )
+                            .clicked()
                             {
                                 self.font_scale = scale;
                                 scale.apply(ctx);
@@ -1674,12 +1676,12 @@ impl Desktop {
             self.text("Desempenho", "Performance", "Rendimiento"),
             |ui| {
                 for profile in Profile::ALL {
-                    if ui
-                        .selectable_label(
-                            self.performance.profile() == profile,
-                            profile_label(profile, self.lang),
-                        )
-                        .clicked()
+                    if chrome::menu_option(
+                        ui,
+                        self.performance.profile() == profile,
+                        profile_label(profile, self.lang),
+                    )
+                    .clicked()
                     {
                         self.performance.set_profile(profile);
                         if let Some(root) = crate::i18n::settings_dir()
