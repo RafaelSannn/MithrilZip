@@ -50,7 +50,11 @@ impl Lang {
     }
 
     pub fn paul_tol_muted(self) -> &'static str {
-        self.text("Paul Tol – Muted", "Paul Tol – Muted", "Paul Tol – Muted")
+        self.text(
+            "Paul Tol – Muted (Conforto Protanopia)",
+            "Paul Tol – Muted (Protanopia Comfort)",
+            "Paul Tol – Muted (Confort Protanopia)",
+        )
     }
 
     pub fn phosphor_credit(self) -> &'static str {

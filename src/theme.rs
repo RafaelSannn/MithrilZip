@@ -691,7 +691,11 @@ mod tests {
             (
                 Theme::PaulTolMuted,
                 "paul-tol-muted",
-                ["Paul Tol – Muted"; 3],
+                [
+                    "Paul Tol – Muted (Conforto Protanopia)",
+                    "Paul Tol – Muted (Protanopia Comfort)",
+                    "Paul Tol – Muted (Confort Protanopia)",
+                ],
             ),
         ] {
             assert_eq!(theme.key(), key);

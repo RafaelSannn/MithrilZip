@@ -34,7 +34,7 @@ MithrilZip starts extracting the selection when you paste. For longer extraction
 | Edit a ZIP, 7z, or TAR | Use **Add to root** or **Delete**. |
 | Verify an archive | Choose **Test integrity** in the app or the Explorer submenu. Use **SHA-256** in Explorer to calculate a checksum. |
 | Change language | Choose English, Brazilian Portuguese, or Spanish in the top bar. |
-| Change appearance | Open **Settings → Theme** for Solarized Dark, the two Liquid Glass themes, Cyberpunk and Arcane Protanopia Comfort, or Paul Tol – Muted. |
+| Change appearance | Open **Settings → Theme** for Solarized Dark, the two Liquid Glass themes, Cyberpunk, Arcane, and Paul Tol – Muted (Protanopia Comfort). |
 | Default formats | Open **Settings → Default formats** to manage per-user Windows HKCU file associations and confirm `UserChoice` defaults. |
 | See credits | Open **About** in the top bar. |
 
