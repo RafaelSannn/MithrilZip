@@ -1,1 +1,33 @@
+#include <winver.h>
+#include "mithrilzip-version.h"
+
 1 ICON "assets\\mithrilzip.ico"
+
+1 VERSIONINFO
+FILEVERSION     MITHRILZIP_VER_NUMERIC
+PRODUCTVERSION  MITHRILZIP_VER_NUMERIC
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0x0L
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "Rafael Santana Barroso de Souza\0"
+            VALUE "FileDescription",  "MithrilZip Archive Manager\0"
+            VALUE "FileVersion",      MITHRILZIP_VER_STRING
+            VALUE "InternalName",     "MithrilZip\0"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 Rafael Santana Barroso de Souza\0"
+            VALUE "OriginalFilename", "MithrilZip.exe\0"
+            VALUE "ProductName",      "MithrilZip\0"
+            VALUE "ProductVersion",   MITHRILZIP_VER_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

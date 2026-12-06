@@ -78,7 +78,7 @@ Official Windows releases are built exclusively from this public repository thro
 - **Roles:** Repository owner (`RafaelSannn`) acts as Committer, Reviewer, and Approver for official releases.
 - **Privacy policy:** MithrilZip does not collect telemetry, analytics, or personal data, and does not transfer user files over the network. The only network activity is the optional built-in updater, which queries the official GitHub Releases API over HTTPS to check for newer stable versions and verifies downloaded installers via SHA-256 before installation.
 
-See [SECURITY.md](SECURITY.md) for vulnerability reporting and build integrity details.
+See [SECURITY.md](SECURITY.md) for vulnerability reporting and build integrity details. MithrilZip source code is licensed under the [MIT License](LICENSE); third-party components bundled in official packages keep their respective upstream licenses listed below.
 
 ## Credits
 
