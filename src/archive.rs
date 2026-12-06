@@ -1271,6 +1271,10 @@ fn normalize(path: &str) -> Option<String> {
     if path.starts_with(['/', '\\']) || path.chars().any(char::is_control) {
         return None;
     }
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return None;
+    }
     let mut parts = Vec::new();
     for part in path.split(['/', '\\']) {
         if part == ".." {

@@ -16,10 +16,16 @@ A partir de la versión 0.3.4, el selector de idioma ofrece la opción **Del sis
 
 En **Configuración → Tema** puedes seguir al sistema o elegir Claro, Oscuro, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Cyberpunk (Protanopia Comfort), Arcane (Protanopia Comfort), Paul Tol – Muted, Liquid Glass o Liquid Glass Dark. Los dos temas Protanopia Comfort combinan acentos azules y amarillos con texto e iconos para distinguir estados. Liquid Glass ofrece un vidrio esmerilado claro en tono menta esmeralda, y Liquid Glass Dark aporta su contraparte oscura en esmeralda. Ambos usan Acrylic en sistemas Windows compatibles y un degradado opaco cuando el desenfoque no está disponible o el alto contraste de Windows está activo.
 
-**Configuración → Asociaciones de archivos** abre la pantalla de Windows donde puedes elegir MithrilZip como aplicación predeterminada para cada extensión.
+**Configuración → Formatos predeterminados** te permite elegir extensiones compatibles (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.xz`, `.zst`, `.iso`, `.cab`, `.wim` y más) con accesos rápidos (**Más usados**, **Seleccionar todos**, **Deseleccionar todos**), registrarlas por usuario en `HKCU` sin permisos de administrador, consultar el estado real en Windows (`Predeterminado` / `Registrado`) y abrir **Aplicaciones predeterminadas** directamente cuando Windows requiera confirmar `UserChoice`.
 
 En **Configuración → Rendimiento** puedes elegir **Automático**, **Juego / segundo plano** o **Turbo**. En Windows, los perfiles Automático y Turbo pueden extraer dos archivos a la vez cuando la carga del equipo, la memoria y el almacenamiento lo permiten. El perfil de juego reduce la prioridad del motor de extracción.
 
 En la versión 0.4.0 puedes arrastrar varios archivos comprimidos o elegir **Extraer en lote**. Escoge un destino para que cada archivo se extraiga en su propia carpeta. El menú **Enviar a** del Explorador también ofrece extracción en lote y compresión rápida en ZIP y 7z.
+
+## Créditos
+
+- **Motor y Framework:** [7-Zip](https://www.7-zip.org/license.txt) de Igor Pavlov (GNU LGPL / BSD / unRAR), [NanaZip](https://github.com/M2Team/NanaZip) de M2-Team y colaboradores (MIT, referencia de flujos del Explorador) y [egui & eframe](https://github.com/emilk/egui) de Emil Ernerfeldt (MIT / Apache-2.0).
+- **Iconos:** [Phosphor Icons](https://github.com/phosphor-icons/core) (MIT) mediante [egui-phosphor](https://github.com/amPerl/egui-phosphor) (MIT / Apache-2.0).
+- **Paletas y Temas:** [Dracula](https://draculatheme.com) (Zeno Rocha y colaboradores, MIT), [Nord / Nord Frost](https://www.nordtheme.com) (Sven Greb / Arctic Ice Studio, MIT), [Catppuccin Mocha](https://catppuccin.com) (comunidad Catppuccin, MIT), [Solarized Dark](https://ethanschoonover.com/solarized/) (Ethan Schoonover, MIT) y [Paul Tol – Muted](https://sronpersonalpages.nl/~pault/) (Paul Tol, SRON). *Liquid Glass*, *Liquid Glass Dark*, *Cyberpunk (Protanopia Comfort)* y *Arcane (Protanopia Comfort)* son paletas propias o adaptadas para accesibilidad en MithrilZip.
 
 [Página del proyecto](https://rafaelsannn.github.io/MithrilZip/es.html) · [Português](pt-br.md) · [English](../README.md) · [Compilación y desarrollo](dev.md)

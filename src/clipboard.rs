@@ -589,12 +589,52 @@ impl IStream_Impl for StagingFileStream_Impl {
 
     fn CopyTo(
         &self,
-        _: Ref<IStream>,
-        _: u64,
-        _: *mut u64,
-        _: *mut u64,
+        pstm: Ref<IStream>,
+        cb: u64,
+        pcbread: *mut u64,
+        pcbwritten: *mut u64,
     ) -> windows::core::Result<()> {
-        Err(E_NOTIMPL.into())
+        let dst = pstm.ok()?;
+        let mut total_read = 0u64;
+        let mut total_written = 0u64;
+        let mut buf = vec![0u8; 64 * 1024];
+        while total_read < cb {
+            if self.canceled.load(Ordering::Acquire) {
+                return Err(HRESULT::from_win32(ERROR_CANCELLED.0).into());
+            }
+            let chunk_len = ((cb - total_read) as usize).min(buf.len()) as u32;
+            let mut got = 0u32;
+            let hr = self.Read(buf.as_mut_ptr().cast(), chunk_len, &mut got);
+            if hr.is_err() {
+                return Err(hr.into());
+            }
+            if got == 0 {
+                break;
+            }
+            total_read += u64::from(got);
+            let mut written_total = 0usize;
+            while written_total < got as usize {
+                let mut wrote = 0u32;
+                let part = &buf[written_total..got as usize];
+                let whr =
+                    unsafe { dst.Write(part.as_ptr().cast(), part.len() as u32, Some(&mut wrote)) };
+                if whr.is_err() {
+                    return Err(whr.into());
+                }
+                if wrote == 0 {
+                    return Err(STG_E_READFAULT.into());
+                }
+                written_total += wrote as usize;
+                total_written += u64::from(wrote);
+            }
+        }
+        if !pcbread.is_null() {
+            unsafe { *pcbread = total_read };
+        }
+        if !pcbwritten.is_null() {
+            unsafe { *pcbwritten = total_written };
+        }
+        Ok(())
     }
 
     fn Commit(&self, _: &STGC) -> windows::core::Result<()> {
@@ -1668,5 +1708,76 @@ mod tests {
             eframe::egui::pos2(10.0, 10.0),
             eframe::egui::pos2(10.0 + thr, 10.0),
         ));
+    }
+
+    #[test]
+    fn stream_copy_to_and_empty_file_and_long_path_checks() {
+        let _apartment = Clipboard::new().unwrap();
+        let Some((_temp, files)) = sample_virtual_files() else {
+            return;
+        };
+        let stream = files.contents(0).unwrap();
+        let mem = unsafe { SHCreateMemStream(None) }.unwrap();
+        let mut read = 0u64;
+        let mut written = 0u64;
+        unsafe { stream.CopyTo(&mem, u64::MAX, Some(&mut read), Some(&mut written)) }.unwrap();
+        assert_eq!(read, 17);
+        assert_eq!(written, 17);
+
+        let Ok(engine) = Engine::discover() else {
+            return;
+        };
+        let work = mithrilzip::archive::temporary(None).unwrap();
+        let empty = work.path().join("empty.bin");
+        fs::write(&empty, b"").unwrap();
+        let zip = work.path().join("empty.zip");
+        let stop = AtomicBool::new(false);
+        engine
+            .create(
+                &zip,
+                std::slice::from_ref(&empty),
+                mithrilzip::archive::CreateOptions {
+                    format: mithrilzip::archive::FORMATS[0],
+                    level: 1,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+        let archive = Arc::new(engine.open(&zip, None, &stop).unwrap());
+        let sel = Selection::new(engine.clone(), archive, vec![0], "", None).unwrap();
+        let vfiles: VirtualFiles = VirtualFiles::new(sel, Formats::register().unwrap(), Lang::En);
+        let zstream = vfiles.contents(0).unwrap();
+        let mut stat = STATSTG::default();
+        unsafe { zstream.Stat(&mut stat, STATFLAG_NONAME) }.unwrap();
+        assert_eq!(stat.cbSize, 0);
+
+        let long_root = work.path().join("long-tree");
+        let nested_parent = long_root.join("a".repeat(90)).join("b".repeat(90));
+        fs::create_dir_all(&nested_parent).unwrap();
+        let long_file = nested_parent.join(format!("{}.txt", "c".repeat(90)));
+        // Use \\?\ prefix when creating >260-char nested test fixtures on non-long-path runners.
+        let win_long = PathBuf::from(format!(r"\\?\{}", long_file.display()));
+        fs::write(&win_long, b"x").unwrap();
+        let long_zip = work.path().join("long.zip");
+        engine
+            .create(
+                &long_zip,
+                std::slice::from_ref(&long_root),
+                mithrilzip::archive::CreateOptions {
+                    format: mithrilzip::archive::FORMATS[0],
+                    level: 1,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+        let long_archive = Arc::new(engine.open(&long_zip, None, &stop).unwrap());
+        let deep_ids: Vec<usize> = (0..long_archive.entries.len())
+            .filter(|&i| !long_archive.entries[i].directory)
+            .collect();
+        assert!(Selection::new(engine, long_archive, deep_ids, "", None).is_err());
     }
 }

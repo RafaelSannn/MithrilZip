@@ -374,6 +374,9 @@ impl FsBrowser {
             if asc { ord } else { ord.reverse() }
         });
         self.rows = indices;
+        if self.anchor.is_some_and(|anchor| anchor >= self.rows.len()) {
+            self.anchor = None;
+        }
     }
 
     fn toggle_sort(&mut self, column: SortColumn) {
@@ -387,15 +390,22 @@ impl FsBrowser {
     }
 
     fn select_row(&mut self, row: usize, modifiers: egui::Modifiers) {
-        let path = self.entries[self.rows[row]].path.clone();
+        let Some(entry_index) = self.rows.get(row).copied() else {
+            return;
+        };
+        let path = self.entries[entry_index].path.clone();
         if modifiers.shift {
-            let start = self.anchor.unwrap_or(row);
+            let start = self
+                .anchor
+                .filter(|&anchor| anchor < self.rows.len())
+                .unwrap_or(row);
             if !modifiers.command {
                 self.selected.clear();
             }
             for idx in start.min(row)..=start.max(row) {
-                self.selected
-                    .insert(self.entries[self.rows[idx]].path.clone());
+                if let Some(&item_idx) = self.rows.get(idx) {
+                    self.selected.insert(self.entries[item_idx].path.clone());
+                }
             }
         } else {
             if !modifiers.command {
@@ -965,9 +975,8 @@ impl FsBrowser {
                     }
                     ui.add_space(4.0);
                     let crumbs_width = ui.available_width().max(16.0);
-                    let crumbs_rect =
-                        egui::Rect::from_min_size(ui.cursor().min, Vec2::new(crumbs_width, 32.0));
-                    ui.allocate_rect(crumbs_rect, egui::Sense::hover());
+                    let (crumbs_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(crumbs_width, 32.0), egui::Sense::hover());
                     ui.scope_builder(
                         egui::UiBuilder::new()
                             .max_rect(crumbs_rect)
@@ -1473,5 +1482,62 @@ mod tests {
 
         assert_eq!(browser.current_dir(), folder.as_path());
         assert_eq!(browser.selected_paths(), vec![archive]);
+    }
+
+    #[test]
+    fn shift_selection_and_timestamp_formatting_handle_filter_shrink_and_extremes() {
+        let root = tempfile::tempdir().unwrap();
+        for index in 0..8 {
+            fs::write(root.path().join(format!("item-{index}.txt")), b"data").unwrap();
+        }
+        fs::write(root.path().join("unique.zip"), b"pk").unwrap();
+
+        let mut browser = FsBrowser::with_dir(root.path().to_path_buf());
+        assert_eq!(browser.rows.len(), 9);
+
+        // Anchor near the bottom, then shrink rows via filter and Shift-click without panicking.
+        browser.select_row(8, egui::Modifiers::NONE);
+        browser.filter = "unique".into();
+        browser.apply_filter_and_sort();
+        assert_eq!(browser.rows.len(), 1);
+        browser.select_row(0, egui::Modifiers::SHIFT);
+        browser.select_row(99, egui::Modifiers::SHIFT);
+        assert_eq!(browser.selected_paths().len(), 1);
+
+        assert_eq!(format_unix_timestamp(0), "1970-01-01 00:00");
+        assert_eq!(format_unix_timestamp(1_700_000_000), "2023-11-14 22:13");
+        assert!(!format_unix_timestamp(-86_400).is_empty());
+    }
+
+    #[test]
+    fn stress_sorts_filters_and_multi_selects_two_thousand_entries() {
+        let root = tempfile::tempdir().unwrap();
+        let mut entries = Vec::with_capacity(2_000);
+        for index in 0..2_000usize {
+            let name = format!("file-{index:04}.txt");
+            entries.push(FsEntry {
+                path: root.path().join(&name),
+                name,
+                is_dir: index % 20 == 0,
+                is_archive: index % 50 == 0,
+                size: (index % 20 != 0).then_some((index as u64) * 128),
+                modified_secs: 1_700_000_000 + index as i64,
+                modified_text: "2023-11-14 22:13".into(),
+                extension: "txt".into(),
+            });
+        }
+        let mut browser = FsBrowser::with_dir(root.path().to_path_buf());
+        browser.entries = entries;
+        browser.apply_filter_and_sort();
+        assert_eq!(browser.rows.len(), 2_000);
+
+        browser.select_row(0, egui::Modifiers::NONE);
+        browser.select_row(1_999, egui::Modifiers::SHIFT);
+        assert_eq!(browser.selected_count(), 2_000);
+
+        browser.filter = "file-042".into();
+        browser.apply_filter_and_sort();
+        assert_eq!(browser.rows.len(), 10);
+        browser.select_row(9, egui::Modifiers::SHIFT);
     }
 }

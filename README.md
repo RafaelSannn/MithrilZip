@@ -81,7 +81,21 @@ See [SECURITY.md](SECURITY.md) for vulnerability reporting and build integrity d
 
 RafaelSannn maintains MithrilZip as an independent project. The Rust interface and file-type artwork were developed for this app. [Maintainer profile](https://github.com/RafaelSannn)
 
-- **7-Zip by Igor Pavlov.** MithrilZip runs 7-Zip as a separate process. The installer ships the official binaries, corresponding source archive `engine/7z2606-src.7z`, and the notices `engine/License.txt` and `engine/copying.txt`. The notices cover LGPL and BSD components and the unRAR restriction on Alexander Roshal’s code. [7-Zip license](https://www.7-zip.org/license.txt) · [7-Zip 26.06 source](https://github.com/ip7z/7zip/releases/tag/26.06)
-- **NanaZip by M2-Team and contributors.** NanaZip served as a reference for Explorer workflows such as smart extraction. [NanaZip repository](https://github.com/M2Team/NanaZip) · [NanaZip license](https://github.com/M2Team/NanaZip/blob/main/License.md)
-- **Phosphor Icons.** MithrilZip uses Phosphor Icons for interface controls through the `egui-phosphor` library. [Phosphor Icons](https://github.com/phosphor-icons/core) · [egui-phosphor](https://github.com/amPerl/egui-phosphor)
-- **Theme palettes.** Solarized Dark is based on Ethan Schoonover’s Solarized. Paul Tol – Muted adapts Paul Tol’s muted color scheme. [Solarized](https://ethanschoonover.com/solarized/) · [Paul Tol’s colour schemes](https://sronpersonalpages.nl/~pault/)
+### Engine & Framework
+
+- **7-Zip by Igor Pavlov.** MithrilZip runs 7-Zip as a separate process. The installer ships the official binaries, corresponding source archive `engine/7z2606-src.7z`, and the notices `engine/License.txt` and `engine/copying.txt` (GNU LGPL, BSD components, and Alexander Roshal’s unRAR restriction). [7-Zip license](https://www.7-zip.org/license.txt) · [7-Zip 26.06 source](https://github.com/ip7z/7zip/releases/tag/26.06)
+- **NanaZip by M2-Team and contributors** (MIT). Reference for Explorer workflows such as smart extraction. [NanaZip repository](https://github.com/M2Team/NanaZip) · [NanaZip license](https://github.com/M2Team/NanaZip/blob/main/License.md)
+- **egui & eframe by Emil Ernerfeldt** (MIT / Apache-2.0). Immediate-mode Rust GUI framework powering the desktop interface. [egui repository](https://github.com/emilk/egui)
+
+### Icons
+
+- **Phosphor Icons** (MIT) integrated via **egui-phosphor** (MIT / Apache-2.0). [Phosphor Icons](https://github.com/phosphor-icons/core) · [egui-phosphor](https://github.com/amPerl/egui-phosphor)
+
+### Palettes & Themes
+
+- **Dracula:** Zeno Rocha & Dracula Theme contributors (MIT). [draculatheme.com](https://draculatheme.com)
+- **Nord (Nord Frost):** Sven Greb / Arctic Ice Studio (MIT). [nordtheme.com](https://www.nordtheme.com)
+- **Catppuccin (Catppuccin Mocha):** Catppuccin community (MIT). [catppuccin.com](https://catppuccin.com)
+- **Solarized (Solarized Dark):** Ethan Schoonover (MIT). [ethanschoonover.com/solarized](https://ethanschoonover.com/solarized/)
+- **Paul Tol – Muted:** Paul Tol (SRON) — colorblind-safe qualitative palettes. [sronpersonalpages.nl/~pault](https://sronpersonalpages.nl/~pault/)
+- **Project originals & accessibility-adapted palettes:** *Liquid Glass* (light mint-emerald crystal glass), *Liquid Glass Dark* (deep emerald dark glass), *Cyberpunk (Protanopia Comfort)*, and *Arcane (Protanopia Comfort)* were created/adapted specifically for MithrilZip.

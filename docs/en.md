@@ -21,7 +21,7 @@ Download and run the Windows x64 Setup, then open **MithrilZip** from Start. Sel
 
 Open **Settings → Theme** to follow the operating system or select Light, Dark, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Cyberpunk (Protanopia Comfort), Arcane (Protanopia Comfort), Paul Tol – Muted, Liquid Glass, or Liquid Glass Dark. The two Protanopia Comfort themes pair blue and yellow accents with text and icons to distinguish states. Liquid Glass is a light frosted mint-emerald glass theme, and Liquid Glass Dark is its deep emerald dark counterpart. Both use Windows Acrylic on compatible systems and an opaque gradient when blur is unavailable or Windows high contrast is active.
 
-On Windows, **Settings → File associations** opens Default apps, where you can choose each extension for the installed MithrilZip.
+On Windows, **Settings → Default formats** lets you check any supported extensions (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.xz`, `.zst`, `.iso`, `.cab`, `.wim`, and more) with **Most used**, **Select all**, and **Deselect all**, register them per user in HKCU without admin rights, inspect real Windows default statuses (`Default` / `Registered`), and open Windows **Default apps** directly when `UserChoice` confirmation is required.
 
 **Settings → Performance** offers **Automatic**, **Game / background**, and **Turbo**. The menu shows current system CPU use, the logical processor count, and available RAM. In Game mode, new archive tasks use fewer threads and Windows lowers the priority of active engine processes. Turbo can request more threads for supported compression methods while resources are available.
 
@@ -54,3 +54,9 @@ For unattended jobs, run `--batch-cli` with an explicit destination. The command
 - **An archive icon is generic.** Check the default app for that extension in **Settings → Apps → Default apps**. Explorer uses the icon from the selected association.
 - **The update has not taken effect.** Use **Updates → Check now**. When the app shows **Update ready**, close any open dialogs, finish active file operations and clear any copied MithrilZip selection by copying something else. The app closes after 15 seconds of inactivity to install the update. You can also close the app manually to install it right away.
 - **You need to remove the app.** Open **Settings → Apps → Installed apps** and choose **Uninstall** for MithrilZip.
+
+## Credits
+
+- **Engine & Framework:** [7-Zip](https://www.7-zip.org/license.txt) by Igor Pavlov (GNU LGPL / BSD / unRAR), [NanaZip](https://github.com/M2Team/NanaZip) by M2-Team and contributors (MIT, Explorer workflow reference), and [egui / eframe](https://github.com/emilk/egui) by Emil Ernerfeldt (MIT / Apache-2.0).
+- **Icons:** [Phosphor Icons](https://github.com/phosphor-icons/core) (MIT) via [egui-phosphor](https://github.com/amPerl/egui-phosphor) (MIT / Apache-2.0).
+- **Palettes & Themes:** [Dracula](https://draculatheme.com) (Zeno Rocha & contributors, MIT), [Nord / Nord Frost](https://www.nordtheme.com) (Sven Greb / Arctic Ice Studio, MIT), [Catppuccin Mocha](https://catppuccin.com) (Catppuccin community, MIT), [Solarized Dark](https://ethanschoonover.com/solarized/) (Ethan Schoonover, MIT), and [Paul Tol – Muted](https://sronpersonalpages.nl/~pault/) (Paul Tol, SRON). *Liquid Glass*, *Liquid Glass Dark*, *Cyberpunk (Protanopia Comfort)*, and *Arcane (Protanopia Comfort)* are MithrilZip original/accessibility-adapted palettes.

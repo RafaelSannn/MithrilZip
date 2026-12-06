@@ -303,3 +303,198 @@ fn creates_and_verifies_zip_and_7z_volumes_before_publishing() {
         assert_eq!(fs::read(output.path().join("media.bin")).unwrap(), bytes);
     }
 }
+
+fn build_stored_zip_with_entry_name(name: &[u8], payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let crc = crc32_ieee(payload);
+    let local_offset = out.len() as u32;
+    // Local file header
+    out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(name);
+    out.extend_from_slice(payload);
+
+    let cd_offset = out.len() as u32;
+    // Central directory header
+    out.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&local_offset.to_le_bytes());
+    out.extend_from_slice(name);
+
+    let cd_size = (out.len() as u32) - cd_offset;
+    // End of central directory
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+#[test]
+fn stress_rejects_zip_slip_corrupt_empty_and_preserves_unicode_and_cancel_cleanup() {
+    use mithrilzip::batch::{extract_archive, extract_pair};
+
+    let engine = engine();
+    let stop = AtomicBool::new(false);
+    let work = temporary(None).unwrap();
+
+    // 1. Zip Slip & drive-prefix traversal archives must never write outside extraction root.
+    let outside = work.path().join("escaped.txt");
+    for malicious_name in [
+        b"../escaped.txt".as_slice(),
+        b"../../escaped.txt".as_slice(),
+        b"C:escaped.txt".as_slice(),
+    ] {
+        let evil = work.path().join("evil.zip");
+        fs::write(
+            &evil,
+            build_stored_zip_with_entry_name(malicious_name, b"pwn"),
+        )
+        .unwrap();
+        let stage = work.path().join("safe-out");
+        let _ = fs::remove_dir_all(&stage);
+        let res = engine
+            .open(&evil, None, &stop)
+            .and_then(|archive| engine.extract(&archive, &stage, None, None, &stop));
+        assert!(res.is_err(), "traversal name {malicious_name:?} must fail");
+        assert!(!outside.exists(), "traversal wrote outside destination");
+    }
+
+    // 2. Empty (0-byte) and truncated archives fail cleanly.
+    let zero = work.path().join("zero.zip");
+    fs::write(&zero, b"").unwrap();
+    assert!(engine.open(&zero, None, &stop).is_err());
+
+    let trunc = work.path().join("truncated.7z");
+    fs::write(&trunc, b"7z\xbc\xaf\x27\x1c\x00\x04bad").unwrap();
+    assert!(engine.open(&trunc, None, &stop).is_err());
+
+    // 3. Heavy Unicode, emojis, accents, spaces, and empty files round-trip cleanly.
+    let uni_dir = work.path().join("Relatório 🚀 [Final]");
+    fs::create_dir_all(&uni_dir).unwrap();
+    let uni_file = uni_dir.join("ação_ç_á_日本語.txt");
+    let empty_file = uni_dir.join("vazio.txt");
+    fs::write(&uni_file, "Conteúdo UTF-8 — 🔒").unwrap();
+    fs::write(&empty_file, b"").unwrap();
+    let uni_7z = work.path().join("pacote_ações.7z");
+    engine
+        .create(
+            &uni_7z,
+            std::slice::from_ref(&uni_dir),
+            CreateOptions {
+                format: FORMATS[1],
+                level: 3,
+                password: None,
+                headers: false,
+            },
+            &stop,
+        )
+        .unwrap();
+    let opened = engine.open(&uni_7z, None, &stop).unwrap();
+    let out_uni = temporary(None).unwrap();
+    engine
+        .extract(&opened, out_uni.path(), None, None, &stop)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(
+            out_uni
+                .path()
+                .join("Relatório 🚀 [Final]/ação_ç_á_日本語.txt")
+        )
+        .unwrap(),
+        "Conteúdo UTF-8 — 🔒"
+    );
+    assert_eq!(
+        fs::read(out_uni.path().join("Relatório 🚀 [Final]/vazio.txt")).unwrap(),
+        b""
+    );
+
+    // 4. Mid-extraction cancel leaves clean state and no destination published.
+    let pre_canceled = AtomicBool::new(true);
+    let cancel_dest = work.path().join("cancel-out");
+    let err = extract_archive(&engine, &uni_7z, &cancel_dest, None, &pre_canceled).unwrap_err();
+    assert!(err.canceled);
+    assert!(!cancel_dest.exists());
+
+    // 5. Parallel batch stress test across 12 archives under Background profile budget.
+    let perf = Controller::new(Profile::Background);
+    let batch_engine = engine.with_performance(perf.clone());
+    let sample = work.path().join("payload.txt");
+    fs::write(&sample, "stress-batch-payload").unwrap();
+    let mut archives = Vec::new();
+    for i in 0..12 {
+        let p = work.path().join(format!("item-{i:02}.zip"));
+        batch_engine
+            .create(
+                &p,
+                std::slice::from_ref(&sample),
+                CreateOptions {
+                    format: FORMATS[0],
+                    level: 1,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+        archives.push(p);
+    }
+    let batch_dest = work.path().join("batch-12");
+    fs::create_dir_all(&batch_dest).unwrap();
+    for pair in archives.as_chunks::<2>().0 {
+        let [a, b] = extract_pair(
+            &batch_engine,
+            [&pair[0], &pair[1]],
+            &batch_dest,
+            &perf,
+            &stop,
+        );
+        for res in [a, b] {
+            let extracted = res.unwrap().destination;
+            assert_eq!(
+                fs::read_to_string(extracted.join("payload.txt")).unwrap(),
+                "stress-batch-payload"
+            );
+        }
+    }
+    assert_eq!(fs::read_dir(&batch_dest).unwrap().count(), 12);
+}

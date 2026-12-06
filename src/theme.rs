@@ -22,9 +22,8 @@ impl FontScale {
     }
 
     pub(crate) fn from_key(key: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|scale| scale.key() == key.trim())
+        let clean = key.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+        Self::ALL.into_iter().find(|scale| scale.key() == clean)
     }
 
     pub fn factor(self) -> f32 {
@@ -172,7 +171,7 @@ impl Theme {
     }
 
     pub(crate) fn from_key(key: &str) -> Option<Self> {
-        match key.trim() {
+        match key.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}') {
             "nord" => Some(Self::NordFrost),
             "okabe-ito-protanopia" => Some(Self::CyberpunkProtanopia),
             key => Self::ALL.into_iter().find(|theme| theme.key() == key),
@@ -844,5 +843,22 @@ mod tests {
                 assert!(contrast(style.text_color(), selected_bg) >= 4.5);
             }
         }
+    }
+
+    #[test]
+    fn handles_corrupted_whitespace_and_bom_config_keys() {
+        assert_eq!(
+            Theme::from_key("\u{feff}  liquid-glass \n"),
+            Some(Theme::LiquidGlass)
+        );
+        assert_eq!(Theme::from_key("\u{feff}nord"), Some(Theme::NordFrost));
+        assert_eq!(Theme::from_key("binary\0garbage"), None);
+        assert_eq!(Theme::from_key(""), None);
+
+        assert_eq!(
+            FontScale::from_key("\u{feff}extra-large\r\n"),
+            Some(FontScale::ExtraLarge)
+        );
+        assert_eq!(FontScale::from_key("corrupt\0scale"), None);
     }
 }

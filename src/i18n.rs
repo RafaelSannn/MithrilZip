@@ -55,10 +55,26 @@ impl Lang {
 
     pub fn phosphor_credit(self) -> &'static str {
         self.text(
-            "A interface usa Phosphor Icons por meio da biblioteca egui-phosphor.",
-            "The interface uses Phosphor Icons through the egui-phosphor library.",
-            "La interfaz usa Phosphor Icons mediante la biblioteca egui-phosphor.",
+            "Ícones por Phosphor Icons (MIT) via egui-phosphor (MIT / Apache-2.0).",
+            "Icons by Phosphor Icons (MIT) via egui-phosphor (MIT / Apache-2.0).",
+            "Iconos de Phosphor Icons (MIT) mediante egui-phosphor (MIT / Apache-2.0).",
         )
+    }
+
+    pub fn credits_engine_section(self) -> &'static str {
+        self.text(
+            "Motor e Framework",
+            "Engine & Framework",
+            "Motor y Framework",
+        )
+    }
+
+    pub fn credits_icons_section(self) -> &'static str {
+        self.text("Ícones", "Icons", "Iconos")
+    }
+
+    pub fn credits_themes_section(self) -> &'static str {
+        self.text("Paletas e Temas", "Palettes & Themes", "Paletas y Temas")
     }
 
     pub fn liquid_glass(self) -> &'static str {
@@ -181,8 +197,123 @@ impl Lang {
         )
     }
 
+    pub fn assoc_menu_entry(self) -> &'static str {
+        self.text(
+            "Formatos padrão…",
+            "Default formats…",
+            "Formatos predeterminados…",
+        )
+    }
+
+    pub fn assoc_title(self) -> &'static str {
+        self.text(
+            "Formatos padrão e associações",
+            "Default formats & file associations",
+            "Formatos predeterminados y asociaciones",
+        )
+    }
+
+    pub fn assoc_subtitle(self) -> &'static str {
+        self.text(
+            "Escolha quais formatos o MithrilZip registra no seu usuário do Windows (HKCU, sem precisar de administrador).",
+            "Choose which formats MithrilZip registers for your Windows user account (per-user HKCU, no admin required).",
+            "Elige qué formatos registra MithrilZip para tu usuario de Windows (por usuario en HKCU, sin administrador).",
+        )
+    }
+
+    pub fn assoc_most_used(self) -> &'static str {
+        self.text(
+            "Mais usados (.zip, .rar, .7z)",
+            "Most used (.zip, .rar, .7z)",
+            "Más usados (.zip, .rar, .7z)",
+        )
+    }
+
+    pub fn assoc_select_all(self) -> &'static str {
+        self.text("Selecionar todos", "Select all", "Seleccionar todos")
+    }
+
+    pub fn assoc_deselect_all(self) -> &'static str {
+        self.text("Desmarcar todos", "Deselect all", "Deseleccionar todos")
+    }
+
+    pub fn assoc_apply(self) -> &'static str {
+        self.text("Aplicar alterações", "Apply changes", "Aplicar cambios")
+    }
+
+    pub fn assoc_refresh(self) -> &'static str {
+        self.text("Atualizar status", "Refresh status", "Actualizar estado")
+    }
+
+    pub fn assoc_group_primary(self) -> &'static str {
+        self.text("Principais", "Primary", "Principales")
+    }
+
+    pub fn assoc_group_unix(self) -> &'static str {
+        self.text("Unix / Linux", "Unix / Linux", "Unix / Linux")
+    }
+
+    pub fn assoc_group_other(self) -> &'static str {
+        self.text("Outros formatos", "Other formats", "Otros formatos")
+    }
+
+    pub fn assoc_status_default(self) -> &'static str {
+        self.text("Padrão", "Default", "Predeterminado")
+    }
+
+    pub fn assoc_status_registered(self) -> &'static str {
+        self.text(
+            "Registrado (confirmar no Windows)",
+            "Registered (confirm in Windows)",
+            "Registrado (confirmar en Windows)",
+        )
+    }
+
+    pub fn assoc_status_unassociated(self) -> &'static str {
+        self.text("Não associado", "Not associated", "No asociado")
+    }
+
+    pub fn assoc_badge_registered(self) -> &'static str {
+        self.text("Registrado", "Registered", "Registrado")
+    }
+
+    pub fn assoc_confirm_banner(self) -> &'static str {
+        self.text(
+            "O Windows 10/11 protege algumas extensões com UserChoice. Clique abaixo para confirmar os formatos marcados na página do MithrilZip; o status aqui atualiza ao voltar.",
+            "Windows 10/11 protects some extensions with UserChoice. Click below to confirm checked formats on MithrilZip's page; statuses refresh automatically when you return.",
+            "Windows 10/11 protege algunas extensiones con UserChoice. Haz clic abajo para confirmar los formatos marcados en la página de MithrilZip; el estado se actualiza al volver.",
+        )
+    }
+
+    pub fn assoc_confirm_button(self) -> &'static str {
+        self.text(
+            "Confirmar no Windows (Apps padrão)",
+            "Confirm in Windows (Default apps)",
+            "Confirmar en Windows (Apps predeterminadas)",
+        )
+    }
+
+    pub fn assoc_applied_ok(self) -> &'static str {
+        self.text(
+            "Associações aplicadas para este usuário.",
+            "File associations applied for this user.",
+            "Asociaciones de archivos aplicadas para este usuario.",
+        )
+    }
+
+    pub fn assoc_unsupported_platform(self) -> &'static str {
+        self.text(
+            "No Linux, configure associações pelo gerenciador de arquivos do sistema (ex.: menu de serviço do Dolphin em integration/linux).",
+            "On Linux, configure file associations through your desktop file manager (for example, the Dolphin service menu in integration/linux).",
+            "En Linux, configura las asociaciones desde el gestor de archivos del escritorio (por ejemplo, el menú de Dolphin en integration/linux).",
+        )
+    }
+
     fn from_locale(locale: &str) -> Option<Self> {
-        let language = locale.trim().split(['-', '_', '.', '@']).next()?;
+        let language = locale
+            .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+            .split(['-', '_', '.', '@'])
+            .next()?;
         if language.eq_ignore_ascii_case("pt") {
             Some(Self::Pt)
         } else if language.eq_ignore_ascii_case("es") {
@@ -341,6 +472,28 @@ mod tests {
                 lang.font_normal(),
                 lang.font_large(),
                 lang.font_extra_large(),
+                lang.credits_engine_section(),
+                lang.credits_icons_section(),
+                lang.credits_themes_section(),
+                lang.assoc_menu_entry(),
+                lang.assoc_title(),
+                lang.assoc_subtitle(),
+                lang.assoc_most_used(),
+                lang.assoc_select_all(),
+                lang.assoc_deselect_all(),
+                lang.assoc_apply(),
+                lang.assoc_refresh(),
+                lang.assoc_group_primary(),
+                lang.assoc_group_unix(),
+                lang.assoc_group_other(),
+                lang.assoc_status_default(),
+                lang.assoc_status_registered(),
+                lang.assoc_status_unassociated(),
+                lang.assoc_badge_registered(),
+                lang.assoc_confirm_banner(),
+                lang.assoc_confirm_button(),
+                lang.assoc_applied_ok(),
+                lang.assoc_unsupported_platform(),
             ] {
                 assert!(!value.trim().is_empty());
             }

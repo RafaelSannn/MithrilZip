@@ -1,4 +1,5 @@
 use crate::{
+    associations::{self, AssociationStatus, FORMAT_SPECS, FormatGroup},
     chrome::{self, ButtonStyle, Icon, Surface, brand},
     fs_browser::{FsAction, FsBrowser, is_archive_path},
     i18n::Lang,
@@ -610,7 +611,8 @@ impl Sources {
 
     fn load_profile(&mut self) -> Option<()> {
         let file = crate::i18n::settings_dir()?.join("compression-profile");
-        let settings = std::fs::read_to_string(file).ok()?;
+        let raw = std::fs::read_to_string(file).ok()?;
+        let settings = raw.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
         let [suffix, level, verify, solid, volume] = settings
             .split_whitespace()
             .collect::<Vec<_>>()
@@ -637,8 +639,80 @@ impl Sources {
     }
 }
 
+struct AssociationsDialog {
+    selected: BTreeSet<String>,
+    statuses: Vec<(&'static str, AssociationStatus)>,
+    pending_confirm: Vec<&'static str>,
+    feedback: Option<String>,
+    error: Option<String>,
+    was_focused: bool,
+}
+
+impl AssociationsDialog {
+    fn open(focused: bool) -> Self {
+        let (statuses, error) = match associations::query_statuses() {
+            Ok(list) => (list, None),
+            Err(err) => (Vec::new(), Some(err.to_string())),
+        };
+        let selected = statuses
+            .iter()
+            .filter(|(_, status)| {
+                matches!(
+                    status,
+                    AssociationStatus::Default | AssociationStatus::Registered
+                )
+            })
+            .map(|(ext, _)| (*ext).to_owned())
+            .collect();
+        let pending_confirm = statuses
+            .iter()
+            .filter_map(|(ext, status)| (*status == AssociationStatus::Registered).then_some(*ext))
+            .collect();
+        Self {
+            selected,
+            statuses,
+            pending_confirm,
+            feedback: None,
+            error,
+            was_focused: focused,
+        }
+    }
+
+    fn status_of(&self, extension: &str) -> AssociationStatus {
+        self.statuses
+            .iter()
+            .find(|(ext, _)| *ext == extension)
+            .map_or(
+                if associations::is_supported_platform() {
+                    AssociationStatus::Unassociated
+                } else {
+                    AssociationStatus::UnsupportedPlatform
+                },
+                |(_, status)| *status,
+            )
+    }
+
+    fn refresh(&mut self) {
+        match associations::query_statuses() {
+            Ok(list) => {
+                self.pending_confirm = list
+                    .iter()
+                    .filter_map(|(ext, status)| {
+                        (self.selected.contains(*ext) && *status == AssociationStatus::Registered)
+                            .then_some(*ext)
+                    })
+                    .collect();
+                self.statuses = list;
+                self.error = None;
+            }
+            Err(err) => self.error = Some(err.to_string()),
+        }
+    }
+}
+
 enum Sheet {
     About,
+    Associations(AssociationsDialog),
     Sources(Sources),
     Batch(BatchRequest),
     BatchReport(BatchQueue),
@@ -1197,6 +1271,9 @@ impl Desktop {
             let entry = &archive.entries[*id];
             (!entry.directory, entry.name().to_lowercase())
         });
+        if self.anchor.is_some_and(|anchor| anchor >= self.rows.len()) {
+            self.anchor = None;
+        }
     }
 
     fn choose_archive(&mut self, ctx: &egui::Context) {
@@ -1361,14 +1438,20 @@ impl Desktop {
     }
 
     fn select(&mut self, row: usize, modifiers: egui::Modifiers) {
-        let id = self.rows[row];
+        let Some(&id) = self.rows.get(row) else {
+            return;
+        };
         if modifiers.shift {
-            let start = self.anchor.unwrap_or(row);
+            let start = self
+                .anchor
+                .filter(|&anchor| anchor < self.rows.len())
+                .unwrap_or(row);
             if !modifiers.command {
                 self.selected.clear();
             }
-            self.selected
-                .extend(self.rows[start.min(row)..=start.max(row)].iter().copied());
+            if let Some(slice) = self.rows.get(start.min(row)..=start.max(row)) {
+                self.selected.extend(slice.iter().copied());
+            }
         } else {
             if !modifiers.command {
                 self.selected.clear();
@@ -1606,22 +1689,13 @@ impl Desktop {
                             }
                         }
                     });
-                    #[cfg(windows)]
                     if ui
-                        .add_enabled(
-                            idle,
-                            egui::Button::new(self.text(
-                                "Associações de arquivos…",
-                                "File associations…",
-                                "Asociaciones de archivos…",
-                            )),
-                        )
+                        .add_enabled(idle, egui::Button::new(self.lang.assoc_menu_entry()))
                         .clicked()
                     {
                         ui.close();
-                        if let Err(error) = platform::open_file_associations() {
-                            self.error(error);
-                        }
+                        let focused = ctx.input(|input| input.focused);
+                        self.sheet = Some(Sheet::Associations(AssociationsDialog::open(focused)));
                     }
                     if ui
                         .add_enabled(
@@ -2329,46 +2403,380 @@ impl Desktop {
             ui.set_width(455.0);
             match &mut sheet {
                 Sheet::About => {
+                    ui.set_width(515.0);
                     ui.horizontal(|ui| {
                         brand(ui, 34.0);
-                        ui.heading(concat!("MithrilZip ", env!("CARGO_PKG_VERSION")));
+                        ui.vertical(|ui| {
+                            ui.heading(concat!("MithrilZip ", env!("CARGO_PKG_VERSION")));
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(lang.text(
+                                        "Gerenciador de arquivos compactados em Rust ·",
+                                        "Archive manager written in Rust ·",
+                                        "Gestor de archivos comprimidos en Rust ·",
+                                    ))
+                                    .color(ui.visuals().weak_text_color()),
+                                );
+                                ui.hyperlink_to("RafaelSannn", "https://github.com/RafaelSannn");
+                            });
+                        });
                     });
-                    ui.label(lang.text(
-                        "Gerenciador de arquivos compactados em Rust. Projeto independente.",
-                        "Archive manager written in Rust. Independent project.",
-                        "Gestor de archivos comprimidos en Rust. Proyecto independiente.",
-                    ));
-                    ui.hyperlink_to("RafaelSannn", "https://github.com/RafaelSannn");
-                    ui.separator();
-                    ui.label(lang.text(
-                        "O 7-Zip de Igor Pavlov fornece o motor de compactação. O pacote Windows inclui o código-fonte correspondente e os avisos de licença em engine.",
-                        "7-Zip by Igor Pavlov powers compression. The Windows package includes the corresponding source code and license notices in engine.",
-                        "7-Zip de Igor Pavlov proporciona el motor de compresión. El paquete Windows incluye el código fuente correspondiente y los avisos de licencia en engine.",
-                    ));
-                    ui.hyperlink_to(
-                        lang.text("Licença do 7-Zip", "7-Zip license", "Licencia de 7-Zip"),
-                        "https://www.7-zip.org/license.txt",
-                    );
                     ui.add_space(6.0);
-                    ui.label(lang.text(
-                        "NanaZip, da M2-Team e colaboradores, foi uma referência para ações no Explorer.",
-                        "NanaZip by M2-Team and contributors was a reference for Explorer actions.",
-                        "NanaZip, de M2-Team y colaboradores, sirvió de referencia para las acciones del Explorador.",
-                    ));
-                    ui.hyperlink_to(
-                        lang.text(
-                            "Repositório do NanaZip",
-                            "NanaZip repository",
-                            "Repositorio de NanaZip",
-                        ),
-                        "https://github.com/M2Team/NanaZip",
-                    );
-                    ui.add_space(6.0);
-                    ui.label(lang.phosphor_credit());
-                    ui.hyperlink_to("Phosphor Icons", "https://github.com/phosphor-icons/core");
-                    ui.hyperlink_to("egui-phosphor", "https://github.com/amPerl/egui-phosphor");
+                    let card_section =
+                        |ui: &mut egui::Ui, title: &str, body: &mut dyn FnMut(&mut egui::Ui)| {
+                            egui::Frame::new()
+                                .fill(ui.visuals().faint_bg_color)
+                                .stroke(egui::Stroke::new(
+                                    1.0_f32,
+                                    ui.visuals().widgets.inactive.bg_stroke.color,
+                                ))
+                                .corner_radius(10)
+                                .inner_margin(egui::Margin::symmetric(12, 8))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.label(
+                                        RichText::new(title)
+                                            .strong()
+                                            .color(ui.visuals().hyperlink_color),
+                                    );
+                                    ui.add_space(3.0);
+                                    body(ui);
+                                });
+                        };
+                    let row_link = |ui: &mut egui::Ui, title: &str, url: &str, note: &str| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.hyperlink_to(RichText::new(title).strong(), url);
+                            ui.label(RichText::new(note).color(ui.visuals().weak_text_color()));
+                        });
+                    };
+                    egui::ScrollArea::vertical()
+                        .id_salt("about-credits-scroll")
+                        .max_height(360.0)
+                        .show(ui, |ui| {
+                            card_section(ui, lang.credits_engine_section(), &mut |ui| {
+                                row_link(
+                                    ui,
+                                    "7-Zip (Igor Pavlov)",
+                                    "https://www.7-zip.org/license.txt",
+                                    lang.text(
+                                        "— motor externo GNU LGPL / BSD / unRAR (código e licenças em engine).",
+                                        "— external compression engine, GNU LGPL / BSD / unRAR (sources & notices in engine).",
+                                        "— motor externo GNU LGPL / BSD / unRAR (código y licencias en engine).",
+                                    ),
+                                );
+                                row_link(
+                                    ui,
+                                    "NanaZip (M2-Team)",
+                                    "https://github.com/M2Team/NanaZip",
+                                    lang.text(
+                                        "— MIT; referência para fluxos do Explorador.",
+                                        "— MIT; reference for Explorer workflows.",
+                                        "— MIT; referencia para flujos del Explorador.",
+                                    ),
+                                );
+                                row_link(
+                                    ui,
+                                    "egui & eframe (Emil Ernerfeldt)",
+                                    "https://github.com/emilk/egui",
+                                    "— MIT / Apache-2.0.",
+                                );
+                            });
+                            ui.add_space(6.0);
+                            card_section(ui, lang.credits_icons_section(), &mut |ui| {
+                                ui.label(lang.phosphor_credit());
+                                ui.horizontal(|ui| {
+                                    ui.hyperlink_to(
+                                        "Phosphor Icons",
+                                        "https://github.com/phosphor-icons/core",
+                                    );
+                                    ui.label(
+                                        RichText::new("·").color(ui.visuals().weak_text_color()),
+                                    );
+                                    ui.hyperlink_to(
+                                        "egui-phosphor",
+                                        "https://github.com/amPerl/egui-phosphor",
+                                    );
+                                });
+                            });
+                            ui.add_space(6.0);
+                            card_section(ui, lang.credits_themes_section(), &mut |ui| {
+                                row_link(
+                                    ui,
+                                    "Dracula",
+                                    "https://draculatheme.com",
+                                    "— Zeno Rocha & Dracula Theme contributors (MIT)",
+                                );
+                                row_link(
+                                    ui,
+                                    "Nord (Nord Frost)",
+                                    "https://www.nordtheme.com",
+                                    "— Sven Greb / Arctic Ice Studio (MIT)",
+                                );
+                                row_link(
+                                    ui,
+                                    "Catppuccin (Catppuccin Mocha)",
+                                    "https://catppuccin.com",
+                                    "— Catppuccin community (MIT)",
+                                );
+                                row_link(
+                                    ui,
+                                    "Solarized (Solarized Dark)",
+                                    "https://ethanschoonover.com/solarized/",
+                                    "— Ethan Schoonover (MIT)",
+                                );
+                                row_link(
+                                    ui,
+                                    "Paul Tol – Muted",
+                                    "https://sronpersonalpages.nl/~pault/",
+                                    lang.text(
+                                        "— Paul Tol (SRON, paletas acessíveis para daltonismo)",
+                                        "— Paul Tol (SRON, colorblind-safe qualitative palettes)",
+                                        "— Paul Tol (SRON, paletas accesibles para daltonismo)",
+                                    ),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new(lang.text(
+                                        "Originais / adaptados do projeto: Liquid Glass, Liquid Glass Dark, Cyberpunk (Protanopia Comfort) e Arcane (Protanopia Comfort) — paletas próprias com foco em legibilidade e daltonismo.",
+                                        "Project originals / adapted: Liquid Glass, Liquid Glass Dark, Cyberpunk (Protanopia Comfort), and Arcane (Protanopia Comfort) — custom & colorblind-inspired palettes.",
+                                        "Originales / adaptados del proyecto: Liquid Glass, Liquid Glass Dark, Cyberpunk (Protanopia Comfort) y Arcane (Protanopia Comfort) — paletas propias inspiradas en accesibilidad.",
+                                    ))
+                                    .color(ui.visuals().weak_text_color()),
+                                );
+                            });
+                        });
                     ui.add_space(8.0);
-                    close = ui.button(lang.text("Fechar", "Close", "Cerrar")).clicked();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        close = chrome::primary_text(ui, lang.text("Fechar", "Close", "Cerrar"))
+                            .clicked();
+                    });
+                }
+                Sheet::Associations(state) => {
+                    let focused = ctx.input(|input| input.focused);
+                    if !state.was_focused && focused {
+                        state.refresh();
+                    }
+                    state.was_focused = focused;
+
+                    ui.set_width(660.0);
+                    ui.heading(lang.assoc_title());
+                    ui.label(
+                        RichText::new(lang.assoc_subtitle()).color(ui.visuals().weak_text_color()),
+                    );
+                    ui.add_space(6.0);
+                    let supported = associations::is_supported_platform();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(lang.assoc_most_used()).clicked() {
+                            state.selected = associations::most_used_extensions();
+                        }
+                        if ui.button(lang.assoc_select_all()).clicked() {
+                            state.selected = associations::all_extensions();
+                        }
+                        if ui.button(lang.assoc_deselect_all()).clicked() {
+                            state.selected.clear();
+                        }
+                        if ui.button(lang.assoc_refresh()).clicked() {
+                            state.refresh();
+                        }
+                    });
+                    ui.add_space(4.0);
+                    if !supported {
+                        egui::Frame::new()
+                            .fill(ui.visuals().faint_bg_color)
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                ui.visuals().widgets.inactive.bg_stroke.color,
+                            ))
+                            .corner_radius(10)
+                            .inner_margin(egui::Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(lang.assoc_unsupported_platform());
+                            });
+                        ui.add_space(4.0);
+                    }
+
+                    egui::ScrollArea::vertical()
+                        .id_salt("associations-grid-scroll")
+                        .max_height(310.0)
+                        .show(ui, |ui| {
+                            for group in FormatGroup::ALL {
+                                egui::Frame::new()
+                                    .fill(ui.visuals().faint_bg_color)
+                                    .stroke(egui::Stroke::new(
+                                        1.0_f32,
+                                        ui.visuals().widgets.inactive.bg_stroke.color,
+                                    ))
+                                    .corner_radius(10)
+                                    .inner_margin(egui::Margin::symmetric(12, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(
+                                            RichText::new(group.label(lang))
+                                                .strong()
+                                                .color(ui.visuals().hyperlink_color),
+                                        );
+                                        ui.add_space(4.0);
+                                        egui::Grid::new(format!("assoc-group-{group:?}"))
+                                            .num_columns(3)
+                                            .spacing([14.0, 6.0])
+                                            .show(ui, |ui| {
+                                                let items: Vec<_> = FORMAT_SPECS
+                                                    .iter()
+                                                    .filter(|spec| spec.group == group)
+                                                    .collect();
+                                                for (idx, spec) in items.iter().enumerate() {
+                                                    ui.horizontal(|ui| {
+                                                        let mut checked =
+                                                            state.selected.contains(spec.extension);
+                                                        if ui
+                                                            .checkbox(&mut checked, spec.extension)
+                                                            .changed()
+                                                        {
+                                                            if checked {
+                                                                state
+                                                                    .selected
+                                                                    .insert(spec.extension.into());
+                                                            } else {
+                                                                state
+                                                                    .selected
+                                                                    .remove(spec.extension);
+                                                            }
+                                                        }
+                                                        match state.status_of(spec.extension) {
+                                                            AssociationStatus::Default => {
+                                                                let fg = self
+                                                                    .theme
+                                                                    .success_color(ui.visuals());
+                                                                egui::Frame::new()
+                                                                    .fill(fg.linear_multiply(0.18))
+                                                                    .corner_radius(7)
+                                                                    .inner_margin(
+                                                                        egui::Margin::symmetric(
+                                                                            6, 1,
+                                                                        ),
+                                                                    )
+                                                                    .show(ui, |ui| {
+                                                                        ui.label(
+                                                                            RichText::new(
+                                                                                lang.assoc_status_default(),
+                                                                            )
+                                                                            .small()
+                                                                            .strong()
+                                                                            .color(fg),
+                                                                        );
+                                                                    });
+                                                            }
+                                                            AssociationStatus::Registered => {
+                                                                let fg = ui.visuals().hyperlink_color;
+                                                                egui::Frame::new()
+                                                                    .fill(fg.linear_multiply(0.16))
+                                                                    .corner_radius(7)
+                                                                    .inner_margin(
+                                                                        egui::Margin::symmetric(
+                                                                            6, 1,
+                                                                        ),
+                                                                    )
+                                                                    .show(ui, |ui| {
+                                                                        ui.label(
+                                                                            RichText::new(
+                                                                                lang.assoc_badge_registered(),
+                                                                            )
+                                                                            .small()
+                                                                            .color(fg),
+                                                                        );
+                                                                    })
+                                                                    .response
+                                                                    .on_hover_text(
+                                                                        lang.assoc_status_registered(),
+                                                                    );
+                                                            }
+                                                            AssociationStatus::Unassociated
+                                                            | AssociationStatus::UnsupportedPlatform => {
+                                                                ui.label(
+                                                                    RichText::new("–")
+                                                                        .small()
+                                                                        .color(
+                                                                            ui.visuals()
+                                                                                .weak_text_color(),
+                                                                        ),
+                                                                )
+                                                                .on_hover_text(
+                                                                    lang.assoc_status_unassociated(),
+                                                                );
+                                                            }
+                                                        }
+                                                    });
+                                                    if (idx + 1) % 3 == 0 {
+                                                        ui.end_row();
+                                                    }
+                                                }
+                                            });
+                                    });
+                                ui.add_space(6.0);
+                            }
+                        });
+
+                    #[cfg(windows)]
+                    if !state.pending_confirm.is_empty() {
+                        ui.add_space(4.0);
+                        egui::Frame::new()
+                            .fill(ui.visuals().selection.bg_fill)
+                            .stroke(egui::Stroke::new(1.0_f32, ui.visuals().hyperlink_color))
+                            .corner_radius(10)
+                            .inner_margin(egui::Margin::symmetric(12, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.label(lang.assoc_confirm_banner());
+                                ui.label(
+                                    RichText::new(state.pending_confirm.join(", "))
+                                        .small()
+                                        .strong(),
+                                );
+                                ui.add_space(4.0);
+                                if chrome::primary_text(ui, lang.assoc_confirm_button()).clicked()
+                                    && let Err(err) = platform::open_file_associations()
+                                {
+                                    state.error = Some(err.to_string());
+                                }
+                            });
+                    }
+
+                    if let Some(error) = &state.error {
+                        ui.add_space(4.0);
+                        ui.colored_label(ui.visuals().error_fg_color, error);
+                    } else if let Some(feedback) = &state.feedback {
+                        ui.add_space(4.0);
+                        ui.colored_label(self.theme.success_color(ui.visuals()), feedback);
+                    }
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        close = ui.button(lang.text("Fechar", "Close", "Cerrar")).clicked();
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled_ui(supported, |ui| {
+                                    chrome::primary_text(ui, lang.assoc_apply())
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                match associations::apply_selections(&state.selected, lang) {
+                                    Ok(report) => {
+                                        state.statuses = report.statuses;
+                                        state.pending_confirm = report.needs_windows_confirm;
+                                        state.error = None;
+                                        state.feedback = Some(lang.assoc_applied_ok().into());
+                                        self.status = lang.assoc_applied_ok().into();
+                                    }
+                                    Err(err) => {
+                                        state.feedback = None;
+                                        state.error = Some(err.to_string());
+                                    }
+                                }
+                            }
+                        });
+                    });
                 }
                 Sheet::Batch(request) => {
                     ui.heading(lang.text("Extrair em lote", "Batch extract", "Extraer en lote"));
@@ -3398,7 +3806,17 @@ mod tests {
                 "RafaelSannn",
                 "Igor Pavlov",
                 "M2-Team",
+                "Emil Ernerfeldt",
+                "Zeno Rocha",
+                "Sven Greb",
+                "Catppuccin",
+                "Ethan Schoonover",
+                "Paul Tol",
+                "Liquid Glass",
                 lang.phosphor_credit(),
+                lang.credits_engine_section(),
+                lang.credits_icons_section(),
+                lang.credits_themes_section(),
                 lang.text("Fechar", "Close", "Cerrar"),
             ] {
                 assert!(
@@ -3517,4 +3935,186 @@ mod tests {
             panel_rect.right()
         );
     }
+
+    #[test]
+    fn desktop_selection_and_associations_sheet_survive_edge_cases() {
+        let mut desktop = Desktop::new(Launch::Empty);
+        desktop.rows = vec![0, 1, 2, 3, 4];
+        desktop.select(4, egui::Modifiers::NONE);
+        desktop.rows = vec![0, 1];
+        // Prior anchor=4 must not panic after filtering narrows rows.
+        desktop.select(1, egui::Modifiers::SHIFT);
+        desktop.select(42, egui::Modifiers::SHIFT);
+        assert!(desktop.selected.contains(&1));
+
+        let ctx = egui::Context::default();
+        for theme in [Theme::Light, Theme::LiquidGlass, Theme::LiquidGlassDark] {
+            desktop.theme = theme;
+            theme.apply(&ctx);
+            desktop.sheet = Some(Sheet::Associations(AssociationsDialog::open(true)));
+            let screen = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1060.0, 675.0),
+                )),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(screen, |ui| {
+                let frame = egui::Frame::window(ui.style());
+                desktop.dialog(&ctx, frame);
+            });
+            assert!(matches!(desktop.sheet, Some(Sheet::Associations(_))));
+        }
+    }
+}
+
+pub(crate) fn maybe_capture() -> Option<eframe::Result> {
+    let scene = std::env::var("MITHRILZIP_CAPTURE_SCENE").ok()?;
+    let out_raw = PathBuf::from(std::env::var("MITHRILZIP_CAPTURE_RAW").unwrap());
+    let demo_root = PathBuf::from(std::env::var("MITHRILZIP_CAPTURE_DEMO").unwrap());
+        let archive_en = demo_root.join("Sample archive.7z");
+        let archive_pt = demo_root.parent().unwrap().join("Arquivo de exemplo.7z");
+        let batch_out = demo_root.parent().unwrap().join("Extracted");
+
+        let (theme, lang, launch) = match scene.as_str() {
+            "app-en" => (
+                Theme::LiquidGlassDark,
+                Lang::En,
+                Launch::Open(archive_en.clone()),
+            ),
+            "app-pt-br" => (Theme::LiquidGlass, Lang::Pt, Launch::Open(archive_pt)),
+            "browser-en" => (Theme::LiquidGlassDark, Lang::En, Launch::Empty),
+            "batch-en" => (
+                Theme::LiquidGlassDark,
+                Lang::En,
+                Launch::Batch(BatchRequest {
+                    paths: vec![demo_root.join("Demo archive.zip"), archive_en.clone()],
+                    destination: Some(batch_out),
+                    profile: Some(Profile::Auto),
+                    threads: None,
+                }),
+            ),
+            "associations-en" => (Theme::LiquidGlassDark, Lang::En, Launch::Empty),
+            other => panic!("Unknown scene {other}"),
+        };
+
+        struct CaptureApp {
+            inner: Desktop,
+            theme: Theme,
+            scene: String,
+            archive_en: PathBuf,
+            out_raw: PathBuf,
+            frames: u32,
+            requested: bool,
+            saved: bool,
+        }
+
+        impl eframe::App for CaptureApp {
+            fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+                let ctx = ui.ctx().clone();
+                if self.frames == 0 {
+                    self.inner.theme = self.theme;
+                    self.theme.apply(&ctx);
+                }
+                self.inner.acrylic = false;
+                self.inner.backdrop_state = Some((self.theme.is_glass(), ui.visuals().dark_mode));
+
+                if self.frames == 1 && self.scene == "browser-en" {
+                    self.inner.fs_browser.return_from_archive(&self.archive_en);
+                }
+                if matches!(self.scene.as_str(), "app-en" | "app-pt-br")
+                    && self.inner.archive.is_some()
+                    && self.inner.selected.is_empty()
+                    && let Some(&last_id) = self.inner.rows.last()
+                {
+                    self.inner.selected.insert(last_id);
+                }
+                if self.frames == 2 && self.scene == "associations-en" {
+                    self.inner.fs_browser.return_from_archive(&self.archive_en);
+                    let mut dlg = AssociationsDialog::open(true);
+                    dlg.selected = crate::associations::most_used_extensions();
+                    dlg.pending_confirm = vec![".zip"];
+                    for (ext, status) in &mut dlg.statuses {
+                        *status = match *ext {
+                            ".7z" | ".rar" => AssociationStatus::Default,
+                            ".zip" => AssociationStatus::Registered,
+                            _ => AssociationStatus::Unassociated,
+                        };
+                    }
+                    self.inner.sheet = Some(Sheet::Associations(dlg));
+                }
+
+                <Desktop as eframe::App>::ui(&mut self.inner, ui, frame);
+
+                self.frames += 1;
+                let ready = match self.scene.as_str() {
+                    "app-en" | "app-pt-br" => self.frames >= 12 && self.inner.archive.is_some(),
+                    "batch-en" => {
+                        self.frames >= 15
+                            && matches!(self.inner.sheet, Some(Sheet::BatchReport(_)))
+                    }
+                    _ => self.frames >= 8,
+                };
+                if ready && !self.requested {
+                    self.requested = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                        egui::UserData::default(),
+                    ));
+                }
+                let mut saved_now = false;
+                ctx.input(|input| {
+                    for event in &input.events {
+                        if let egui::Event::Screenshot { image, .. } = event
+                            && !self.saved
+                        {
+                            self.saved = true;
+                            let mut bytes = Vec::with_capacity(8 + image.as_raw().len());
+                            bytes.extend_from_slice(&(image.width() as u32).to_le_bytes());
+                            bytes.extend_from_slice(&(image.height() as u32).to_le_bytes());
+                            bytes.extend_from_slice(image.as_raw());
+                            std::fs::write(&self.out_raw, bytes).unwrap();
+                            saved_now = true;
+                        }
+                    }
+                });
+                if saved_now {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                ctx.request_repaint();
+            }
+        }
+
+        let options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1060.0, 675.0])
+                .with_min_inner_size([860.0, 505.0])
+                .with_decorations(false)
+                .with_transparent(false),
+            renderer: eframe::Renderer::Glow,
+            multisampling: 4,
+            ..Default::default()
+        };
+    Some(eframe::run_native(
+        "MithrilZip",
+        options,
+        Box::new(move |cc| {
+            let mut desktop = Desktop::new(launch);
+            desktop.lang = lang;
+            desktop.theme = theme;
+            desktop.status = desktop.text("Pronto", "Ready", "Listo").into();
+            chrome::configure_fonts(&cc.egui_ctx);
+            theme.apply(&cc.egui_ctx);
+            desktop.font_scale.apply(&cc.egui_ctx);
+            Ok(Box::new(CaptureApp {
+                inner: desktop,
+                theme,
+                scene,
+                archive_en,
+                out_raw,
+                frames: 0,
+                requested: false,
+                saved: false,
+            }))
+        }),
+    ))
 }

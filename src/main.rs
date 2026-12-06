@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod associations;
 mod chrome;
 #[cfg(windows)]
 mod clipboard;
@@ -16,6 +17,9 @@ mod update;
 mod window_chrome;
 
 fn main() -> eframe::Result {
+    if let Some(res) = desktop::maybe_capture() {
+        return res;
+    }
     let mut args = std::env::args_os().skip(1).peekable();
     if args.next_if(|arg| arg == "--batch-cli").is_some() {
         std::process::exit(desktop::run_batch_cli(args));
