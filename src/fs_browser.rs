@@ -26,10 +26,91 @@ pub(crate) struct FsEntry {
     pub name: String,
     pub is_dir: bool,
     pub is_archive: bool,
+    pub is_hidden: bool,
     pub size: Option<u64>,
     pub modified_secs: i64,
     pub modified_text: String,
     pub extension: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct VisibilityPolicy {
+    show_hidden: bool,
+    show_super_hidden: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActionBarState {
+    extract_here: bool,
+    extract_to: bool,
+    test_integrity: bool,
+    batch_extract: bool,
+    create_archive: bool,
+}
+
+fn action_bar_state(selected_count: usize, selected_archives_count: usize) -> ActionBarState {
+    let single_archive = selected_count == 1 && selected_archives_count == 1;
+    ActionBarState {
+        extract_here: single_archive,
+        extract_to: single_archive,
+        test_integrity: single_archive,
+        batch_extract: selected_archives_count >= 2,
+        create_archive: selected_count > 0,
+    }
+}
+
+const WIN_FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+const WIN_FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+
+fn should_show_entry(name: &str, win_attrs: Option<u32>, policy: VisibilityPolicy) -> bool {
+    if let Some(attrs) = win_attrs {
+        let hidden = (attrs & WIN_FILE_ATTRIBUTE_HIDDEN) != 0;
+        let system = (attrs & WIN_FILE_ATTRIBUTE_SYSTEM) != 0;
+        if hidden && system {
+            return policy.show_hidden && policy.show_super_hidden;
+        }
+        if hidden {
+            return policy.show_hidden;
+        }
+        true
+    } else if name.starts_with('.') {
+        policy.show_hidden
+    } else {
+        true
+    }
+}
+
+#[cfg(windows)]
+fn load_visibility_policy() -> VisibilityPolicy {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows::core::PCWSTR;
+
+    let read_dword = |value: PCWSTR| -> Option<u32> {
+        let mut data = 0u32;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let err = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                windows::core::w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"),
+                value,
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&mut data as *mut u32).cast()),
+                Some(&mut size),
+            )
+        };
+        err.is_ok().then_some(data)
+    };
+
+    VisibilityPolicy {
+        show_hidden: read_dword(windows::core::w!("Hidden")) == Some(1),
+        show_super_hidden: read_dword(windows::core::w!("ShowSuperHidden")) == Some(1),
+    }
+}
+
+#[cfg(not(windows))]
+fn load_visibility_policy() -> VisibilityPolicy {
+    VisibilityPolicy::default()
 }
 
 impl FsEntry {
@@ -90,6 +171,7 @@ pub(crate) struct FsBrowser {
     places: Vec<SidebarPlace>,
     places_lang: Option<Lang>,
     drives: Vec<SidebarDrive>,
+    visibility: VisibilityPolicy,
     persist: bool,
     drag_origin: Option<(usize, egui::Pos2)>,
 }
@@ -97,17 +179,17 @@ pub(crate) struct FsBrowser {
 impl FsBrowser {
     pub(crate) fn new() -> Self {
         let start = initial_dir();
-        let mut browser = Self::with_dir_internal(start, true);
+        let mut browser = Self::with_dir_internal(start, true, load_visibility_policy());
         browser.refresh_drives();
         browser
     }
 
     #[cfg(test)]
     pub(crate) fn with_dir(dir: PathBuf) -> Self {
-        Self::with_dir_internal(dir, false)
+        Self::with_dir_internal(dir, false, VisibilityPolicy::default())
     }
 
-    fn with_dir_internal(dir: PathBuf, persist: bool) -> Self {
+    fn with_dir_internal(dir: PathBuf, persist: bool, visibility: VisibilityPolicy) -> Self {
         let mut browser = Self {
             current_dir: dir.clone(),
             back: Vec::new(),
@@ -126,6 +208,7 @@ impl FsBrowser {
             places: Vec::new(),
             places_lang: None,
             drives: Vec::new(),
+            visibility,
             persist,
             drag_origin: None,
         };
@@ -223,6 +306,9 @@ impl FsBrowser {
     }
 
     pub(crate) fn reload(&mut self) -> Result<(), String> {
+        if self.persist {
+            self.visibility = load_visibility_policy();
+        }
         let dir = self.current_dir.clone();
         let selected = self.selected.clone();
         let res = self.load_dir(&dir);
@@ -237,6 +323,17 @@ impl FsBrowser {
             self.places = build_sidebar_places(lang);
         }
         res
+    }
+
+    pub(crate) fn refresh_os_settings(&mut self) {
+        if !self.persist {
+            return;
+        }
+        let next = load_visibility_policy();
+        if next != self.visibility {
+            self.visibility = next;
+            let _ = self.reload();
+        }
     }
 
     pub(crate) fn return_from_archive(&mut self, archive_path: &Path) {
@@ -316,6 +413,19 @@ impl FsBrowser {
             let path = item.path();
             let name = item.file_name().to_string_lossy().into_owned();
             let meta = item.metadata();
+            #[cfg(windows)]
+            let win_attrs = {
+                use std::os::windows::fs::MetadataExt;
+                meta.as_ref().ok().map(|m| m.file_attributes())
+            };
+            #[cfg(not(windows))]
+            let win_attrs: Option<u32> = None;
+            if !should_show_entry(&name, win_attrs, self.visibility) {
+                continue;
+            }
+            let is_hidden = win_attrs
+                .map(|attrs| (attrs & WIN_FILE_ATTRIBUTE_HIDDEN) != 0)
+                .unwrap_or_else(|| name.starts_with('.'));
             let is_dir = meta
                 .as_ref()
                 .map(|m| m.is_dir())
@@ -348,6 +458,7 @@ impl FsBrowser {
                 name,
                 is_dir,
                 is_archive,
+                is_hidden,
                 size,
                 modified_secs,
                 modified_text,
@@ -512,9 +623,22 @@ impl FsBrowser {
             .exact_size(sidebar_width)
             .frame(egui::Frame::new().inner_margin(12))
             .show_inside(ui, |ui| {
+                // Keep a slim, visibly hinted vertical scrollbar whenever Places + Drives overflow.
+                let scroll = &mut ui.style_mut().spacing.scroll;
+                scroll.floating = true;
+                scroll.bar_width = 5.0;
+                scroll.floating_width = 4.0;
+                scroll.floating_allocated_width = 6.0;
+                scroll.dormant_handle_opacity = 0.45;
+                scroll.dormant_background_opacity = 0.0;
+                scroll.active_handle_opacity = 0.78;
                 egui::ScrollArea::vertical()
                     .id_salt("fs-sidebar-scroll")
                     .auto_shrink([false, false])
+                    .scroll_bar_visibility(
+                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                    )
+                    .max_height(ui.available_height())
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(lang.quick_access())
@@ -559,6 +683,7 @@ impl FsBrowser {
                                 navigate_to = Some(drive.path.clone());
                             }
                         }
+                        ui.add_space(4.0);
                     });
             });
         ui.painter().set(
@@ -684,13 +809,66 @@ impl FsBrowser {
             ui.colored_label(ui.visuals().error_fg_color, err);
         }
 
-        // Contextual action strip for selected local items / archives
-        if !self.selected.is_empty() {
-            ui.add_space(6.0);
-            let selected_paths = self.selected_paths();
-            let selected_archives = self.selected_archives();
-            ui.horizontal_wrapped(|ui| {
-                if selected_archives.len() >= 2
+        // Fixed-height action strip always stays mounted so selection changes never shift table rows.
+        ui.add_space(6.0);
+        let selected_paths = self.selected_paths();
+        let selected_archives = self.selected_archives();
+        let bar_state = action_bar_state(selected_paths.len(), selected_archives.len());
+        let bar_height = (36.0 * FontScale::current(ui).factor()).round().max(36.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), bar_height),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.set_height(bar_height);
+                let single_archive = selected_archives.first();
+                if chrome::action(
+                    ui,
+                    Icon::Extract,
+                    lang.text("Extrair aqui", "Extract here", "Extraer aquí"),
+                    bar_state.extract_here,
+                    ButtonStyle::Plain,
+                )
+                .clicked()
+                    && let Some(archive) = single_archive
+                {
+                    action = Some(FsAction::ExtractHere(archive.clone()));
+                }
+                if chrome::action(
+                    ui,
+                    Icon::Selection,
+                    lang.text("Extrair para…", "Extract to…", "Extraer a…"),
+                    bar_state.extract_to,
+                    ButtonStyle::Plain,
+                )
+                .clicked()
+                    && let Some(archive) = single_archive
+                {
+                    action = Some(FsAction::ExtractTo(archive.clone()));
+                }
+                if chrome::action(
+                    ui,
+                    Icon::Shield,
+                    lang.text("Testar integridade", "Test integrity", "Probar integridad"),
+                    bar_state.test_integrity,
+                    ButtonStyle::Plain,
+                )
+                .clicked()
+                    && let Some(archive) = single_archive
+                {
+                    action = Some(FsAction::TestArchive(archive.clone()));
+                }
+                if chrome::action(
+                    ui,
+                    Icon::New,
+                    lang.text("Criar arquivo", "Create archive", "Crear archivo"),
+                    bar_state.create_archive,
+                    ButtonStyle::Plain,
+                )
+                .clicked()
+                {
+                    action = Some(FsAction::CreateArchive(selected_paths));
+                }
+                if bar_state.batch_extract
                     && chrome::action(
                         ui,
                         Icon::Stack,
@@ -700,59 +878,10 @@ impl FsBrowser {
                     )
                     .clicked()
                 {
-                    action = Some(FsAction::BatchExtract(selected_archives.clone()));
+                    action = Some(FsAction::BatchExtract(selected_archives));
                 }
-                if selected_paths.len() == 1
-                    && selected_archives.len() == 1
-                    && let Some(archive) = selected_archives.first()
-                {
-                    if chrome::action(
-                        ui,
-                        Icon::Extract,
-                        lang.text("Extrair aqui", "Extract here", "Extraer aquí"),
-                        true,
-                        ButtonStyle::Plain,
-                    )
-                    .clicked()
-                    {
-                        action = Some(FsAction::ExtractHere(archive.clone()));
-                    }
-                    if chrome::action(
-                        ui,
-                        Icon::Selection,
-                        lang.text("Extrair para…", "Extract to…", "Extraer a…"),
-                        true,
-                        ButtonStyle::Plain,
-                    )
-                    .clicked()
-                    {
-                        action = Some(FsAction::ExtractTo(archive.clone()));
-                    }
-                    if chrome::action(
-                        ui,
-                        Icon::Shield,
-                        lang.text("Testar integridade", "Test integrity", "Probar integridad"),
-                        true,
-                        ButtonStyle::Plain,
-                    )
-                    .clicked()
-                    {
-                        action = Some(FsAction::TestArchive(archive.clone()));
-                    }
-                }
-                if chrome::action(
-                    ui,
-                    Icon::New,
-                    lang.text("Criar arquivo", "Create archive", "Crear archivo"),
-                    true,
-                    ButtonStyle::Plain,
-                )
-                .clicked()
-                {
-                    action = Some(FsAction::CreateArchive(selected_paths));
-                }
-            });
-        }
+            },
+        );
 
         ui.add_space(8.0);
         self.render_columns_header(ui, lang);
@@ -819,13 +948,15 @@ impl FsBrowser {
                             }
                         }
 
-                        let (icon, color) = if entry.is_dir {
+                        let (icon, base_color) = if entry.is_dir {
                             (Icon::Folder, ui.visuals().hyperlink_color)
                         } else if entry.is_archive {
                             (Icon::Archive, ui.visuals().hyperlink_color)
                         } else {
                             (Icon::File, ui.visuals().weak_text_color())
                         };
+                        let alpha = if entry.is_hidden { 0.58 } else { 1.0 };
+                        let color = base_color.gamma_multiply(alpha);
                         let center = rect.left_center() + Vec2::new(15.0, 0.0);
                         icon.paint(
                             ui.painter(),
@@ -839,12 +970,14 @@ impl FsBrowser {
                         } else {
                             entry.size.map(size_text).unwrap_or_else(|| "—".into())
                         };
-                        let text_color = ui.visuals().text_color();
+                        let text_color = ui.visuals().text_color().gamma_multiply(alpha);
+                        let weak_color = ui.visuals().weak_text_color().gamma_multiply(alpha);
                         paint_fs_columns(
                             ui,
                             rect,
                             [&entry.name, &kind, &size, &entry.modified_text],
                             text_color,
+                            weak_color,
                             None,
                         );
 
@@ -1164,6 +1297,7 @@ impl FsBrowser {
             }
         }
         let sort_state = Some((self.sort_by, self.sort_asc));
+        let weak = ui.visuals().weak_text_color();
         paint_fs_columns(
             ui,
             head,
@@ -1173,7 +1307,8 @@ impl FsBrowser {
                 lang.text("Tamanho", "Size", "Tamaño"),
                 lang.text("Modificado", "Modified", "Modificado"),
             ],
-            ui.visuals().weak_text_color(),
+            weak,
+            weak,
             sort_state,
         );
     }
@@ -1312,6 +1447,7 @@ fn paint_fs_columns(
     rect: Rect,
     labels: [&str; 4],
     color: Color32,
+    weak_color: Color32,
     sort: Option<(SortColumn, bool)>,
 ) {
     let scale = FontScale::current(ui);
@@ -1330,11 +1466,7 @@ fn paint_fs_columns(
             continue;
         }
         let clip = Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(right, rect.bottom()));
-        let text_color = if index == 0 {
-            color
-        } else {
-            ui.visuals().weak_text_color()
-        };
+        let text_color = if index == 0 { color } else { weak_color };
         let galley = ui.painter().layout_no_wrap(
             text.to_owned(),
             egui::FontId::proportional(scale.size(14.0)),
@@ -1597,7 +1729,8 @@ fn enumerate_quick_access_pins() -> Vec<(String, PathBuf)> {
         COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
     };
     use windows::Win32::UI::Shell::{
-        BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+        BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName,
+        SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
     };
 
     struct ComGuard(bool);
@@ -1663,6 +1796,12 @@ fn enumerate_quick_access_pins() -> Vec<(String, PathBuf)> {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .filter(|name| !name.is_empty())
+            .or_else(|| {
+                let raw_disp = unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()? };
+                let disp = unsafe { raw_disp.to_string().ok() };
+                unsafe { CoTaskMemFree(Some(raw_disp.as_ptr().cast())) };
+                disp.filter(|s| !s.trim().is_empty())
+            })
             .unwrap_or_else(|| drive_label(&normalized));
         pins.push((label, normalized));
     }
@@ -2030,6 +2169,7 @@ mod tests {
                 name,
                 is_dir: index % 20 == 0,
                 is_archive: index % 50 == 0,
+                is_hidden: false,
                 size: (index % 20 != 0).then_some((index as u64) * 128),
                 modified_secs: 1_700_000_000 + index as i64,
                 modified_text: "2023-11-14 22:13".into(),
@@ -2199,6 +2339,189 @@ mod tests {
                 false
             ),
             Some("SSD Corporativo Enorme (B:)\nB:\\".to_owned())
+        );
+    }
+
+    #[test]
+    fn visibility_policy_respects_windows_attributes_and_never_filters_plain_ini() {
+        const ARCHIVE: u32 = 0x20;
+        let super_hidden = WIN_FILE_ATTRIBUTE_HIDDEN | WIN_FILE_ATTRIBUTE_SYSTEM;
+        let hidden_only = WIN_FILE_ATTRIBUTE_HIDDEN;
+
+        let default_win = VisibilityPolicy {
+            show_hidden: false,
+            show_super_hidden: false,
+        };
+        let hidden_enabled = VisibilityPolicy {
+            show_hidden: true,
+            show_super_hidden: false,
+        };
+        let all_enabled = VisibilityPolicy {
+            show_hidden: true,
+            show_super_hidden: true,
+        };
+        let super_without_hidden = VisibilityPolicy {
+            show_hidden: false,
+            show_super_hidden: true,
+        };
+
+        // Protected OS files (desktop.ini, Thumbs.db, $RECYCLE.BIN) require BOTH flags.
+        assert!(!should_show_entry(
+            "desktop.ini",
+            Some(super_hidden),
+            default_win
+        ));
+        assert!(!should_show_entry(
+            "desktop.ini",
+            Some(super_hidden),
+            hidden_enabled
+        ));
+        assert!(!should_show_entry(
+            "desktop.ini",
+            Some(super_hidden),
+            super_without_hidden
+        ));
+        assert!(should_show_entry(
+            "desktop.ini",
+            Some(super_hidden),
+            all_enabled
+        ));
+
+        // Regular .ini files (e.g. Skyrim configs) without HIDDEN are ALWAYS visible.
+        for policy in [
+            default_win,
+            hidden_enabled,
+            all_enabled,
+            super_without_hidden,
+        ] {
+            for name in ["Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"] {
+                assert!(should_show_entry(name, Some(ARCHIVE), policy));
+            }
+        }
+
+        // Hidden-only items respect show_hidden.
+        assert!(!should_show_entry(
+            "secret.txt",
+            Some(hidden_only),
+            default_win
+        ));
+        assert!(should_show_entry(
+            "secret.txt",
+            Some(hidden_only),
+            hidden_enabled
+        ));
+        assert!(should_show_entry(
+            "secret.txt",
+            Some(hidden_only),
+            all_enabled
+        ));
+
+        // Non-Windows fallback hides dotfiles by default without hiding plain .ini files.
+        assert!(!should_show_entry(".gitignore", None, default_win));
+        assert!(should_show_entry(".gitignore", None, hidden_enabled));
+        assert!(should_show_entry("Skyrim.ini", None, default_win));
+    }
+
+    #[test]
+    fn action_bar_states_and_zero_layout_shift_across_selection_changes() {
+        // Empty selection: everything disabled.
+        assert_eq!(
+            action_bar_state(0, 0),
+            ActionBarState {
+                extract_here: false,
+                extract_to: false,
+                test_integrity: false,
+                batch_extract: false,
+                create_archive: false,
+            }
+        );
+        // Plain folder or regular file: only Create archive enabled.
+        assert_eq!(
+            action_bar_state(1, 0),
+            ActionBarState {
+                extract_here: false,
+                extract_to: false,
+                test_integrity: false,
+                batch_extract: false,
+                create_archive: true,
+            }
+        );
+        // Single archive: Extract here, Extract to, Test integrity, and Create archive enabled.
+        assert_eq!(
+            action_bar_state(1, 1),
+            ActionBarState {
+                extract_here: true,
+                extract_to: true,
+                test_integrity: true,
+                batch_extract: false,
+                create_archive: true,
+            }
+        );
+        // Multiple archives: Batch extract and Create archive enabled; single-archive actions disabled.
+        assert_eq!(
+            action_bar_state(2, 2),
+            ActionBarState {
+                extract_here: false,
+                extract_to: false,
+                test_integrity: false,
+                batch_extract: true,
+                create_archive: true,
+            }
+        );
+
+        // Render FsBrowser across empty -> folder selected -> archive selected and assert 0px row shift.
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("alpha");
+        fs::create_dir_all(&folder).unwrap();
+        let archive = root.path().join("pack.zip");
+        fs::write(&archive, b"pk").unwrap();
+
+        let mut browser = FsBrowser::with_dir(root.path().to_path_buf());
+        // Pre-mark sidebar places as initialized so headless test avoids Shell COM calls.
+        browser.places_lang = Some(Lang::Pt);
+        let ctx = egui::Context::default();
+        Theme::Dark.apply(&ctx);
+
+        let measure_row_y = |browser: &mut FsBrowser| -> f32 {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    Vec2::new(1060.0, 675.0),
+                )),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                browser.ui(ui, &ctx, Lang::Pt, Theme::Dark);
+            });
+            output
+                .shapes
+                .iter()
+                .find_map(|placed| match &placed.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "alpha" => Some(text.pos.y),
+                    _ => None,
+                })
+                .expect("first row 'alpha' should be painted")
+        };
+
+        // Warm up layout once so panel sizes settle, then compare Y across selection states.
+        let _ = measure_row_y(&mut browser);
+        let y_empty = measure_row_y(&mut browser);
+
+        browser.selected.clear();
+        browser.selected.insert(folder.clone());
+        let y_folder = measure_row_y(&mut browser);
+
+        browser.selected.clear();
+        browser.selected.insert(archive.clone());
+        let y_archive = measure_row_y(&mut browser);
+
+        assert!(
+            (y_empty - y_folder).abs() < 0.01,
+            "selecting folder shifted row Y from {y_empty} to {y_folder}"
+        );
+        assert!(
+            (y_empty - y_archive).abs() < 0.01,
+            "selecting archive shifted row Y from {y_empty} to {y_archive}"
         );
     }
 }

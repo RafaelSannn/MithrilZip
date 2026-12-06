@@ -4249,6 +4249,7 @@ impl eframe::App for Desktop {
         self.poll(&ctx);
         if regained_focus && self.running.is_none() {
             let _ = self.check_open_archive_exists(&ctx, true);
+            self.fs_browser.refresh_os_settings();
         }
         #[cfg(windows)]
         let clipboard_active = self
