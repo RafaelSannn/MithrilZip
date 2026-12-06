@@ -146,7 +146,7 @@ impl Archive {
             .collect()
     }
 
-    #[cfg(all(windows, feature = "desktop"))]
+    #[cfg(feature = "desktop")]
     pub fn clipboard_entries<'a>(
         &'a self,
         roots: &[usize],

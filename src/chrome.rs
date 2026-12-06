@@ -11,7 +11,6 @@ pub enum Icon {
     Stack,
     Globe,
     Settings,
-    #[cfg(any(windows, test))]
     Update,
     Extract,
     Selection,
@@ -68,7 +67,6 @@ impl Icon {
             Self::Stack => glyphs::STACK,
             Self::Globe => glyphs::GLOBE,
             Self::Settings => glyphs::GEAR,
-            #[cfg(any(windows, test))]
             Self::Update => glyphs::ARROWS_CLOCKWISE,
             Self::Extract => glyphs::DOWNLOAD_SIMPLE,
             Self::Selection => glyphs::SELECTION,

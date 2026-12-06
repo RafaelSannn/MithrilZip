@@ -449,6 +449,7 @@ fn drive_label(path: &Path) -> String {
     text.strip_suffix('\\').unwrap_or(&text).to_owned()
 }
 
+#[cfg(any(windows, test))]
 fn format_drive_label(letter: char, volume_name: Option<&str>) -> String {
     match volume_name.map(str::trim).filter(|name| !name.is_empty()) {
         Some(name) => format!("{name} ({letter}:)"),

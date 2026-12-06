@@ -43,6 +43,7 @@ impl FormatGroup {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AssociationStatus {
     Default,
+    #[cfg_attr(not(windows), allow(dead_code))]
     Registered,
     Unassociated,
     UnsupportedPlatform,

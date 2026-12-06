@@ -373,6 +373,7 @@ impl Lang {
         self.text("Registrado", "Registered", "Registrado")
     }
 
+    #[cfg(any(windows, test))]
     pub fn assoc_confirm_banner(self) -> &'static str {
         self.text(
             "O Windows 10/11 protege algumas extensões com UserChoice. Clique abaixo para confirmar os formatos marcados na página do MithrilZip; o status aqui atualiza ao voltar.",
@@ -381,6 +382,7 @@ impl Lang {
         )
     }
 
+    #[cfg(any(windows, test))]
     pub fn assoc_confirm_button(self) -> &'static str {
         self.text(
             "Confirmar no Windows (Apps padrão)",
