@@ -370,30 +370,26 @@ pub fn action(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, style: Button
         .corner_radius(17)
         .min_size(vec2(if compact { 36.0 } else { 0.0 }, 34.0));
     let response = ui.add_enabled(enabled, |ui: &mut Ui| {
-        let background = (primary || glass).then(|| ui.painter().add(Shape::Noop));
-        let button = if primary || glass {
-            button.fill(Color32::TRANSPARENT).stroke(Stroke::NONE)
-        } else {
-            button
-        };
+        let background = ui.painter().add(Shape::Noop);
+        let button = button.fill(Color32::TRANSPARENT).stroke(Stroke::NONE);
         let result = button.atom_ui(ui);
-        if let Some(index) = background {
-            if primary {
-                paint_accent(ui, index, theme, &result.response);
-            } else {
-                let rim = control_reflection(&result.response);
-                ui.painter().set(
-                    index,
-                    glass_surface(
-                        ui.painter(),
-                        result.response.rect,
-                        17,
-                        theme,
-                        Surface::Card,
-                        rim,
-                    ),
-                );
-            }
+        if primary {
+            paint_accent(ui, background, theme, &result.response);
+        } else if glass {
+            let rim = control_reflection(&result.response);
+            ui.painter().set(
+                background,
+                glass_surface(
+                    ui.painter(),
+                    result.response.rect,
+                    17,
+                    theme,
+                    Surface::Card,
+                    rim,
+                ),
+            );
+        } else {
+            paint_solid_pill(ui, background, theme, enabled, &result.response);
         }
         let color = if !enabled {
             ui.visuals().weak_text_color()
@@ -444,8 +440,11 @@ pub fn backdrop(ui: &Ui, acrylic: bool) {
     let bounds = ui.max_rect().intersect(ui.clip_rect());
     let theme = Theme::current(ui);
     let [start, end] = backdrop_colors(theme, acrylic);
-    ui.painter()
-        .add(gradient(ui.painter(), bounds, 0, start, end, false));
+    let painter = ui.painter();
+    painter.add(gradient(painter, bounds, 0, start, end, false));
+    if !theme.is_glass() {
+        painter.add(header_sheen_mesh(bounds, theme));
+    }
 }
 
 pub(crate) fn backdrop_colors(theme: Theme, acrylic: bool) -> [Color32; 2] {
@@ -457,12 +456,119 @@ pub(crate) fn backdrop_colors(theme: Theme, acrylic: bool) -> [Color32; 2] {
         (Theme::LiquidGlassDark, true) => [fade(rgb(0x0b3027), 48), fade(rgb(0x040b09), 84)],
         (Theme::LiquidGlass, false) => [rgb(0xedf8f3), rgb(0xd8efe5)],
         (Theme::LiquidGlassDark, false) => [top, depth],
-        (Theme::SolarizedDark, _) => [rgb(palette.base), rgb(0x04313c)],
-        (Theme::CyberpunkProtanopia | Theme::ArcaneProtanopia | Theme::PaulTolMuted, _) => {
-            [rgb(palette.base), rgb(palette.list)]
-        }
-        _ => [top, depth],
+        (Theme::Light, _) => [rgb(0xf3f8f5), rgb(0xe4f0ea)],
+        _ => [rgb(palette.base), depth],
     }
+}
+
+pub(crate) fn header_sheen(theme: Theme) -> (Color32, u8) {
+    let p = theme.palette();
+    if theme == Theme::Light {
+        (mix(rgb(p.top), rgb(p.accent), 0.08), 140)
+    } else {
+        let base_top = mix(rgb(p.card), rgb(p.top), 0.5);
+        (mix(base_top, rgb(p.accent), 0.14), 145)
+    }
+}
+
+fn header_sheen_mesh(bounds: Rect, theme: Theme) -> Shape {
+    if !bounds.is_positive() {
+        return Shape::Noop;
+    }
+    let band_height = 84.0_f32.min(bounds.height());
+    let (tint, peak) = header_sheen(theme);
+    let peak_alpha = f32::from(peak);
+    // Smooth eased multi-stop fade avoids any perceptible horizontal step below the 48px header.
+    let stops: [(f32, f32); 5] = [
+        (0.00, 1.00),
+        (0.28, 0.72),
+        (0.55, 0.36),
+        (0.78, 0.10),
+        (1.00, 0.00),
+    ];
+    let mut mesh = egui::epaint::Mesh::default();
+    for (frac, weight) in stops {
+        let y = bounds.top() + band_height * frac;
+        let alpha = (peak_alpha * weight).round() as u8;
+        let color = fade(tint, alpha);
+        mesh.colored_vertex(pos2(bounds.left(), y), color);
+        mesh.colored_vertex(pos2(bounds.right(), y), color);
+    }
+    for row in 0..(stops.len() as u32 - 1) {
+        let top = row * 2;
+        let bot = top + 2;
+        mesh.add_triangle(top, top + 1, bot + 1);
+        mesh.add_triangle(top, bot + 1, bot);
+    }
+    Shape::mesh(mesh)
+}
+
+fn paint_solid_pill(
+    ui: &Ui,
+    index: egui::layers::ShapeIdx,
+    theme: Theme,
+    enabled: bool,
+    response: &Response,
+) {
+    let p = theme.palette();
+    let dark = ui.visuals().dark_mode;
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let hovered = enabled && (response.hovered() || response.has_focus());
+    let fill = if !enabled {
+        fade(rgb(p.control), if dark { 110 } else { 130 })
+    } else if pressed {
+        rgb(p.selection)
+    } else if hovered {
+        rgb(p.hover)
+    } else {
+        fade(rgb(p.control), if dark { 198 } else { 210 })
+    };
+    let border = if !enabled {
+        fade(rgb(p.line), if dark { 68 } else { 85 })
+    } else if pressed || hovered {
+        fade(rgb(p.selected_line), if dark { 185 } else { 195 })
+    } else {
+        fade(rgb(p.line), if dark { 118 } else { 142 })
+    };
+    let rect = response.rect;
+    let mut shapes = vec![
+        Shape::rect_filled(rect, 17, fill),
+        Shape::rect_stroke(
+            rect,
+            17,
+            Stroke::new(1.0_f32, border),
+            egui::StrokeKind::Inside,
+        ),
+    ];
+    if response.has_focus() {
+        shapes.push(Shape::rect_stroke(
+            rect.expand(1.5),
+            18,
+            Stroke::new(1.0_f32, fade(rgb(p.selected_line), 210)),
+            egui::StrokeKind::Outside,
+        ));
+    }
+    ui.painter().set(index, Shape::Vec(shapes));
+}
+
+pub(crate) fn paint_table_header(ui: &Ui, rect: Rect) {
+    let theme = Theme::current(ui);
+    if theme.is_glass() {
+        ui.painter()
+            .rect_filled(rect, 7.0, ui.visuals().faint_bg_color);
+        return;
+    }
+    let p = theme.palette();
+    let dark = ui.visuals().dark_mode;
+    let fill = fade(rgb(p.control), if dark { 150 } else { 170 });
+    let border = fade(rgb(p.line), if dark { 75 } else { 95 });
+    ui.painter().rect_filled(rect, 8.0, fill);
+    ui.painter().rect_stroke(
+        rect,
+        8.0,
+        Stroke::new(1.0_f32, border),
+        egui::StrokeKind::Inside,
+    );
 }
 
 pub(crate) fn primary_colors(theme: Theme, weight: f32) -> [Color32; 2] {
@@ -702,18 +808,44 @@ pub(crate) fn surface_shape(
     if theme.is_glass() {
         return glass_surface(painter, rect, radius, theme, surface, 0);
     }
+    // Header integrates seamlessly into the continuous window backdrop gradient, matching Liquid Glass Dark.
+    if matches!(surface, Surface::Header) || !rect.is_positive() {
+        return Shape::Noop;
+    }
     let p = theme.palette();
+    let dark = theme != Theme::Light;
     let (top, bottom) = match surface {
-        Surface::Header => (p.top, p.base),
-        Surface::Card | Surface::Overlay | Surface::Action => (p.card, p.list),
-        Surface::List => (p.list, p.list),
+        Surface::Header => unreachable!(),
+        Surface::Card => (rgb(p.card), mix(rgb(p.card), rgb(p.list), 0.45)),
+        Surface::Overlay | Surface::Action => (rgb(p.card), rgb(p.list)),
+        Surface::List => (rgb(p.list), rgb(p.list)),
+    };
+    let shadow = egui::Shadow {
+        offset: [0, 2],
+        blur: 10,
+        spread: 0,
+        color: Color32::from_black_alpha(if matches!(surface, Surface::Overlay) {
+            if dark { 64 } else { 32 }
+        } else if dark {
+            34
+        } else {
+            14
+        }),
+    };
+    let border_alpha = if matches!(surface, Surface::Overlay) {
+        if dark { 195 } else { 205 }
+    } else if dark {
+        138
+    } else {
+        162
     };
     let mut shapes = vec![
-        gradient(painter, rect, radius, rgb(top), rgb(bottom), false),
+        shadow.as_shape(rect, radius).into(),
+        gradient(painter, rect, radius, top, bottom, false),
         Shape::rect_stroke(
             rect,
             radius,
-            Stroke::new(1.0_f32, rgb(p.line)),
+            Stroke::new(1.0_f32, fade(rgb(p.line), border_alpha)),
             egui::StrokeKind::Inside,
         ),
     ];
@@ -724,7 +856,10 @@ pub(crate) fn surface_shape(
                 pos2(rect.left() + inset, rect.top() + 0.5),
                 pos2(rect.right() - inset, rect.top() + 0.5),
             ],
-            Stroke::new(1.0_f32, fade(rgb(p.selected_line), 65)),
+            Stroke::new(
+                1.0_f32,
+                fade(rgb(p.selected_line), if dark { 42 } else { 46 }),
+            ),
         ));
     }
     Shape::Vec(shapes)
@@ -1245,5 +1380,32 @@ mod tests {
         }
         let diff = (icon_cy.unwrap() - text_cy.unwrap()).abs();
         assert!(diff <= 2.5, "icon_cy={icon_cy:?} vs text_cy={text_cy:?}");
+    }
+
+    #[test]
+    fn seamless_header_has_no_border_and_sheen_fades_to_zero() {
+        let ctx = egui::Context::default();
+        let bounds = Rect::from_min_size(Pos2::ZERO, vec2(1060.0, 675.0));
+        let header_rect = Rect::from_min_size(Pos2::ZERO, vec2(1060.0, 48.0));
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter();
+            for theme in Theme::ALL {
+                assert!(matches!(
+                    surface_shape(painter, header_rect, 0, theme, Surface::Header),
+                    Shape::Noop
+                ));
+                if !theme.is_glass() {
+                    let Shape::Mesh(mesh) = header_sheen_mesh(bounds, theme) else {
+                        panic!(
+                            "solid theme {} should render a header sheen mesh",
+                            theme.key()
+                        );
+                    };
+                    assert!(mesh.is_valid());
+                    assert!(mesh.vertices.first().unwrap().color.a() > 0);
+                    assert_eq!(mesh.vertices.last().unwrap().color.a(), 0);
+                }
+            }
+        });
     }
 }

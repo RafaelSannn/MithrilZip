@@ -738,6 +738,31 @@ mod tests {
                     );
                 }
             }
+            // Verify readability on the unified canvas gradient (seamless top header sheen & bottom footer).
+            let [top_canvas, bottom_canvas] = crate::chrome::backdrop_colors(theme, false);
+            let (tint, peak) = crate::chrome::header_sheen(theme);
+            let alpha = f32::from(peak) / 255.0;
+            let header_top = Color32::from_rgb(
+                (f32::from(tint.r()) * alpha + f32::from(top_canvas.r()) * (1.0 - alpha)).round()
+                    as u8,
+                (f32::from(tint.g()) * alpha + f32::from(top_canvas.g()) * (1.0 - alpha)).round()
+                    as u8,
+                (f32::from(tint.b()) * alpha + f32::from(top_canvas.b()) * (1.0 - alpha)).round()
+                    as u8,
+            );
+            for background in [header_top, top_canvas, bottom_canvas] {
+                for text in [
+                    style.text_color(),
+                    style.weak_text_color(),
+                    style.hyperlink_color,
+                ] {
+                    assert!(
+                        contrast(text, background) >= 4.5,
+                        "{} {text:?} on unified canvas {background:?}",
+                        theme.key()
+                    );
+                }
+            }
         }
     }
 

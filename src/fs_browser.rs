@@ -1060,8 +1060,7 @@ impl FsBrowser {
             Vec2::new(row_width, (33.0 * scale.factor()).round()),
             egui::Sense::hover(),
         );
-        ui.painter()
-            .rect_filled(head, 7.0, ui.visuals().faint_bg_color);
+        chrome::paint_table_header(ui, head);
         let bounds = column_bounds(head, scale.factor());
         let labels = [
             (SortColumn::Name, lang.text("Nome", "Name", "Nombre")),

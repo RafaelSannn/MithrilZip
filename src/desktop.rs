@@ -2209,8 +2209,7 @@ impl Desktop {
             Vec2::new(row_width, (33.0 * row_scale).round()),
             egui::Sense::hover(),
         );
-        ui.painter()
-            .rect_filled(head, 7.0, ui.visuals().faint_bg_color);
+        chrome::paint_table_header(ui, head);
         columns(ui, head, labels, ui.visuals().weak_text_color(), false);
 
         if self.rows.is_empty() {
@@ -3689,7 +3688,6 @@ impl eframe::App for Desktop {
         }
         chrome::backdrop(ui, self.acrylic);
         let theme = Theme::current(ui);
-        let panel_separator = !theme.is_glass();
         #[cfg(windows)]
         if self.window_chrome.is_none() {
             chrome::resize_fallback(ui, ui.max_rect());
@@ -3723,14 +3721,14 @@ impl eframe::App for Desktop {
         if self.archive.is_some() {
             egui::Panel::top("toolbar")
                 .show_separator_line(false)
-                .frame(bar(ui, 6))
+                .frame(bar(6))
                 .show_inside(ui, |ui| {
                     ui.add_enabled_ui(self.running.is_none(), |ui| self.toolbar(ui, &ctx));
                 });
         }
         egui::Panel::bottom("status")
-            .show_separator_line(panel_separator)
-            .frame(bar(ui, 8))
+            .show_separator_line(false)
+            .frame(bar(8))
             .show_inside(ui, |ui| self.footer(ui));
         egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(18))
@@ -3739,7 +3737,7 @@ impl eframe::App for Desktop {
                     if let Some(archive) = self.archive.clone() {
                         let card = ui.painter().add(egui::Shape::Noop);
                         let info = egui::Panel::right("archive-info")
-                            .show_separator_line(panel_separator)
+                            .show_separator_line(false)
                             .resizable(false)
                             .exact_size(222.0)
                             .frame(egui::Frame::new().inner_margin(15))
@@ -3792,13 +3790,8 @@ impl eframe::App for Desktop {
     }
 }
 
-fn bar(ui: &egui::Ui, padding: i8) -> egui::Frame {
-    let frame = if Theme::current(ui).is_glass() {
-        egui::Frame::new()
-    } else {
-        chrome::surface_frame(ui)
-    };
-    frame
+fn bar(padding: i8) -> egui::Frame {
+    egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(18, padding))
         .corner_radius(0)
         .shadow(egui::Shadow::NONE)
