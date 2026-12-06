@@ -73,6 +73,21 @@ impl GlassProgress {
     }
 }
 
+impl Drop for GlassProgress {
+    fn drop(&mut self) {
+        // Close stdin first so the child shuts down its event loop cleanly.
+        self.input = None;
+        for _ in 0..5 {
+            if self.child.try_wait().is_ok_and(|status| status.is_some()) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 pub(crate) fn run(args: impl Iterator<Item = OsString>) -> eframe::Result {
     let mut args = args.map(|arg| arg.into_string().unwrap_or_default());
     let Some(theme) = args
@@ -108,7 +123,9 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> eframe::Result {
         options,
         Box::new(move |cc| {
             set_owner(cc, owner as HWND);
+            crate::chrome::configure_fonts(&cc.egui_ctx);
             theme.apply(&cc.egui_ctx);
+            crate::theme::FontScale::load().apply(&cc.egui_ctx);
             let acrylic = platform::desktop_acrylic(cc, true, theme == Theme::LiquidGlassDark);
             let state = Arc::new(ProgressState::default());
             let reader = state.clone();
@@ -139,8 +156,7 @@ fn set_owner(window: &impl raw_window_handle::HasWindowHandle, owner: HWND) {
     use windows_sys::Win32::{
         Foundation::RECT,
         UI::WindowsAndMessaging::{
-            GWLP_HWNDPARENT, GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-            SetWindowLongPtrW, SetWindowPos,
+            GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
         },
     };
     if owner.is_null() {
@@ -155,8 +171,9 @@ fn set_owner(window: &impl raw_window_handle::HasWindowHandle, owner: HWND) {
     let hwnd = window.hwnd.get() as HWND;
     let (mut owner_rect, mut rect) = (RECT::default(), RECT::default());
     unsafe {
+        // Position over the paste target without setting GWLP_HWNDPARENT across
+        // processes, which would attach input queues to File Explorer.
         if GetWindowRect(owner, &mut owner_rect) != 0 && GetWindowRect(hwnd, &mut rect) != 0 {
-            SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner as isize);
             SetWindowPos(
                 hwnd,
                 std::ptr::null_mut(),

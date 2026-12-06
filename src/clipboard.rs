@@ -1,9 +1,12 @@
 use crate::{i18n::Lang, paste_progress::GlassProgress, platform, theme::Theme};
 use mithrilzip::archive::{self, Archive, Engine, Error, Result};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
+    fs::File,
+    io::{Read as _, Seek as _, SeekFrom},
     mem::{ManuallyDrop, size_of},
     os::windows::ffi::OsStrExt,
+    path::PathBuf,
     ptr,
     sync::{
         Arc,
@@ -11,36 +14,53 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
 };
 use tempfile::TempDir;
 use windows::{
     Win32::{
         Foundation::{
-            DV_E_DVASPECT, DV_E_FORMATETC, DV_E_LINDEX, DV_E_TYMED, E_NOTIMPL, E_POINTER,
-            ERROR_CANCELLED, GlobalFree, HGLOBAL, HWND, OLE_E_ADVISENOTSUPPORTED, S_OK,
-            STG_E_READFAULT,
+            COLORREF, DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP,
+            DRAGDROP_S_USEDEFAULTCURSORS, DV_E_DVASPECT, DV_E_FORMATETC, DV_E_LINDEX, DV_E_TYMED,
+            E_INVALIDARG, E_NOTIMPL, E_POINTER, ERROR_CANCELLED, GlobalFree, HANDLE, HGLOBAL, HWND,
+            OLE_E_ADVISENOTSUPPORTED, POINT, RECT, S_FALSE, S_OK, SIZE, STG_E_ACCESSDENIED,
+            STG_E_INVALIDFUNCTION, STG_E_READFAULT,
+        },
+        Graphics::Gdi::{
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
+            DIB_RGB_COLORS, DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
+            DeleteDC, DeleteObject, DrawTextW, FONT_CHARSET, FONT_CLIP_PRECISION,
+            FONT_OUTPUT_PRECISION, FONT_QUALITY, HBITMAP, HFONT, SelectObject, SetBkMode,
+            SetTextColor, TRANSPARENT,
         },
         Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL},
         System::{
             Com::{
-                CLSCTX_INPROC_SERVER, CoCreateInstance, DATADIR_GET, DVASPECT_CONTENT, FORMATETC,
-                IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, IStream,
-                STGM_READ, STGM_SHARE_DENY_WRITE, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
+                CLSCTX_INPROC_SERVER, CoCreateInstance, CoWaitForMultipleHandles, DATADIR_GET,
+                DVASPECT_CONTENT, FORMATETC, IAdviseSink, IBindCtx, IDataObject, IDataObject_Impl,
+                IEnumFORMATETC, IEnumSTATDATA, ISequentialStream_Impl, IStream, IStream_Impl,
+                LOCKTYPE, STATFLAG, STATSTG, STGC, STGM, STGMEDIUM, STGMEDIUM_0, STGTY_STREAM,
+                STREAM_SEEK, STREAM_SEEK_CUR, STREAM_SEEK_END, STREAM_SEEK_SET, TYMED_HGLOBAL,
                 TYMED_ISTREAM,
             },
             DataExchange::RegisterClipboardFormatW,
-            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
-            Ole::{DROPEFFECT_COPY, OleInitialize, OleSetClipboard, OleUninitialize},
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
+            Ole::{
+                CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE,
+                DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, OleSetClipboard,
+                OleUninitialize, ReleaseStgMedium,
+            },
+            SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS},
         },
         UI::Shell::{
-            CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CFSTR_PREFERREDDROPEFFECT,
-            CLSID_ProgressDialog, FD_ATTRIBUTES, FD_FILESIZE, FD_UNICODE, FILEDESCRIPTORW,
-            IProgressDialog, PROGDLG_NOTIME, SHCreateMemStream, SHCreateStdEnumFmtEtc,
-            SHCreateStreamOnFileEx,
+            CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CFSTR_LOGICALPERFORMEDDROPEFFECT,
+            CFSTR_PERFORMEDDROPEFFECT, CFSTR_PREFERREDDROPEFFECT, CLSID_DragDropHelper,
+            CLSID_ProgressDialog, DROPFILES, FD_ATTRIBUTES, FD_FILESIZE, FD_UNICODE,
+            FILEDESCRIPTORW, IDataObjectAsyncCapability, IDataObjectAsyncCapability_Impl,
+            IDragSourceHelper, IProgressDialog, PROGDLG_NOMINIMIZE, PROGDLG_NOTIME,
+            SHCreateMemStream, SHCreateStdEnumFmtEtc, SHDRAGIMAGE,
         },
     },
-    core::{BOOL, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, Ref, implement},
+    core::{BOOL, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR, Ref, implement},
 };
 
 pub(crate) struct Selection {
@@ -117,7 +137,9 @@ impl Selection {
 struct Formats {
     descriptors: u16,
     contents: u16,
-    effect: u16,
+    preferred_effect: u16,
+    performed_effect: u16,
+    logical_effect: u16,
 }
 
 impl Formats {
@@ -133,23 +155,28 @@ impl Formats {
         Ok(Self {
             descriptors: register(CFSTR_FILEDESCRIPTORW)?,
             contents: register(CFSTR_FILECONTENTS)?,
-            effect: register(CFSTR_PREFERREDDROPEFFECT)?,
+            preferred_effect: register(CFSTR_PREFERREDDROPEFFECT)?,
+            performed_effect: register(CFSTR_PERFORMEDDROPEFFECT)?,
+            logical_effect: register(CFSTR_LOGICALPERFORMEDDROPEFFECT)?,
         })
     }
 
     fn advertised(self) -> [FORMATETC; 3] {
-        let format = |cf_format, lindex, tymed: i32| FORMATETC {
-            cfFormat: cf_format,
-            ptd: ptr::null_mut(),
-            dwAspect: DVASPECT_CONTENT.0,
-            lindex,
-            tymed: tymed as u32,
-        };
         [
-            format(self.descriptors, -1, TYMED_HGLOBAL.0),
-            format(self.contents, 0, TYMED_ISTREAM.0),
-            format(self.effect, -1, TYMED_HGLOBAL.0),
+            format_etc(self.descriptors, -1, TYMED_HGLOBAL.0),
+            format_etc(self.contents, 0, TYMED_ISTREAM.0),
+            format_etc(self.preferred_effect, -1, TYMED_HGLOBAL.0),
         ]
+    }
+}
+
+fn format_etc(cf_format: u16, lindex: i32, tymed: i32) -> FORMATETC {
+    FORMATETC {
+        cfFormat: cf_format,
+        ptd: ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex,
+        tymed: tymed as u32,
     }
 }
 
@@ -166,13 +193,8 @@ impl Clipboard {
 
     pub(crate) fn copy(&mut self, selection: Selection, lang: Lang) -> Result<()> {
         let result = (|| -> windows::core::Result<()> {
-            let object: IDataObject = VirtualFiles {
-                selection,
-                formats: Formats::register()?,
-                storage: RefCell::new(None),
-                lang,
-            }
-            .into();
+            let object: IDataObject =
+                VirtualFiles::new(selection, Formats::register()?, lang).into();
             // Register metadata now. The data object supplies bytes only on a contents request.
             unsafe { OleSetClipboard(&object)? };
             self.current = Some(object);
@@ -208,23 +230,464 @@ impl Drop for Clipboard {
     }
 }
 
-#[implement(IDataObject)]
+pub(crate) fn drag_threshold() -> f32 {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXDRAG, SM_CYDRAG};
+    let cx = unsafe { GetSystemMetrics(SM_CXDRAG) };
+    let cy = unsafe { GetSystemMetrics(SM_CYDRAG) };
+    (cx.max(cy) as f32).max(6.0)
+}
+
+pub(crate) fn drag_archive(
+    selection: Selection,
+    badge_label: &str,
+    count: usize,
+    is_dir: bool,
+    is_archive: bool,
+    theme: Theme,
+    lang: Lang,
+) -> Result<()> {
+    let _ole = OleScope::enter()?;
+    let formats = Formats::register().map_err(|err| Error::new(err.to_string()))?;
+    let object: IDataObject = VirtualFiles::new(selection, formats, lang).into();
+    attach_drag_image(&object, badge_label, count, is_dir, is_archive, theme);
+    let source: IDropSource = DragSource.into();
+    let mut effect = DROPEFFECT_NONE;
+    let hr = unsafe { DoDragDrop(&object, &source, DROPEFFECT_COPY, &mut effect) };
+    if hr != DRAGDROP_S_DROP && hr != DRAGDROP_S_CANCEL && hr.is_err() {
+        return Err(Error::new(hr.message()));
+    }
+    Ok(())
+}
+
+pub(crate) fn drag_local(
+    paths: &[PathBuf],
+    badge_label: &str,
+    is_dir: bool,
+    is_archive: bool,
+    theme: Theme,
+) -> Result<bool> {
+    if paths.is_empty() {
+        return Ok(false);
+    }
+    let _ole = OleScope::enter()?;
+    let formats = Formats::register().map_err(|err| Error::new(err.to_string()))?;
+    let local = windows_core::ComObject::new(LocalFiles::new(paths.to_vec(), formats));
+    let object: IDataObject = local.to_interface();
+    attach_drag_image(&object, badge_label, paths.len(), is_dir, is_archive, theme);
+    let source: IDropSource = DragSource.into();
+    let mut effect = DROPEFFECT_NONE;
+    let hr = unsafe {
+        DoDragDrop(
+            &object,
+            &source,
+            DROPEFFECT_COPY | DROPEFFECT_MOVE,
+            &mut effect,
+        )
+    };
+    if hr != DRAGDROP_S_DROP && hr != DRAGDROP_S_CANCEL && hr.is_err() {
+        return Err(Error::new(hr.message()));
+    }
+    let moved = effect == DROPEFFECT_MOVE || local.performed_effect.get() == DROPEFFECT_MOVE.0;
+    Ok(hr == DRAGDROP_S_DROP && moved)
+}
+
+struct OleScope;
+
+impl OleScope {
+    fn enter() -> Result<Self> {
+        unsafe { OleInitialize(None) }.map_err(|err| Error::new(err.to_string()))?;
+        Ok(Self)
+    }
+}
+
+impl Drop for OleScope {
+    fn drop(&mut self) {
+        unsafe { OleUninitialize() };
+    }
+}
+
+struct EventHandle(HANDLE);
+
+impl EventHandle {
+    fn manual_reset() -> Result<Self> {
+        let handle = unsafe {
+            windows_sys::Win32::System::Threading::CreateEventW(ptr::null(), 1, 0, ptr::null())
+        };
+        if handle.is_null() {
+            return Err(Error::new(windows::core::Error::from_thread().to_string()));
+        }
+        Ok(Self(HANDLE(handle)))
+    }
+
+    fn wait_pumping(&self, timeout_ms: u32) -> bool {
+        // Pump COM STA RPC messages while waiting so Explorer never deadlocks on cross-process calls.
+        unsafe { CoWaitForMultipleHandles(0, timeout_ms, &[self.0]).is_ok() }
+    }
+}
+
+impl Drop for EventHandle {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
+}
+
+struct ExtraFormats {
+    items: RefCell<Vec<(FORMATETC, STGMEDIUM)>>,
+}
+
+impl ExtraFormats {
+    fn new() -> Self {
+        Self {
+            items: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn find(&self, format: &FORMATETC) -> Option<usize> {
+        self.items.borrow().iter().position(|(stored, _)| {
+            stored.cfFormat == format.cfFormat
+                && stored.dwAspect == format.dwAspect
+                && stored.lindex == format.lindex
+                && (format.tymed & stored.tymed) != 0
+        })
+    }
+
+    fn get(&self, format: &FORMATETC) -> windows::core::Result<Option<STGMEDIUM>> {
+        let Some(index) = self.find(format) else {
+            return Ok(None);
+        };
+        let items = self.items.borrow();
+        let (_, medium) = &items[index];
+        clone_medium(medium).map(Some)
+    }
+
+    fn set(
+        &self,
+        format: &FORMATETC,
+        medium: &STGMEDIUM,
+        release: bool,
+    ) -> windows::core::Result<()> {
+        let mut stored_format = *format;
+        stored_format.ptd = ptr::null_mut();
+        let owned = if release {
+            unsafe { ptr::read(medium) }
+        } else {
+            clone_medium(medium)?
+        };
+        let mut items = self.items.borrow_mut();
+        if let Some(pos) = items.iter().position(|(existing, _)| {
+            existing.cfFormat == stored_format.cfFormat
+                && existing.dwAspect == stored_format.dwAspect
+                && existing.lindex == stored_format.lindex
+        }) {
+            let mut old = std::mem::replace(&mut items[pos], (stored_format, owned));
+            unsafe { ReleaseStgMedium(&mut old.1) };
+        } else {
+            items.push((stored_format, owned));
+        }
+        Ok(())
+    }
+
+    fn append_formats(&self, target: &mut Vec<FORMATETC>) {
+        for (fmt, _) in self.items.borrow().iter() {
+            if !target.iter().any(|existing| {
+                existing.cfFormat == fmt.cfFormat
+                    && existing.dwAspect == fmt.dwAspect
+                    && existing.lindex == fmt.lindex
+            }) {
+                target.push(*fmt);
+            }
+        }
+    }
+}
+
+impl Drop for ExtraFormats {
+    fn drop(&mut self) {
+        if let Ok(mut items) = self.items.try_borrow_mut() {
+            for (_, mut medium) in items.drain(..) {
+                unsafe { ReleaseStgMedium(&mut medium) };
+            }
+        }
+    }
+}
+
+fn clone_medium(medium: &STGMEDIUM) -> windows::core::Result<STGMEDIUM> {
+    if medium.tymed == TYMED_HGLOBAL.0 as u32 {
+        let src = unsafe { medium.u.hGlobal };
+        let bytes = clone_hglobal(src)?;
+        return Ok(STGMEDIUM {
+            tymed: TYMED_HGLOBAL.0 as u32,
+            u: STGMEDIUM_0 { hGlobal: bytes },
+            pUnkForRelease: ManuallyDrop::new(None),
+        });
+    }
+    if medium.tymed == TYMED_ISTREAM.0 as u32 {
+        let stream_opt = unsafe { &*medium.u.pstm };
+        if let Some(stream) = stream_opt {
+            return Ok(STGMEDIUM {
+                tymed: TYMED_ISTREAM.0 as u32,
+                u: STGMEDIUM_0 {
+                    pstm: ManuallyDrop::new(Some(stream.clone())),
+                },
+                pUnkForRelease: ManuallyDrop::new(None),
+            });
+        }
+    }
+    Err(DV_E_TYMED.into())
+}
+
+fn clone_hglobal(src: HGLOBAL) -> windows::core::Result<HGLOBAL> {
+    if src.0.is_null() {
+        return Err(E_POINTER.into());
+    }
+    let size = unsafe { GlobalSize(src) };
+    let dst = unsafe { GlobalAlloc(GMEM_MOVEABLE, size.max(1))? };
+    let src_ptr = unsafe { GlobalLock(src) };
+    if src_ptr.is_null() {
+        unsafe {
+            let _ = GlobalFree(Some(dst));
+        }
+        return Err(windows::core::Error::from_thread());
+    }
+    let dst_ptr = unsafe { GlobalLock(dst) };
+    if dst_ptr.is_null() {
+        unsafe {
+            let _ = GlobalUnlock(src);
+            let _ = GlobalFree(Some(dst));
+        }
+        return Err(windows::core::Error::from_thread());
+    }
+    if size > 0 {
+        unsafe { ptr::copy_nonoverlapping(src_ptr.cast::<u8>(), dst_ptr.cast::<u8>(), size) };
+    }
+    unsafe {
+        let _ = GlobalUnlock(dst);
+        let _ = GlobalUnlock(src);
+    }
+    Ok(dst)
+}
+
+fn read_effect_from_medium(medium: &STGMEDIUM) -> Option<u32> {
+    if medium.tymed != TYMED_HGLOBAL.0 as u32 {
+        return None;
+    }
+    let hglobal = unsafe { medium.u.hGlobal };
+    if hglobal.0.is_null() || unsafe { GlobalSize(hglobal) } < size_of::<u32>() {
+        return None;
+    }
+    let locked = unsafe { GlobalLock(hglobal) };
+    if locked.is_null() {
+        return None;
+    }
+    let value = unsafe { locked.cast::<u32>().read_unaligned() };
+    unsafe {
+        let _ = GlobalUnlock(hglobal);
+    }
+    Some(value)
+}
+
+#[implement(IStream)]
+struct StagingFileStream {
+    file: RefCell<File>,
+    size: u64,
+    _stage: Arc<TempDir>,
+    canceled: Arc<AtomicBool>,
+}
+
+impl StagingFileStream {
+    fn open(
+        path: &std::path::Path,
+        stage: Arc<TempDir>,
+        canceled: Arc<AtomicBool>,
+    ) -> Result<Self> {
+        let file = File::open(path)?;
+        let size = file.metadata()?.len();
+        Ok(Self {
+            file: RefCell::new(file),
+            size,
+            _stage: stage,
+            canceled,
+        })
+    }
+}
+
+impl ISequentialStream_Impl for StagingFileStream_Impl {
+    fn Read(&self, pv: *mut core::ffi::c_void, cb: u32, pcbread: *mut u32) -> HRESULT {
+        if !pcbread.is_null() {
+            unsafe { *pcbread = 0 };
+        }
+        if cb == 0 {
+            return S_OK;
+        }
+        if pv.is_null() {
+            return E_POINTER;
+        }
+        if self.canceled.load(Ordering::Acquire) {
+            return HRESULT::from_win32(ERROR_CANCELLED.0);
+        }
+        let Ok(mut file) = self.file.try_borrow_mut() else {
+            return STG_E_READFAULT;
+        };
+        let buf = unsafe { std::slice::from_raw_parts_mut(pv.cast::<u8>(), cb as usize) };
+        let mut total = 0usize;
+        while total < buf.len() {
+            if self.canceled.load(Ordering::Acquire) {
+                return HRESULT::from_win32(ERROR_CANCELLED.0);
+            }
+            match file.read(&mut buf[total..]) {
+                Ok(0) => break,
+                Ok(n) => total += n,
+                Err(_) => return STG_E_READFAULT,
+            }
+        }
+        if !pcbread.is_null() {
+            unsafe { *pcbread = total as u32 };
+        }
+        if total == cb as usize { S_OK } else { S_FALSE }
+    }
+
+    fn Write(&self, _: *const core::ffi::c_void, _: u32, pcbwritten: *mut u32) -> HRESULT {
+        if !pcbwritten.is_null() {
+            unsafe { *pcbwritten = 0 };
+        }
+        STG_E_ACCESSDENIED
+    }
+}
+
+impl IStream_Impl for StagingFileStream_Impl {
+    fn Seek(
+        &self,
+        dlibmove: i64,
+        dworigin: STREAM_SEEK,
+        plibnewposition: *mut u64,
+    ) -> windows::core::Result<()> {
+        let pos = match dworigin {
+            STREAM_SEEK_SET => {
+                let offset = u64::try_from(dlibmove).map_err(|_| E_INVALIDARG)?;
+                SeekFrom::Start(offset)
+            }
+            STREAM_SEEK_CUR => SeekFrom::Current(dlibmove),
+            STREAM_SEEK_END => SeekFrom::End(dlibmove),
+            _ => return Err(E_INVALIDARG.into()),
+        };
+        let new_pos = self
+            .file
+            .try_borrow_mut()
+            .map_err(|_| STG_E_READFAULT)?
+            .seek(pos)
+            .map_err(|_| STG_E_INVALIDFUNCTION)?;
+        if !plibnewposition.is_null() {
+            unsafe { *plibnewposition = new_pos };
+        }
+        Ok(())
+    }
+
+    fn SetSize(&self, _: u64) -> windows::core::Result<()> {
+        Err(STG_E_ACCESSDENIED.into())
+    }
+
+    fn CopyTo(
+        &self,
+        _: Ref<IStream>,
+        _: u64,
+        _: *mut u64,
+        _: *mut u64,
+    ) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn Commit(&self, _: &STGC) -> windows::core::Result<()> {
+        Ok(())
+    }
+
+    fn Revert(&self) -> windows::core::Result<()> {
+        Err(STG_E_ACCESSDENIED.into())
+    }
+
+    fn LockRegion(&self, _: u64, _: u64, _: &LOCKTYPE) -> windows::core::Result<()> {
+        Err(STG_E_INVALIDFUNCTION.into())
+    }
+
+    fn UnlockRegion(&self, _: u64, _: u64, _: u32) -> windows::core::Result<()> {
+        Err(STG_E_INVALIDFUNCTION.into())
+    }
+
+    fn Stat(&self, pstatstg: *mut STATSTG, _grfstatflag: &STATFLAG) -> windows::core::Result<()> {
+        let stat = unsafe { pstatstg.as_mut() }.ok_or(E_POINTER)?;
+        *stat = STATSTG {
+            pwcsName: PWSTR::null(),
+            r#type: STGTY_STREAM.0 as u32,
+            cbSize: self.size,
+            grfMode: STGM(0),
+            ..Default::default()
+        };
+        Ok(())
+    }
+
+    fn Clone(&self) -> windows::core::Result<IStream> {
+        let file = self
+            .file
+            .try_borrow()
+            .map_err(|_| STG_E_READFAULT)?
+            .try_clone()
+            .map_err(|_| STG_E_READFAULT)?;
+        Ok(StagingFileStream {
+            file: RefCell::new(file),
+            size: self.size,
+            _stage: self._stage.clone(),
+            canceled: self.canceled.clone(),
+        }
+        .into())
+    }
+}
+
+#[implement(IDataObject, IDataObjectAsyncCapability)]
 struct VirtualFiles {
     selection: Selection,
     formats: Formats,
-    storage: RefCell<Option<TempDir>>,
+    storage: RefCell<Option<Arc<TempDir>>>,
+    canceled: Arc<AtomicBool>,
     lang: Lang,
+    async_mode: Cell<bool>,
+    in_operation: Cell<bool>,
+    performed_effect: Cell<u32>,
+    extra: ExtraFormats,
 }
 
 impl VirtualFiles {
+    fn new(selection: Selection, formats: Formats, lang: Lang) -> Self {
+        Self {
+            selection,
+            formats,
+            storage: RefCell::new(None),
+            canceled: Arc::new(AtomicBool::new(false)),
+            lang,
+            async_mode: Cell::new(true),
+            in_operation: Cell::new(false),
+            performed_effect: Cell::new(0),
+            extra: ExtraFormats::new(),
+        }
+    }
+
     fn validate(&self, format: &FORMATETC) -> HRESULT {
+        if self.extra.find(format).is_some() {
+            return S_OK;
+        }
         if format.dwAspect != DVASPECT_CONTENT.0 {
             return DV_E_DVASPECT;
         }
         let content = format.cfFormat == self.formats.contents;
         let expected = if content {
             TYMED_ISTREAM
-        } else if [self.formats.descriptors, self.formats.effect].contains(&format.cfFormat) {
+        } else if [
+            self.formats.descriptors,
+            self.formats.preferred_effect,
+            self.formats.performed_effect,
+            self.formats.logical_effect,
+        ]
+        .contains(&format.cfFormat)
+        {
             TYMED_HGLOBAL
         } else {
             return DV_E_FORMATETC;
@@ -234,7 +697,7 @@ impl VirtualFiles {
         }
         if (content
             && (format.lindex < 0 || format.lindex as usize >= self.selection.entries.len()))
-            || (!content && format.lindex != -1)
+            || (!content && format.lindex != -1 && format.lindex != 0)
         {
             return DV_E_LINDEX;
         }
@@ -261,79 +724,76 @@ impl VirtualFiles {
         if descriptor.dwFileAttributes == FILE_ATTRIBUTE_DIRECTORY.0 {
             return unsafe { SHCreateMemStream(None) }.ok_or_else(|| STG_E_READFAULT.into());
         }
-        let mut storage = self.storage.try_borrow_mut().map_err(|_| STG_E_READFAULT)?;
-        if storage.is_none() {
-            let staged = self.prepare_selection().map_err(|err| {
-                let code = if err.canceled {
-                    HRESULT::from_win32(ERROR_CANCELLED.0)
-                } else {
-                    STG_E_READFAULT
-                };
-                windows::core::Error::new(code, err.to_string())
-            })?;
-            *storage = Some(staged);
-        }
-        let stage = storage.as_ref().ok_or(STG_E_READFAULT)?;
+        let stage = {
+            let mut storage = self.storage.try_borrow_mut().map_err(|_| STG_E_READFAULT)?;
+            if storage.is_none() {
+                let staged = self.prepare_selection().map_err(|err| {
+                    let code = if err.canceled {
+                        HRESULT::from_win32(ERROR_CANCELLED.0)
+                    } else {
+                        STG_E_READFAULT
+                    };
+                    windows::core::Error::new(code, err.to_string())
+                })?;
+                *storage = Some(Arc::new(staged));
+            }
+            storage.as_ref().ok_or(STG_E_READFAULT)?.clone()
+        };
         let path = stage.path().join(relative);
-        let name = path
-            .as_os_str()
-            .encode_wide()
-            .chain([0])
-            .collect::<Vec<_>>();
-        unsafe {
-            SHCreateStreamOnFileEx(
-                PCWSTR(name.as_ptr()),
-                STGM_READ.0 | STGM_SHARE_DENY_WRITE.0,
-                0,
-                false,
-                None::<&IStream>,
-            )
-        }
+        let stream = StagingFileStream::open(&path, stage, self.canceled.clone())
+            .map_err(|_| windows::core::Error::from(STG_E_READFAULT))?;
+        Ok(stream.into())
     }
 
     fn prepare_selection(&self) -> Result<TempDir> {
-        // Capture the paste target before the user can switch windows during extraction.
         let owner =
             HWND(unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() });
         let selection = &self.selection;
-        let cancel = &AtomicBool::new(false);
+        let cancel = &*self.canceled;
+        cancel.store(false, Ordering::Release);
         let percent = Arc::new(AtomicU8::new(0));
         let engine = selection
             .engine
             .clone()
             .with_extract_progress(percent.clone());
-        let (running, completion) = mpsc::channel::<()>();
+        let event = EventHandle::manual_reset()?;
+        let done = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = mpsc::sync_channel::<Result<TempDir>>(1);
         thread::scope(|scope| {
-            let worker = scope.spawn(move || -> Result<TempDir> {
-                let _running = running;
-                let stage = platform::staging("clipboard")?;
-                engine.extract(
-                    &selection.archive,
-                    stage.path(),
-                    Some(&selection.ids),
-                    selection.password.as_deref(),
-                    cancel,
-                )?;
-                Ok(stage)
+            let done_flag = done.clone();
+            let event_ptr = event.0.0 as usize;
+            scope.spawn(move || {
+                let res = (|| -> Result<TempDir> {
+                    let stage = platform::staging("clipboard")?;
+                    engine.extract(
+                        &selection.archive,
+                        stage.path(),
+                        Some(&selection.ids),
+                        selection.password.as_deref(),
+                        cancel,
+                    )?;
+                    Ok(stage)
+                })();
+                done_flag.store(true, Ordering::Release);
+                let _ = tx.send(res);
+                unsafe {
+                    let _ = windows_sys::Win32::System::Threading::SetEvent(event_ptr as _);
+                }
             });
 
-            // GetData blocks the app's event loop, so the paste dialog renders independently.
-            let mut dialog = if completion.recv_timeout(Duration::from_millis(300))
-                == Err(mpsc::RecvTimeoutError::Timeout)
-            {
+            if !done.load(Ordering::Acquire) {
+                event.wait_pumping(300);
+            }
+            let mut dialog = if !done.load(Ordering::Acquire) {
                 PasteDialog::new(self.lang, owner)
             } else {
                 None
             };
             if let Some(dialog) = &mut dialog {
                 let mut last_percent = None;
-                let mut finished = false;
-                loop {
+                while !done.load(Ordering::Acquire) {
                     if dialog.canceled() {
-                        cancel.store(true, Ordering::Relaxed);
-                    }
-                    if finished {
-                        break;
+                        cancel.store(true, Ordering::Release);
                     }
                     let value = percent.load(Ordering::Relaxed).min(99);
                     if dialog.restore_shell_if_needed(self.lang, owner)
@@ -342,12 +802,15 @@ impl VirtualFiles {
                         dialog.update(value);
                         last_percent = Some(value);
                     }
-                    finished = completion.recv_timeout(Duration::from_millis(50))
-                        != Err(mpsc::RecvTimeoutError::Timeout);
+                    event.wait_pumping(50);
+                }
+            } else {
+                while !done.load(Ordering::Acquire) {
+                    event.wait_pumping(50);
                 }
             }
-            let stage = worker
-                .join()
+            let stage = rx
+                .recv()
                 .map_err(|_| Error::new("Clipboard extraction worker failed."))??;
             archive::check(cancel)?;
             if let Some(mut dialog) = dialog {
@@ -356,6 +819,556 @@ impl VirtualFiles {
             Ok(stage)
         })
     }
+
+    fn release_storage(&self) {
+        if let Ok(mut storage) = self.storage.try_borrow_mut() {
+            *storage = None;
+        }
+    }
+}
+
+impl IDataObjectAsyncCapability_Impl for VirtualFiles_Impl {
+    fn SetAsyncMode(&self, fdoopasync: BOOL) -> windows::core::Result<()> {
+        self.async_mode.set(fdoopasync.as_bool());
+        Ok(())
+    }
+
+    fn GetAsyncMode(&self) -> windows::core::Result<BOOL> {
+        Ok(BOOL::from(self.async_mode.get()))
+    }
+
+    fn StartOperation(&self, _: Ref<IBindCtx>) -> windows::core::Result<()> {
+        self.in_operation.set(true);
+        Ok(())
+    }
+
+    fn InOperation(&self) -> windows::core::Result<BOOL> {
+        Ok(BOOL::from(self.in_operation.get()))
+    }
+
+    fn EndOperation(&self, _: HRESULT, _: Ref<IBindCtx>, _: u32) -> windows::core::Result<()> {
+        self.in_operation.set(false);
+        self.release_storage();
+        Ok(())
+    }
+}
+
+impl IDataObject_Impl for VirtualFiles_Impl {
+    fn GetData(&self, format: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+        let format = unsafe { format.as_ref() }.ok_or(E_POINTER)?;
+        if let Some(extra) = self.extra.get(format)? {
+            return Ok(extra);
+        }
+        self.validate(format).ok()?;
+        if format.cfFormat == self.formats.descriptors {
+            self.descriptors()
+        } else if format.cfFormat == self.formats.preferred_effect {
+            effect_medium(DROPEFFECT_COPY.0)
+        } else if [self.formats.performed_effect, self.formats.logical_effect]
+            .contains(&format.cfFormat)
+        {
+            effect_medium(self.performed_effect.get())
+        } else {
+            let stream = self.contents(format.lindex as usize)?;
+            Ok(STGMEDIUM {
+                tymed: TYMED_ISTREAM.0 as u32,
+                u: STGMEDIUM_0 {
+                    pstm: ManuallyDrop::new(Some(stream)),
+                },
+                pUnkForRelease: ManuallyDrop::new(None),
+            })
+        }
+    }
+
+    fn QueryGetData(&self, format: *const FORMATETC) -> HRESULT {
+        unsafe { format.as_ref() }.map_or(E_POINTER, |format| self.validate(format))
+    }
+
+    fn EnumFormatEtc(&self, direction: u32) -> windows::core::Result<IEnumFORMATETC> {
+        if direction == DATADIR_GET.0 as u32 {
+            let mut list = self.formats.advertised().to_vec();
+            self.extra.append_formats(&mut list);
+            unsafe { SHCreateStdEnumFmtEtc(&list) }
+        } else {
+            Err(E_NOTIMPL.into())
+        }
+    }
+
+    fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn GetCanonicalFormatEtc(&self, input: *const FORMATETC, output: *mut FORMATETC) -> HRESULT {
+        let Some(output) = (unsafe { output.as_mut() }) else {
+            return E_POINTER;
+        };
+        if let Some(input) = unsafe { input.as_ref() } {
+            *output = *input;
+        }
+        output.ptd = ptr::null_mut();
+        DATA_S_SAMEFORMATETC
+    }
+
+    fn SetData(
+        &self,
+        format: *const FORMATETC,
+        medium: *const STGMEDIUM,
+        frelease: BOOL,
+    ) -> windows::core::Result<()> {
+        let format = unsafe { format.as_ref() }.ok_or(E_POINTER)?;
+        let medium = unsafe { medium.as_ref() }.ok_or(E_POINTER)?;
+        if [self.formats.performed_effect, self.formats.logical_effect].contains(&format.cfFormat) {
+            if let Some(effect) = read_effect_from_medium(medium) {
+                self.performed_effect.set(effect);
+                if effect != DROPEFFECT_NONE.0 {
+                    self.release_storage();
+                }
+            }
+            if frelease.as_bool() {
+                let mut owned = unsafe { ptr::read(medium) };
+                unsafe { ReleaseStgMedium(&mut owned) };
+            }
+            return Ok(());
+        }
+        self.extra.set(format, medium, frelease.as_bool())
+    }
+
+    fn DAdvise(
+        &self,
+        _: *const FORMATETC,
+        _: u32,
+        _: Ref<IAdviseSink>,
+    ) -> windows::core::Result<u32> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+
+    fn DUnadvise(&self, _: u32) -> windows::core::Result<()> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+
+    fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+}
+
+#[implement(IDataObject, IDataObjectAsyncCapability)]
+struct LocalFiles {
+    paths: Vec<PathBuf>,
+    formats: Formats,
+    async_mode: Cell<bool>,
+    in_operation: Cell<bool>,
+    performed_effect: Cell<u32>,
+    extra: ExtraFormats,
+}
+
+impl LocalFiles {
+    fn new(paths: Vec<PathBuf>, formats: Formats) -> Self {
+        Self {
+            paths,
+            formats,
+            async_mode: Cell::new(true),
+            in_operation: Cell::new(false),
+            performed_effect: Cell::new(0),
+            extra: ExtraFormats::new(),
+        }
+    }
+
+    fn validate(&self, format: &FORMATETC) -> HRESULT {
+        if self.extra.find(format).is_some() {
+            return S_OK;
+        }
+        if format.dwAspect != DVASPECT_CONTENT.0 {
+            return DV_E_DVASPECT;
+        }
+        let known = format.cfFormat == CF_HDROP.0
+            || format.cfFormat == self.formats.preferred_effect
+            || format.cfFormat == self.formats.performed_effect
+            || format.cfFormat == self.formats.logical_effect;
+        if !known {
+            return DV_E_FORMATETC;
+        }
+        if (format.tymed & TYMED_HGLOBAL.0 as u32) == 0 {
+            return DV_E_TYMED;
+        }
+        if format.lindex != -1 && format.lindex != 0 {
+            return DV_E_LINDEX;
+        }
+        S_OK
+    }
+
+    fn hdrop(&self) -> windows::core::Result<STGMEDIUM> {
+        let wide: Vec<u16> = self
+            .paths
+            .iter()
+            .flat_map(|p| p.as_os_str().encode_wide().chain([0]))
+            .chain([0])
+            .collect();
+        let header_size = size_of::<DROPFILES>();
+        let total_bytes = header_size + wide.len() * size_of::<u16>();
+        global_medium(total_bytes, |buffer| unsafe {
+            buffer.cast::<DROPFILES>().write_unaligned(DROPFILES {
+                pFiles: header_size as u32,
+                pt: POINT::default(),
+                fNC: false.into(),
+                fWide: true.into(),
+            });
+            ptr::copy_nonoverlapping(
+                wide.as_ptr().cast::<u8>(),
+                buffer.add(header_size),
+                wide.len() * size_of::<u16>(),
+            );
+        })
+    }
+}
+
+impl IDataObjectAsyncCapability_Impl for LocalFiles_Impl {
+    fn SetAsyncMode(&self, fdoopasync: BOOL) -> windows::core::Result<()> {
+        self.async_mode.set(fdoopasync.as_bool());
+        Ok(())
+    }
+
+    fn GetAsyncMode(&self) -> windows::core::Result<BOOL> {
+        Ok(BOOL::from(self.async_mode.get()))
+    }
+
+    fn StartOperation(&self, _: Ref<IBindCtx>) -> windows::core::Result<()> {
+        self.in_operation.set(true);
+        Ok(())
+    }
+
+    fn InOperation(&self) -> windows::core::Result<BOOL> {
+        Ok(BOOL::from(self.in_operation.get()))
+    }
+
+    fn EndOperation(&self, _: HRESULT, _: Ref<IBindCtx>, _: u32) -> windows::core::Result<()> {
+        self.in_operation.set(false);
+        Ok(())
+    }
+}
+
+impl IDataObject_Impl for LocalFiles_Impl {
+    fn GetData(&self, format: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
+        let format = unsafe { format.as_ref() }.ok_or(E_POINTER)?;
+        if let Some(extra) = self.extra.get(format)? {
+            return Ok(extra);
+        }
+        self.validate(format).ok()?;
+        if format.cfFormat == CF_HDROP.0 {
+            self.hdrop()
+        } else if format.cfFormat == self.formats.preferred_effect {
+            effect_medium(DROPEFFECT_COPY.0)
+        } else {
+            effect_medium(self.performed_effect.get())
+        }
+    }
+
+    fn QueryGetData(&self, format: *const FORMATETC) -> HRESULT {
+        unsafe { format.as_ref() }.map_or(E_POINTER, |format| self.validate(format))
+    }
+
+    fn EnumFormatEtc(&self, direction: u32) -> windows::core::Result<IEnumFORMATETC> {
+        if direction == DATADIR_GET.0 as u32 {
+            let mut list = vec![
+                format_etc(CF_HDROP.0, -1, TYMED_HGLOBAL.0),
+                format_etc(self.formats.preferred_effect, -1, TYMED_HGLOBAL.0),
+            ];
+            self.extra.append_formats(&mut list);
+            unsafe { SHCreateStdEnumFmtEtc(&list) }
+        } else {
+            Err(E_NOTIMPL.into())
+        }
+    }
+
+    fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+
+    fn GetCanonicalFormatEtc(&self, input: *const FORMATETC, output: *mut FORMATETC) -> HRESULT {
+        let Some(output) = (unsafe { output.as_mut() }) else {
+            return E_POINTER;
+        };
+        if let Some(input) = unsafe { input.as_ref() } {
+            *output = *input;
+        }
+        output.ptd = ptr::null_mut();
+        DATA_S_SAMEFORMATETC
+    }
+
+    fn SetData(
+        &self,
+        format: *const FORMATETC,
+        medium: *const STGMEDIUM,
+        frelease: BOOL,
+    ) -> windows::core::Result<()> {
+        let format = unsafe { format.as_ref() }.ok_or(E_POINTER)?;
+        let medium = unsafe { medium.as_ref() }.ok_or(E_POINTER)?;
+        if [self.formats.performed_effect, self.formats.logical_effect].contains(&format.cfFormat) {
+            if let Some(effect) = read_effect_from_medium(medium) {
+                self.performed_effect.set(effect);
+            }
+            if frelease.as_bool() {
+                let mut owned = unsafe { ptr::read(medium) };
+                unsafe { ReleaseStgMedium(&mut owned) };
+            }
+            return Ok(());
+        }
+        self.extra.set(format, medium, frelease.as_bool())
+    }
+
+    fn DAdvise(
+        &self,
+        _: *const FORMATETC,
+        _: u32,
+        _: Ref<IAdviseSink>,
+    ) -> windows::core::Result<u32> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+
+    fn DUnadvise(&self, _: u32) -> windows::core::Result<()> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+
+    fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
+        Err(OLE_E_ADVISENOTSUPPORTED.into())
+    }
+}
+
+#[implement(IDropSource)]
+struct DragSource;
+
+impl IDropSource_Impl for DragSource_Impl {
+    fn QueryContinueDrag(&self, fescapepressed: BOOL, grfkeystate: MODIFIERKEYS_FLAGS) -> HRESULT {
+        if fescapepressed.as_bool() {
+            DRAGDROP_S_CANCEL
+        } else if (grfkeystate.0 & MK_LBUTTON.0) == 0 {
+            DRAGDROP_S_DROP
+        } else {
+            S_OK
+        }
+    }
+
+    fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT {
+        DRAGDROP_S_USEDEFAULTCURSORS
+    }
+}
+
+fn attach_drag_image(
+    data_object: &IDataObject,
+    label: &str,
+    count: usize,
+    is_dir: bool,
+    is_archive: bool,
+    theme: Theme,
+) {
+    let Ok(helper) = (unsafe {
+        CoCreateInstance::<_, IDragSourceHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER)
+    }) else {
+        return;
+    };
+    let text = if count > 1 {
+        format!("{count} {label}")
+    } else {
+        label.to_owned()
+    };
+    let Some((hbmp, size)) = render_drag_bitmap(&text, is_dir, is_archive, theme) else {
+        return;
+    };
+    let info = SHDRAGIMAGE {
+        sizeDragImage: size,
+        ptOffset: POINT {
+            x: size.cx / 2,
+            y: size.cy / 2,
+        },
+        hbmpDragImage: hbmp,
+        crColorKey: COLORREF(0xffff_ffff),
+    };
+    if unsafe { helper.InitializeFromBitmap(&info, data_object) }.is_err() {
+        unsafe {
+            let _ = DeleteObject(hbmp.into());
+        }
+    }
+}
+
+fn render_drag_bitmap(
+    text: &str,
+    is_dir: bool,
+    is_archive: bool,
+    theme: Theme,
+) -> Option<(HBITMAP, SIZE)> {
+    let width = 228_i32;
+    let height = 42_i32;
+    let p = theme.palette();
+    let (bg_rgb, border_rgb, accent_rgb, text_rgb) = if theme == Theme::LiquidGlass {
+        (0xf4fcf8_u32, 0x059669_u32, 0x059669_u32, 0x0a221c_u32)
+    } else if theme == Theme::LiquidGlassDark {
+        (0x102c24_u32, 0x34d399_u32, 0x34d399_u32, 0xf2fbf8_u32)
+    } else {
+        (p.card, p.selected_line, p.accent, p.text)
+    };
+    let split = |hex: u32| -> (u8, u8, u8) {
+        let [_, r, g, b] = hex.to_be_bytes();
+        (r, g, b)
+    };
+    let (bg_r, bg_g, bg_b) = split(bg_rgb);
+    let (bd_r, bd_g, bd_b) = split(border_rgb);
+    let (ac_r, ac_g, ac_b) = split(accent_rgb);
+    let (tx_r, tx_g, tx_b) = split(text_rgb);
+
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut bits: *mut core::ffi::c_void = ptr::null_mut();
+    let hbmp = unsafe { CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()? };
+    if bits.is_null() {
+        unsafe {
+            let _ = DeleteObject(hbmp.into());
+        }
+        return None;
+    }
+
+    let pixels =
+        unsafe { std::slice::from_raw_parts_mut(bits.cast::<u8>(), (width * height * 4) as usize) };
+    let radius = 12.0_f32;
+    let w = width as f32;
+    let h = height as f32;
+
+    // Paint an anti-aliased rounded translucent badge onto the 32bpp DIB.
+    for y in 0..height {
+        for x in 0..width {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let qx = (px - w * 0.5).abs() - (w * 0.5 - radius - 1.0);
+            let qy = (py - h * 0.5).abs() - (h * 0.5 - radius - 1.0);
+            let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
+            let fill_cov = (0.5 - dist).clamp(0.0, 1.0);
+            let border_cov = (1.0 - (dist + 0.5).abs()).clamp(0.0, 1.0) * fill_cov;
+            let idx = ((y * width + x) * 4) as usize;
+            if fill_cov <= 0.0 {
+                pixels[idx..idx + 4].fill(0);
+                continue;
+            }
+            let alpha = (fill_cov * 232.0).round() as u8;
+            let r = (bg_r as f32 * (1.0 - border_cov * 0.7) + bd_r as f32 * (border_cov * 0.7))
+                .round() as u8;
+            let g = (bg_g as f32 * (1.0 - border_cov * 0.7) + bd_g as f32 * (border_cov * 0.7))
+                .round() as u8;
+            let b = (bg_b as f32 * (1.0 - border_cov * 0.7) + bd_b as f32 * (border_cov * 0.7))
+                .round() as u8;
+            let a = f32::from(alpha) / 255.0;
+            pixels[idx] = (f32::from(b) * a) as u8;
+            pixels[idx + 1] = (f32::from(g) * a) as u8;
+            pixels[idx + 2] = (f32::from(r) * a) as u8;
+            pixels[idx + 3] = alpha;
+        }
+    }
+
+    // Simple crisp glyph badge on the left (folder/archive/file box).
+    let (icon_x0, icon_y0, icon_x1, icon_y1) = (12, 13, 28, 29);
+    for y in icon_y0..icon_y1 {
+        for x in icon_x0..icon_x1 {
+            let filled = if is_dir {
+                y > icon_y0 + 2 || x < icon_x0 + 8
+            } else if is_archive {
+                x == icon_x0
+                    || x == icon_x1 - 1
+                    || y == icon_y0
+                    || y == icon_y1 - 1
+                    || (x >= icon_x0 + 6 && x <= icon_x0 + 9 && y % 3 == 0)
+            } else {
+                x == icon_x0 || x == icon_x1 - 1 || y == icon_y0 || y == icon_y1 - 1
+            };
+            if filled {
+                let idx = ((y * width + x) * 4) as usize;
+                let a = 240_u8;
+                let af = f32::from(a) / 255.0;
+                pixels[idx] = (f32::from(ac_b) * af) as u8;
+                pixels[idx + 1] = (f32::from(ac_g) * af) as u8;
+                pixels[idx + 2] = (f32::from(ac_r) * af) as u8;
+                pixels[idx + 3] = a;
+            }
+        }
+    }
+
+    // Draw antialiased text via GDI over a clean copy, then recover glyph alpha cleanly.
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        if !dc.is_invalid() {
+            let old_bmp = SelectObject(dc, hbmp.into());
+            let font_name: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
+            let font: HFONT = windows::Win32::Graphics::Gdi::CreateFontW(
+                17,
+                0,
+                0,
+                0,
+                600,
+                0,
+                0,
+                0,
+                FONT_CHARSET(0),
+                FONT_OUTPUT_PRECISION(0),
+                FONT_CLIP_PRECISION(0),
+                FONT_QUALITY(5),
+                0,
+                PCWSTR(font_name.as_ptr()),
+            );
+            let old_font = if !font.is_invalid() {
+                SelectObject(dc, font.into())
+            } else {
+                Default::default()
+            };
+            SetBkMode(dc, TRANSPARENT);
+            let color =
+                COLORREF(u32::from(tx_r) | (u32::from(tx_g) << 8) | (u32::from(tx_b) << 16));
+            SetTextColor(dc, color);
+            let mut text_rect = RECT {
+                left: 36,
+                top: 4,
+                right: width - 14,
+                bottom: height - 4,
+            };
+            let mut wide: Vec<u16> = text.encode_utf16().collect();
+            let mut measure = text_rect;
+            DrawTextW(dc, &mut wide, &mut measure, DT_CALCRECT | DT_SINGLELINE);
+            DrawTextW(
+                dc,
+                &mut wide,
+                &mut text_rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            // GDI sets alpha=0 on antialiased pixels it writes; restore crisp alpha on the text box.
+            for y in text_rect.top.max(2)..text_rect.bottom.min(height - 2) {
+                for x in text_rect.left.max(34)..text_rect.right.min(width - 10) {
+                    let idx = ((y * width + x) * 4) as usize;
+                    if pixels[idx + 3] == 0 {
+                        pixels[idx + 3] = 240;
+                    }
+                }
+            }
+            if !font.is_invalid() {
+                SelectObject(dc, old_font);
+                let _ = DeleteObject(font.into());
+            }
+            SelectObject(dc, old_bmp);
+            let _ = DeleteDC(dc);
+        }
+    }
+
+    Some((
+        hbmp,
+        SIZE {
+            cx: width,
+            cy: height,
+        },
+    ))
 }
 
 enum PasteDialog {
@@ -371,7 +1384,7 @@ impl PasteDialog {
         {
             return Some(Self::Glass(dialog));
         }
-        PasteProgress::new(lang, owner).ok().map(Self::Shell)
+        PasteProgress::new(lang).ok().map(Self::Shell)
     }
 
     fn canceled(&self) -> bool {
@@ -381,10 +1394,10 @@ impl PasteDialog {
         }
     }
 
-    fn restore_shell_if_needed(&mut self, lang: Lang, owner: HWND) -> bool {
+    fn restore_shell_if_needed(&mut self, lang: Lang, _owner: HWND) -> bool {
         if let Self::Glass(dialog) = self
             && dialog.failed()
-            && let Ok(fallback) = PasteProgress::new(lang, owner)
+            && let Ok(fallback) = PasteProgress::new(lang)
         {
             *self = Self::Shell(fallback);
             true
@@ -404,7 +1417,7 @@ impl PasteDialog {
 struct PasteProgress(IProgressDialog);
 
 impl PasteProgress {
-    fn new(lang: Lang, owner: HWND) -> windows::core::Result<Self> {
+    fn new(lang: Lang) -> windows::core::Result<Self> {
         unsafe {
             let dialog: IProgressDialog = CoCreateInstance(
                 &CLSID_ProgressDialog,
@@ -418,10 +1431,11 @@ impl PasteProgress {
                 "Preparando archivos para pegar en el Explorador…",
             ));
             dialog.SetLine(1, &message, false, None)?;
+            // Run without owning Explorer's HWND so UI input never locks up.
             dialog.StartProgressDialog(
-                (!owner.0.is_null()).then_some(owner),
+                None,
                 None::<&IUnknown>,
-                PROGDLG_NOTIME,
+                PROGDLG_NOTIME | PROGDLG_NOMINIMIZE,
                 None,
             )?;
             Ok(Self(dialog))
@@ -445,6 +1459,12 @@ impl Drop for PasteProgress {
     }
 }
 
+fn effect_medium(effect: u32) -> windows::core::Result<STGMEDIUM> {
+    global_medium(size_of::<u32>(), |buffer| unsafe {
+        buffer.cast::<u32>().write_unaligned(effect);
+    })
+}
+
 fn global_medium(size: usize, fill: impl FnOnce(*mut u8)) -> windows::core::Result<STGMEDIUM> {
     // OLE owns a movable allocation on success and releases it through ReleaseStgMedium.
     unsafe {
@@ -465,89 +1485,18 @@ fn global_medium(size: usize, fill: impl FnOnce(*mut u8)) -> windows::core::Resu
     }
 }
 
-impl IDataObject_Impl for VirtualFiles_Impl {
-    fn GetData(&self, format: *const FORMATETC) -> windows::core::Result<STGMEDIUM> {
-        let format = unsafe { format.as_ref() }.ok_or(E_POINTER)?;
-        self.validate(format).ok()?;
-        if format.cfFormat == self.formats.descriptors {
-            self.descriptors()
-        } else if format.cfFormat == self.formats.effect {
-            global_medium(size_of::<u32>(), |buffer| unsafe {
-                buffer.cast::<u32>().write_unaligned(DROPEFFECT_COPY.0);
-            })
-        } else {
-            let stream = self.contents(format.lindex as usize)?;
-            Ok(STGMEDIUM {
-                tymed: TYMED_ISTREAM.0 as u32,
-                u: STGMEDIUM_0 {
-                    pstm: ManuallyDrop::new(Some(stream)),
-                },
-                pUnkForRelease: ManuallyDrop::new(None),
-            })
-        }
-    }
-
-    fn QueryGetData(&self, format: *const FORMATETC) -> HRESULT {
-        unsafe { format.as_ref() }.map_or(E_POINTER, |format| self.validate(format))
-    }
-
-    fn EnumFormatEtc(&self, direction: u32) -> windows::core::Result<IEnumFORMATETC> {
-        if direction == DATADIR_GET.0 as u32 {
-            unsafe { SHCreateStdEnumFmtEtc(&self.formats.advertised()) }
-        } else {
-            Err(E_NOTIMPL.into())
-        }
-    }
-
-    fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> windows::core::Result<()> {
-        Err(E_NOTIMPL.into())
-    }
-
-    fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, output: *mut FORMATETC) -> HRESULT {
-        if let Some(output) = unsafe { output.as_mut() } {
-            output.ptd = ptr::null_mut();
-        }
-        E_NOTIMPL
-    }
-
-    fn SetData(
-        &self,
-        _: *const FORMATETC,
-        _: *const STGMEDIUM,
-        _: BOOL,
-    ) -> windows::core::Result<()> {
-        Err(E_NOTIMPL.into())
-    }
-
-    fn DAdvise(
-        &self,
-        _: *const FORMATETC,
-        _: u32,
-        _: Ref<IAdviseSink>,
-    ) -> windows::core::Result<u32> {
-        Err(OLE_E_ADVISENOTSUPPORTED.into())
-    }
-
-    fn DUnadvise(&self, _: u32) -> windows::core::Result<()> {
-        Err(OLE_E_ADVISENOTSUPPORTED.into())
-    }
-
-    fn EnumDAdvise(&self) -> windows::core::Result<IEnumSTATDATA> {
-        Err(OLE_E_ADVISENOTSUPPORTED.into())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use mithrilzip::archive::{CreateOptions, FORMATS};
     use std::fs;
+    use windows::Win32::System::Com::STATFLAG_NONAME;
     use windows::Win32::System::Ole::ReleaseStgMedium;
 
-    #[test]
-    fn only_a_contents_request_extracts_the_selection() {
+    fn sample_virtual_files() -> Option<(tempfile::TempDir, windows_core::ComObject<VirtualFiles>)>
+    {
         let Ok(engine) = Engine::discover() else {
-            return;
+            return None;
         };
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("files.zip");
@@ -575,17 +1524,36 @@ mod tests {
             .iter()
             .position(|entry| entry.path == "paste.txt")
             .unwrap();
+        let selection = Selection::new(engine, archive, vec![id], "", None).unwrap();
+        let obj = windows_core::ComObject::new(VirtualFiles::new(
+            selection,
+            Formats::register().unwrap(),
+            Lang::En,
+        ));
+        Some((temp, obj))
+    }
+
+    #[test]
+    fn only_a_contents_request_extracts_the_selection() {
         let _apartment = Clipboard::new().unwrap();
-        let files = VirtualFiles {
-            selection: Selection::new(engine, archive, vec![id], "", None).unwrap(),
-            formats: Formats::register().unwrap(),
-            storage: RefCell::new(None),
-            lang: Lang::En,
+        let Some((_temp, files)) = sample_virtual_files() else {
+            return;
         };
+        let data_object: IDataObject = files.to_interface();
         let [descriptor, content, _] = files.formats.advertised();
-        assert_eq!(files.validate(&descriptor), S_OK);
-        assert_eq!(files.validate(&content), S_OK);
-        let mut metadata = files.descriptors().unwrap();
+        assert_eq!(unsafe { data_object.QueryGetData(&descriptor) }, S_OK);
+        assert_eq!(unsafe { data_object.QueryGetData(&content) }, S_OK);
+        let enum_fmt = unsafe { data_object.EnumFormatEtc(DATADIR_GET.0 as u32) }.unwrap();
+        let mut probed = [FORMATETC::default(); 3];
+        let mut fetched = 0;
+        let _ = unsafe { enum_fmt.Next(&mut probed, Some(&mut fetched)) };
+        assert!(fetched >= 2);
+        let mut canonical = FORMATETC::default();
+        assert_eq!(
+            unsafe { data_object.GetCanonicalFormatEtc(&descriptor, &mut canonical) },
+            DATA_S_SAMEFORMATETC
+        );
+        let mut metadata = unsafe { data_object.GetData(&descriptor) }.unwrap();
         unsafe { ReleaseStgMedium(&mut metadata) };
         assert!(files.storage.borrow().is_none());
 
@@ -605,5 +1573,100 @@ mod tests {
         drop(stream);
         let staging = files.storage.borrow();
         assert!(!staging.as_ref().unwrap().path().join("ignore.txt").exists());
+    }
+
+    #[test]
+    fn async_capability_tracks_operation_and_set_data_releases_staging() {
+        let _apartment = Clipboard::new().unwrap();
+        let Some((_temp, files)) = sample_virtual_files() else {
+            return;
+        };
+        let async_cap: IDataObjectAsyncCapability = files.to_interface();
+        let data_object: IDataObject = files.to_interface();
+        assert!(unsafe { async_cap.GetAsyncMode() }.unwrap().as_bool());
+        assert!(!unsafe { async_cap.InOperation() }.unwrap().as_bool());
+        unsafe { async_cap.StartOperation(None) }.unwrap();
+        assert!(unsafe { async_cap.InOperation() }.unwrap().as_bool());
+
+        let [_, content, _] = files.formats.advertised();
+        let mut medium = unsafe { data_object.GetData(&content) }.unwrap();
+        assert!(files.storage.borrow().is_some());
+        unsafe { ReleaseStgMedium(&mut medium) };
+
+        let performed_fmt = format_etc(files.formats.performed_effect, -1, TYMED_HGLOBAL.0);
+        let effect = effect_medium(DROPEFFECT_COPY.0).unwrap();
+        unsafe { data_object.SetData(&performed_fmt, &effect, true) }.unwrap();
+        assert!(files.storage.borrow().is_none());
+
+        unsafe { async_cap.EndOperation(S_OK, None, DROPEFFECT_COPY.0) }.unwrap();
+        assert!(!unsafe { async_cap.InOperation() }.unwrap().as_bool());
+    }
+
+    #[test]
+    fn stream_stat_and_read_deliver_exact_bytes_until_eof_and_respect_cancel() {
+        let _apartment = Clipboard::new().unwrap();
+        let Some((_temp, files)) = sample_virtual_files() else {
+            return;
+        };
+        let stream = files.contents(0).unwrap();
+        let mut stat = STATSTG::default();
+        unsafe { stream.Stat(&mut stat, STATFLAG_NONAME) }.unwrap();
+        assert_eq!(stat.cbSize, 17);
+
+        let mut all = Vec::new();
+        let mut chunk = [0u8; 8];
+        loop {
+            let mut n = 0;
+            let hr =
+                unsafe { stream.Read(chunk.as_mut_ptr().cast(), chunk.len() as u32, Some(&mut n)) };
+            if n == 0 {
+                assert_eq!(hr, S_FALSE);
+                break;
+            }
+            all.extend_from_slice(&chunk[..n as usize]);
+        }
+        assert_eq!(all, b"clipboard payload");
+
+        files.canceled.store(true, Ordering::Release);
+        let canceled_stream = files.contents(0).unwrap();
+        let mut n = 0;
+        let hr = unsafe {
+            canceled_stream.Read(chunk.as_mut_ptr().cast(), chunk.len() as u32, Some(&mut n))
+        };
+        assert_eq!(hr, HRESULT::from_win32(ERROR_CANCELLED.0));
+    }
+
+    #[test]
+    fn local_files_hdrop_and_drag_threshold_helpers() {
+        let _apartment = Clipboard::new().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let a = temp.path().join("alpha.txt");
+        let b = temp.path().join("beta.txt");
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        let formats = Formats::register().unwrap();
+        let obj: IDataObject = LocalFiles::new(vec![a.clone(), b.clone()], formats).into();
+        let fmt = format_etc(CF_HDROP.0, -1, TYMED_HGLOBAL.0);
+        assert_eq!(unsafe { obj.QueryGetData(&fmt) }, S_OK);
+        let mut medium = unsafe { obj.GetData(&fmt) }.unwrap();
+        let ptr = unsafe { GlobalLock(medium.u.hGlobal) };
+        let dropfiles = unsafe { ptr.cast::<DROPFILES>().read_unaligned() };
+        assert_eq!(dropfiles.pFiles as usize, size_of::<DROPFILES>());
+        assert!(dropfiles.fWide.as_bool());
+        unsafe {
+            let _ = GlobalUnlock(medium.u.hGlobal);
+            ReleaseStgMedium(&mut medium);
+        }
+
+        let thr = drag_threshold();
+        assert!(thr >= 6.0);
+        assert!(!crate::chrome::should_start_drag(
+            eframe::egui::pos2(10.0, 10.0),
+            eframe::egui::pos2(12.0, 13.0),
+        ));
+        assert!(crate::chrome::should_start_drag(
+            eframe::egui::pos2(10.0, 10.0),
+            eframe::egui::pos2(10.0 + thr, 10.0),
+        ));
     }
 }

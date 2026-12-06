@@ -54,6 +54,7 @@ pub(crate) enum FsAction {
     BatchExtract(Vec<PathBuf>),
     CreateArchive(Vec<PathBuf>),
     RevealInOs(PathBuf),
+    Drag(Vec<PathBuf>),
 }
 
 pub(crate) struct FsBrowser {
@@ -73,6 +74,7 @@ pub(crate) struct FsBrowser {
     error: Option<String>,
     drives: Vec<PathBuf>,
     persist: bool,
+    drag_origin: Option<(usize, egui::Pos2)>,
 }
 
 impl FsBrowser {
@@ -106,6 +108,7 @@ impl FsBrowser {
             error: None,
             drives: Vec::new(),
             persist,
+            drag_origin: None,
         };
         let _ = browser.load_dir(&dir);
         browser
@@ -419,11 +422,12 @@ impl FsBrowser {
         let mut action = None;
         let mut navigate_to = None;
 
+        let scale = FontScale::current(ui);
         let sidebar_slot = ui.painter().add(egui::Shape::Noop);
         let sidebar = egui::Panel::left("fs-places")
             .show_separator_line(false)
             .resizable(false)
-            .exact_size(172.0)
+            .exact_size((198.0 + (scale.factor() - 1.0) * 140.0).round())
             .frame(egui::Frame::new().inner_margin(12))
             .show_inside(ui, |ui| {
                 ui.label(
@@ -699,7 +703,7 @@ impl FsBrowser {
                         let entry = self.entries[self.rows[row]].clone();
                         let (rect, response) = ui.allocate_exact_size(
                             Vec2::new(ui.available_width(), (30.0 * row_scale).round()),
-                            egui::Sense::click(),
+                            egui::Sense::click_and_drag(),
                         );
                         let selected = self.selected.contains(&entry.path);
                         if selected {
@@ -770,6 +774,14 @@ impl FsBrowser {
                         );
 
                         let response = response.on_hover_text(&entry.name);
+                        if response.is_pointer_button_down_on()
+                            && ctx.input(|input| input.pointer.primary_down())
+                            && self.drag_origin.is_none()
+                        {
+                            self.drag_origin = ctx
+                                .input(|input| input.pointer.press_origin())
+                                .map(|p| (row, p));
+                        }
                         if response.clicked() {
                             self.select_row(row, ctx.input(|input| input.modifiers));
                         }
@@ -858,6 +870,43 @@ impl FsBrowser {
                     }
                 },
             );
+
+        if let Some((drag_row, origin)) = self.drag_origin {
+            if !ctx.input(|input| input.pointer.primary_down()) {
+                self.drag_origin = None;
+            } else if let Some(pos) = ctx.input(|input| input.pointer.interact_pos()) {
+                if chrome::should_start_drag(origin, pos) {
+                    self.drag_origin = None;
+                    if let Some(&entry_idx) = self.rows.get(drag_row) {
+                        let entry = &self.entries[entry_idx];
+                        if !self.selected.contains(&entry.path) {
+                            self.select_row(drag_row, egui::Modifiers::NONE);
+                        }
+                        let paths = self.selected_paths();
+                        if !paths.is_empty() {
+                            action = Some(FsAction::Drag(paths));
+                        }
+                    }
+                } else if origin.distance(pos) >= 3.0
+                    && let Some(&entry_idx) = self.rows.get(drag_row)
+                {
+                    let entry = &self.entries[entry_idx];
+                    let icon = if entry.is_dir {
+                        Icon::Folder
+                    } else if entry.is_archive {
+                        Icon::Archive
+                    } else {
+                        Icon::File
+                    };
+                    let count = if self.selected.contains(&entry.path) {
+                        self.selected.len().max(1)
+                    } else {
+                        1
+                    };
+                    chrome::drag_ghost(ctx, pos, icon, &entry.name, count, theme);
+                }
+            }
+        }
 
         action
     }
@@ -1079,8 +1128,8 @@ fn place_button(ui: &mut egui::Ui, icon: Icon, label: &str, active: bool, theme:
         },
     );
     let text_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 28.0, rect.top()),
-        egui::pos2(rect.right() - 6.0, rect.bottom()),
+        egui::pos2(rect.left() + 26.0, rect.top()),
+        egui::pos2(rect.right() - 4.0, rect.bottom()),
     );
     ui.painter()
         .with_clip_rect(ui.clip_rect().intersect(text_rect))

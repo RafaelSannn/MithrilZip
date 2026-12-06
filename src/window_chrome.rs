@@ -19,7 +19,7 @@ use windows_sys::Win32::{
     },
 };
 
-pub(crate) const CAPTION_BUTTON_SIZE: egui::Vec2 = egui::vec2(38.0, 34.0);
+pub(crate) const CAPTION_BUTTON_SIZE: egui::Vec2 = egui::vec2(44.0, 38.0);
 pub(crate) const INSET: f32 = 5.0;
 
 pub(crate) struct WindowChrome {
@@ -189,6 +189,15 @@ fn hit_test(
     if x < 0.0 || x >= width || y < 0.0 || y >= height {
         return None;
     }
+    let point = egui::pos2(x, y);
+    if !blocked && y < header_bottom {
+        if maximize_rect.is_some_and(|rect| rect.contains(point)) {
+            return Some(HTMAXBUTTON);
+        }
+        if interactive_rects.iter().any(|rect| rect.contains(point)) {
+            return None;
+        }
+    }
     if !maximized {
         let horizontal = if x < INSET {
             -1
@@ -215,26 +224,28 @@ fn hit_test(
     if blocked || y >= header_bottom {
         return None;
     }
-    let point = egui::pos2(x, y);
-    if maximize_rect.is_some_and(|rect| rect.contains(point)) {
-        return Some(HTMAXBUTTON);
-    }
-    if interactive_rects.iter().any(|rect| rect.contains(point)) {
-        return None;
-    }
     Some(HTCAPTION)
 }
 
 #[cfg(test)]
 #[test]
 fn caption_and_resize_regions_keep_other_buttons_clickable() {
-    let header_bottom = 58.0;
-    let max_rect = egui::Rect::from_min_size(egui::pos2(970.0, 12.0), CAPTION_BUTTON_SIZE);
+    let header_bottom = 48.0;
+    let max_rect = egui::Rect::from_min_size(
+        egui::pos2(1060.0 - CAPTION_BUTTON_SIZE.x * 2.0, 0.0),
+        CAPTION_BUTTON_SIZE,
+    );
     let interactive = [
-        egui::Rect::from_min_size(egui::pos2(520.0, 12.0), egui::vec2(110.0, 34.0)),
-        egui::Rect::from_min_size(egui::pos2(640.0, 12.0), egui::vec2(86.0, 34.0)),
-        egui::Rect::from_min_size(egui::pos2(932.0, 12.0), CAPTION_BUTTON_SIZE),
-        egui::Rect::from_min_size(egui::pos2(1008.0, 12.0), CAPTION_BUTTON_SIZE),
+        egui::Rect::from_min_size(egui::pos2(180.0, 7.0), egui::vec2(110.0, 34.0)),
+        egui::Rect::from_min_size(egui::pos2(300.0, 7.0), egui::vec2(86.0, 34.0)),
+        egui::Rect::from_min_size(
+            egui::pos2(1060.0 - CAPTION_BUTTON_SIZE.x * 3.0, 0.0),
+            CAPTION_BUTTON_SIZE,
+        ),
+        egui::Rect::from_min_size(
+            egui::pos2(1060.0 - CAPTION_BUTTON_SIZE.x, 0.0),
+            CAPTION_BUTTON_SIZE,
+        ),
     ];
     let region = |x, y, maximized, blocked| {
         hit_test(
@@ -249,16 +260,21 @@ fn caption_and_resize_regions_keep_other_buttons_clickable() {
             blocked,
         )
     };
-    assert_eq!(region(240.0, 26.0, false, false), Some(HTCAPTION));
-    assert_eq!(region(800.0, 26.0, false, false), Some(HTCAPTION));
-    assert_eq!(region(560.0, 26.0, false, false), None);
-    assert_eq!(region(670.0, 26.0, false, false), None);
-    assert_eq!(region(950.0, 26.0, false, false), None);
-    assert_eq!(region(985.0, 26.0, true, false), Some(HTMAXBUTTON));
-    assert_eq!(region(1025.0, 26.0, false, false), None);
-    assert_eq!(region(240.0, 26.0, false, true), None);
+    assert_eq!(region(700.0, 24.0, false, false), Some(HTCAPTION));
+    assert_eq!(region(880.0, 24.0, false, false), Some(HTCAPTION));
+    assert_eq!(region(220.0, 24.0, false, false), None);
+    assert_eq!(region(320.0, 24.0, false, false), None);
+    // Top-right Close button stays clickable flush at the corner in normal and maximized windows.
+    assert_eq!(region(1059.0, 0.0, false, false), None);
+    assert_eq!(region(1059.0, 0.0, true, false), None);
+    assert_eq!(
+        region(max_rect.center().x, 10.0, true, false),
+        Some(HTMAXBUTTON)
+    );
+    assert_eq!(region(700.0, 24.0, false, true), None);
     assert_eq!(region(2.0, 2.0, false, false), Some(HTTOPLEFT));
-    assert_eq!(region(500.0, 2.0, false, false), Some(HTTOP));
+    assert_eq!(region(700.0, 2.0, false, false), Some(HTTOP));
+    assert_eq!(region(1058.0, 200.0, false, false), Some(HTRIGHT));
     assert_eq!(region(1058.0, 672.0, false, false), Some(HTBOTTOMRIGHT));
     assert_eq!(region(1058.0, 672.0, true, false), None);
     assert_eq!(region(400.0, 250.0, false, false), None);

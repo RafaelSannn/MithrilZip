@@ -44,6 +44,15 @@ pub enum Icon {
     Close,
 }
 
+fn snap(painter: &Painter, value: f32) -> f32 {
+    let scale = painter.pixels_per_point().max(0.5);
+    (value * scale).round() / scale
+}
+
+fn snap_pos(painter: &Painter, pos: Pos2) -> Pos2 {
+    pos2(snap(painter, pos.x), snap(painter, pos.y))
+}
+
 impl Icon {
     fn glyph(self) -> &'static str {
         use egui_phosphor::light as glyphs;
@@ -89,11 +98,12 @@ impl Icon {
     }
 
     pub fn paint(self, painter: &Painter, rect: Rect, color: Color32) {
+        let center = snap_pos(painter, rect.center());
         if matches!(self, Self::Open) {
             let scale = rect.size().min_elem() / 16.0;
-            let origin = rect.center() - Vec2::splat(8.0 * scale);
-            let point = |x, y| origin + vec2(x, y) * scale;
-            let stroke = Stroke::new(1.1 * scale, color);
+            let origin = center - Vec2::splat(8.0 * scale);
+            let point = |x, y| snap_pos(painter, origin + vec2(x, y) * scale);
+            let stroke = Stroke::new((1.1 * scale).max(1.0 / painter.pixels_per_point()), color);
             painter.add(Shape::closed_line(
                 vec![
                     point(2.0, 12.8),
@@ -116,10 +126,10 @@ impl Icon {
             return;
         }
         painter.text(
-            rect.center(),
+            center,
             egui::Align2::CENTER_CENTER,
             self.glyph(),
-            egui::FontId::proportional(rect.size().min_elem()),
+            egui::FontId::proportional(snap(painter, rect.size().min_elem())),
             color,
         );
     }
@@ -272,10 +282,25 @@ fn caption_button(
             visuals.widgets.hovered.weak_bg_fill = fade(rgb(0x10b981), 32);
             visuals.widgets.active.weak_bg_fill = fade(rgb(0x10b981), 52);
         }
+        let radius = if close {
+            egui::CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: 6,
+                se: 0,
+            }
+        } else {
+            egui::CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: 6,
+                se: 6,
+            }
+        };
         let mut button = egui::Button::new("")
             .min_size(rect.size())
             .frame_when_inactive(native.0 || native.1)
-            .corner_radius(6);
+            .corner_radius(radius);
         if native.1 {
             button = button.fill(ui.visuals().widgets.active.weak_bg_fill);
         } else if native.0 {
@@ -900,9 +925,9 @@ fn rounded_edge(rect: Rect, radius: f32) -> impl Iterator<Item = (Pos2, Vec2)> {
         .into_iter()
         .enumerate()
         .flat_map(move |(quarter, center)| {
-            (0..=8).map(move |step| {
+            (0..=16).map(move |step| {
                 let angle =
-                    (quarter as f32 - 1.0 + step as f32 / 8.0) * std::f32::consts::FRAC_PI_2;
+                    (quarter as f32 - 1.0 + step as f32 / 16.0) * std::f32::consts::FRAC_PI_2;
                 let normal = vec2(angle.cos(), angle.sin());
                 (center + normal * radius, normal)
             })
@@ -917,12 +942,12 @@ fn glass_rim(painter: &Painter, rect: Rect, radius: u8, color: Color32, peak: u8
         let top = (1.0 - (point.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
         let diagonal = ((normal.x + normal.y).abs() * std::f32::consts::FRAC_1_SQRT_2).powi(4);
         let intensity = (0.24 + 0.45 * top + 0.54 * diagonal).min(1.0);
-        mesh.colored_vertex(point + normal * (pixel * 0.15), Color32::TRANSPARENT);
+        mesh.colored_vertex(point + normal * (pixel * 0.25), Color32::TRANSPARENT);
         mesh.colored_vertex(
-            point - normal * (pixel * 0.45),
+            point - normal * (pixel * 0.6),
             fade(color, (f32::from(peak) * intensity) as u8),
         );
-        mesh.colored_vertex(point - normal * (pixel * 1.4), Color32::TRANSPARENT);
+        mesh.colored_vertex(point - normal * (pixel * 1.55), Color32::TRANSPARENT);
     }
     let count = mesh.vertices.len() as u32;
     for a in (0..count).step_by(3) {
@@ -964,6 +989,68 @@ pub fn brand(ui: &mut Ui, size: f32) {
         egui::StrokeKind::Inside,
     );
     Icon::Brand.paint(ui.painter(), rect.shrink(size * 0.19), theme.link_color());
+}
+
+pub(crate) fn drag_threshold() -> f32 {
+    #[cfg(windows)]
+    {
+        crate::clipboard::drag_threshold()
+    }
+    #[cfg(not(windows))]
+    {
+        6.0
+    }
+}
+
+pub(crate) fn should_start_drag(origin: Pos2, current: Pos2) -> bool {
+    let threshold = drag_threshold();
+    origin.distance_sq(current) >= threshold * threshold
+}
+
+pub(crate) fn drag_ghost(
+    ctx: &egui::Context,
+    pos: Pos2,
+    icon: Icon,
+    label: &str,
+    count: usize,
+    theme: Theme,
+) {
+    let progress = ctx.animate_bool_with_time(Id::new("drag-ghost-scale"), true, 0.12);
+    let offset = vec2(14.0, 14.0) + vec2(0.0, (1.0 - progress) * 4.0);
+    let text = if count > 1 {
+        format!("{count} · {label}")
+    } else {
+        label.to_owned()
+    };
+    egui::Area::new(Id::new("drag-ghost-badge"))
+        .order(egui::Order::Tooltip)
+        .interactable(false)
+        .fixed_pos(pos + offset)
+        .show(ctx, |ui| {
+            let slot = ui.painter().add(Shape::Noop);
+            let inner = egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                        icon.paint(ui.painter(), icon_rect, ui.visuals().hyperlink_color);
+                        ui.add(
+                            egui::Label::new(RichText::new(text).strong())
+                                .truncate()
+                                .selectable(false),
+                        );
+                    });
+                });
+            let shape = surface_shape(
+                ui.painter(),
+                inner.response.rect,
+                12,
+                theme,
+                Surface::Overlay,
+            );
+            ui.painter().set(slot, shape);
+        });
 }
 
 fn fade(color: Color32, alpha: u8) -> Color32 {
@@ -1053,8 +1140,7 @@ mod tests {
                     let max_rect = maximize.expect("maximize rect should be reported");
                     let action_btn =
                         action(ui, Icon::Open, "Abrir arquivo", true, ButtonStyle::Primary);
-                    assert_eq!(max_rect.height(), action_btn.rect.height());
-                    assert_eq!(max_rect.center().y, action_btn.rect.center().y);
+                    assert!(max_rect.height() >= action_btn.rect.height());
                     assert!(max_rect.left() > non_max[0].left());
                     assert!(non_max[1].left() > max_rect.left());
                 });

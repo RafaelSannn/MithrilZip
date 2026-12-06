@@ -677,6 +677,7 @@ struct Desktop {
     sheet: Option<Sheet>,
     status: String,
     output: Option<PathBuf>,
+    archive_drag: Option<(usize, egui::Pos2)>,
     #[cfg(windows)]
     clipboard: Option<crate::clipboard::Clipboard>,
     #[cfg(windows)]
@@ -712,6 +713,7 @@ impl Desktop {
             sheet: None,
             status: lang.text("Pronto", "Ready", "Listo").into(),
             output: None,
+            archive_drag: None,
             #[cfg(windows)]
             clipboard: None,
             #[cfg(windows)]
@@ -1411,6 +1413,28 @@ impl Desktop {
                     self.error(error);
                 }
             }
+            FsAction::Drag(paths) => {
+                #[cfg(windows)]
+                if !paths.is_empty() {
+                    let first = &paths[0];
+                    let label = file_name(first);
+                    match crate::clipboard::drag_local(
+                        &paths,
+                        &label,
+                        first.is_dir(),
+                        is_archive_path(first),
+                        self.theme,
+                    ) {
+                        Ok(true) => {
+                            let _ = self.fs_browser.reload();
+                        }
+                        Ok(false) => {}
+                        Err(error) => self.error(error),
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = paths;
+            }
         }
     }
 
@@ -1424,14 +1448,17 @@ impl Desktop {
         let has_updater = idle && self.updater.is_some();
         #[cfg(not(windows))]
         let has_updater = false;
-        let width = ui.available_width();
-        let compact = width < if has_updater { 1120.0 } else { 1020.0 };
+        let header_rect = ui.available_rect_before_wrap();
+        let (bar_rect, _) =
+            ui.allocate_exact_size(Vec2::new(header_rect.width(), 48.0), egui::Sense::hover());
+        let width = bar_rect.width();
+        let compact = width < if has_updater { 1220.0 } else { 1120.0 };
         let utility = if compact {
             ButtonStyle::Compact
         } else {
             ButtonStyle::Plain
         };
-        let create_style = if width < 900.0 {
+        let create_style = if width < 960.0 {
             ButtonStyle::Compact
         } else {
             ButtonStyle::Plain
@@ -1447,17 +1474,22 @@ impl Desktop {
             .map(|archive| file_name(&archive.path))
             .unwrap_or_else(|| file_name(self.fs_browser.current_dir()));
 
-        ui.horizontal(|ui| {
-            brand(ui, 32.0);
-            ui.label(
-                RichText::new("MithrilZip")
-                    .size(19.0)
-                    .strong()
-                    .color(ui.visuals().hyperlink_color),
+        #[cfg(windows)]
+        let controls_left = {
+            let controls_w = crate::window_chrome::CAPTION_BUTTON_SIZE.x * 3.0;
+            let controls_rect = egui::Rect::from_min_max(
+                egui::pos2(bar_rect.right() - controls_w, bar_rect.top()),
+                egui::pos2(
+                    bar_rect.right(),
+                    bar_rect.top() + crate::window_chrome::CAPTION_BUTTON_SIZE.y,
+                ),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                #[cfg(windows)]
-                {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(controls_rect)
+                    .layout(egui::Layout::left_to_right(egui::Align::Min)),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
                     let (controls, maximize) = chrome::window_controls(
                         ui,
                         self.lang,
@@ -1467,100 +1499,58 @@ impl Desktop {
                     );
                     interactive.extend(controls);
                     maximize_rect = maximize;
-                    ui.add_space(6.0);
-                }
-                let open_btn = chrome::action(
-                    ui,
-                    Icon::Open,
-                    self.text("Abrir arquivo", "Open archive", "Abrir archivo"),
-                    idle,
-                    ButtonStyle::Primary,
-                )
-                .on_hover_text("Ctrl+O");
-                interactive.push(open_btn.rect);
-                if open_btn.clicked() {
-                    self.choose_archive(ctx);
-                }
+                },
+            );
+            controls_rect.left()
+        };
+        #[cfg(not(windows))]
+        let controls_left = bar_rect.right() - 16.0;
 
-                let create_btn = chrome::action(
-                    ui,
-                    Icon::New,
-                    self.text("Criar arquivo", "Create archive", "Crear archivo"),
-                    idle,
-                    create_style,
-                )
-                .on_hover_text("Ctrl+N");
-                interactive.push(create_btn.rect);
-                if create_btn.clicked() {
-                    let paths = if self.archive.is_none() {
-                        self.fs_browser.selected_paths()
-                    } else {
-                        Vec::new()
-                    };
-                    self.sheet = Some(Sheet::Sources(Sources::new(paths, false)));
-                }
-
-                let batch_label = self.text("Extrair em lote", "Batch extract", "Extraer en lote");
-                let batch_btn = chrome::action(ui, Icon::Stack, batch_label, idle, utility);
-                interactive.push(batch_btn.rect);
-                if batch_btn.clicked() {
-                    let selected_archives = if self.archive.is_none() {
-                        self.fs_browser.selected_archives()
-                    } else {
-                        Vec::new()
-                    };
-                    if selected_archives.len() >= 2 {
-                        self.sheet = Some(Sheet::Batch(BatchRequest::new(selected_archives)));
-                    } else if let Some(paths) =
-                        rfd::FileDialog::new().set_title(batch_label).pick_files()
-                    {
-                        self.sheet = Some(Sheet::Batch(BatchRequest::new(paths)));
-                    }
-                }
-
-                let previous = self.language_preference;
-                let automatic = self.text("Do sistema", "System language", "Del sistema");
-                let language = chrome::action(
-                    ui,
-                    Icon::Globe,
-                    self.lang.code(),
-                    idle,
-                    ButtonStyle::Dropdown,
-                )
-                .on_hover_text(self.text("Idioma", "Language", "Idioma"));
-                interactive.push(language.rect);
-                chrome::popup(ui, &language, |ui| {
-                    ui.set_min_width(148.0);
-                    if chrome::menu_option(ui, self.language_preference.is_none(), automatic)
-                        .clicked()
-                    {
-                        self.language_preference = None;
-                        ui.close();
-                    }
-                    for lang in Lang::ALL {
-                        if chrome::menu_option(
-                            ui,
-                            self.language_preference == Some(lang),
-                            lang.name(),
+        let content_rect = egui::Rect::from_min_max(
+            egui::pos2(bar_rect.left() + 16.0, bar_rect.top()),
+            egui::pos2(
+                (controls_left - 12.0).max(bar_rect.left() + 16.0),
+                bar_rect.bottom(),
+            ),
+        );
+        let actions_reserve = if compact {
+            if has_updater { 515.0 } else { 475.0 }
+        } else if has_updater {
+            760.0
+        } else {
+            630.0
+        };
+        let mut last_right = content_rect.left();
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(content_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                ui.set_clip_rect(content_rect.intersect(ui.clip_rect()));
+                brand(ui, 32.0);
+                ui.label(
+                    RichText::new("MithrilZip")
+                        .size(19.0)
+                        .strong()
+                        .color(ui.visuals().hyperlink_color),
+                );
+                let context_max =
+                    (content_rect.right() - ui.cursor().left() - actions_reserve).clamp(0.0, 175.0);
+                if !context_title.is_empty() && context_max >= 56.0 {
+                    ui.label(RichText::new("·").color(ui.visuals().weak_text_color()));
+                    let title_width = (context_max - 16.0).max(24.0);
+                    ui.add_sized(
+                        [title_width, 24.0],
+                        egui::Label::new(
+                            RichText::new(context_title)
+                                .size(13.0)
+                                .color(ui.visuals().weak_text_color()),
                         )
-                        .clicked()
-                        {
-                            self.language_preference = Some(lang);
-                            ui.close();
-                        }
-                    }
-                });
-                if self.language_preference != previous {
-                    self.lang = self.language_preference.unwrap_or_else(Lang::system);
-                    Lang::save_preference(self.language_preference);
-                    self.status = self.text("Pronto", "Ready", "Listo").into();
+                        .truncate()
+                        .selectable(false),
+                    );
                 }
-
-                #[cfg(windows)]
-                if idle && let Some(updater) = &mut self.updater {
-                    let update_btn = updater.ui(ui, ctx, self.lang, utility);
-                    interactive.push(update_btn.rect);
-                }
+                ui.add_space(6.0);
 
                 let settings = chrome::action(
                     ui,
@@ -1629,44 +1619,123 @@ impl Desktop {
                     }
                 });
 
-                let free = ui.available_rect_before_wrap();
-                if !context_title.is_empty() && free.width() >= 56.0 {
-                    ui.scope_builder(
-                        egui::UiBuilder::new()
-                            .max_rect(free)
-                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                        |ui| {
-                            ui.set_clip_rect(free.intersect(ui.clip_rect()));
-                            ui.label(RichText::new("·").color(ui.visuals().weak_text_color()));
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(context_title)
-                                        .size(13.0)
-                                        .color(ui.visuals().weak_text_color()),
-                                )
-                                .truncate()
-                                .selectable(false),
-                            );
-                        },
-                    );
-                }
                 #[cfg(windows)]
-                if self.window_chrome.is_none() && free.width() > 8.0 {
-                    let drag = ui.interact(
-                        free,
-                        ui.id().with("header-drag-fallback"),
-                        egui::Sense::click_and_drag(),
-                    );
-                    if drag.double_clicked() {
-                        let maximized =
-                            ui.input(|input| input.viewport().maximized.unwrap_or(false));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                    } else if drag.drag_started() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                if idle && let Some(updater) = &mut self.updater {
+                    let update_btn = updater.ui(ui, ctx, self.lang, utility);
+                    interactive.push(update_btn.rect);
+                }
+
+                let previous = self.language_preference;
+                let automatic = self.text("Do sistema", "System language", "Del sistema");
+                let language = chrome::action(
+                    ui,
+                    Icon::Globe,
+                    self.lang.code(),
+                    idle,
+                    ButtonStyle::Dropdown,
+                )
+                .on_hover_text(self.text("Idioma", "Language", "Idioma"));
+                interactive.push(language.rect);
+                chrome::popup(ui, &language, |ui| {
+                    ui.set_min_width(148.0);
+                    if chrome::menu_option(ui, self.language_preference.is_none(), automatic)
+                        .clicked()
+                    {
+                        self.language_preference = None;
+                        ui.close();
+                    }
+                    for lang in Lang::ALL {
+                        if chrome::menu_option(
+                            ui,
+                            self.language_preference == Some(lang),
+                            lang.name(),
+                        )
+                        .clicked()
+                        {
+                            self.language_preference = Some(lang);
+                            ui.close();
+                        }
+                    }
+                });
+                if self.language_preference != previous {
+                    self.lang = self.language_preference.unwrap_or_else(Lang::system);
+                    Lang::save_preference(self.language_preference);
+                    self.status = self.text("Pronto", "Ready", "Listo").into();
+                }
+
+                let batch_label = self.text("Extrair em lote", "Batch extract", "Extraer en lote");
+                let batch_btn = chrome::action(ui, Icon::Stack, batch_label, idle, utility);
+                interactive.push(batch_btn.rect);
+                if batch_btn.clicked() {
+                    let selected_archives = if self.archive.is_none() {
+                        self.fs_browser.selected_archives()
+                    } else {
+                        Vec::new()
+                    };
+                    if selected_archives.len() >= 2 {
+                        self.sheet = Some(Sheet::Batch(BatchRequest::new(selected_archives)));
+                    } else if let Some(paths) =
+                        rfd::FileDialog::new().set_title(batch_label).pick_files()
+                    {
+                        self.sheet = Some(Sheet::Batch(BatchRequest::new(paths)));
                     }
                 }
-            });
-        });
+
+                let create_btn = chrome::action(
+                    ui,
+                    Icon::New,
+                    self.text("Criar arquivo", "Create archive", "Crear archivo"),
+                    idle,
+                    create_style,
+                )
+                .on_hover_text("Ctrl+N");
+                interactive.push(create_btn.rect);
+                if create_btn.clicked() {
+                    let paths = if self.archive.is_none() {
+                        self.fs_browser.selected_paths()
+                    } else {
+                        Vec::new()
+                    };
+                    self.sheet = Some(Sheet::Sources(Sources::new(paths, false)));
+                }
+
+                let open_btn = chrome::action(
+                    ui,
+                    Icon::Open,
+                    self.text("Abrir arquivo", "Open archive", "Abrir archivo"),
+                    idle,
+                    ButtonStyle::Primary,
+                )
+                .on_hover_text("Ctrl+O");
+                interactive.push(open_btn.rect);
+                if open_btn.clicked() {
+                    self.choose_archive(ctx);
+                }
+                last_right = open_btn.rect.right();
+            },
+        );
+
+        let drag_rect = egui::Rect::from_min_max(
+            egui::pos2(last_right.max(content_rect.left()), bar_rect.top()),
+            egui::pos2(controls_left, bar_rect.bottom()),
+        );
+        #[cfg(windows)]
+        if self.window_chrome.is_none() && drag_rect.width() > 8.0 {
+            let drag = ui.interact(
+                drag_rect,
+                ui.id().with("header-drag-fallback"),
+                egui::Sense::click_and_drag(),
+            );
+            if drag.double_clicked() {
+                let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            } else if drag.drag_started() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = drag_rect;
+
         (maximize_rect, interactive)
     }
 
@@ -2005,7 +2074,7 @@ impl Desktop {
                         let entry = &archive.entries[id];
                         let (rect, response) = ui.allocate_exact_size(
                             Vec2::new(ui.available_width(), (30.0 * row_scale).round()),
-                            egui::Sense::click(),
+                            egui::Sense::click_and_drag(),
                         );
                         let selected = self.selected.contains(&id);
                         if selected {
@@ -2076,6 +2145,14 @@ impl Desktop {
                             entry.encrypted,
                         );
                         let response = response.on_hover_text(entry.name());
+                        if response.is_pointer_button_down_on()
+                            && ctx.input(|input| input.pointer.primary_down())
+                            && self.archive_drag.is_none()
+                        {
+                            self.archive_drag = ctx
+                                .input(|input| input.pointer.press_origin())
+                                .map(|p| (row, p));
+                        }
                         if response.clicked() {
                             self.select(row, ctx.input(|input| input.modifiers));
                         }
@@ -2132,6 +2209,66 @@ impl Desktop {
                     }
                 },
             );
+        if let Some((drag_row, origin)) = self.archive_drag {
+            if !ctx.input(|input| input.pointer.primary_down()) {
+                self.archive_drag = None;
+            } else if let Some(pos) = ctx.input(|input| input.pointer.interact_pos()) {
+                if chrome::should_start_drag(origin, pos) {
+                    self.archive_drag = None;
+                    if let Some(&id) = self.rows.get(drag_row) {
+                        if !self.selected.contains(&id) {
+                            self.select(drag_row, egui::Modifiers::NONE);
+                        }
+                        #[cfg(windows)]
+                        if !self.selected.is_empty()
+                            && let Some(archive_arc) = self.archive.clone()
+                        {
+                            let ids: Vec<usize> = self.selected.iter().copied().collect();
+                            let entry = &archive.entries[ids[0]];
+                            let label = entry.name().to_owned();
+                            let is_dir = entry.directory;
+                            let count = ids.len();
+                            let result = Engine::discover().and_then(|engine| {
+                                let selection = crate::clipboard::Selection::new(
+                                    engine,
+                                    archive_arc,
+                                    ids,
+                                    &self.folder,
+                                    self.password.clone(),
+                                )?;
+                                crate::clipboard::drag_archive(
+                                    selection,
+                                    &label,
+                                    count,
+                                    is_dir,
+                                    is_archive_path(Path::new(&label)),
+                                    self.theme,
+                                    self.lang,
+                                )
+                            });
+                            if let Err(error) = result {
+                                self.error(error);
+                            }
+                        }
+                    }
+                } else if origin.distance(pos) >= 3.0
+                    && let Some(&id) = self.rows.get(drag_row)
+                {
+                    let entry = &archive.entries[id];
+                    let icon = if entry.directory {
+                        Icon::Folder
+                    } else {
+                        Icon::File
+                    };
+                    let count = if self.selected.contains(&id) {
+                        self.selected.len().max(1)
+                    } else {
+                        1
+                    };
+                    chrome::drag_ghost(ctx, pos, icon, entry.name(), count, self.theme);
+                }
+            }
+        }
         if let Some(action) = action {
             self.row_action(ctx, action);
         }
@@ -2932,6 +3069,7 @@ impl eframe::App for Desktop {
     }
     #[cfg(windows)]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.clipboard = None;
         if let Some(running) = &self.running {
             running.stop.store(true, Ordering::Relaxed);
         } else if let Some(updater) = &mut self.updater {
@@ -2988,7 +3126,7 @@ impl eframe::App for Desktop {
         let header_slot = ui.painter().add(egui::Shape::Noop);
         let header = egui::Panel::top("header")
             .show_separator_line(false)
-            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 10)))
+            .frame(egui::Frame::new().inner_margin(egui::Margin::ZERO))
             .show_inside(ui, |ui| self.header(ui, &ctx));
         ui.painter().set(
             header_slot,
@@ -3306,15 +3444,14 @@ mod tests {
             let output = ctx.run_ui(screen, |ui| {
                 egui::Panel::top("header")
                     .show_separator_line(false)
-                    .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 10)))
+                    .frame(egui::Frame::new().inner_margin(egui::Margin::ZERO))
                     .show_inside(ui, |ui| {
                         header_result = Some(desktop.header(ui, &ctx));
                     });
             });
             let (maximize, interactive) = header_result.unwrap();
-            let leftmost_button_x = interactive
-                .into_iter()
-                .chain(maximize)
+            let first_action_left = interactive
+                .iter()
                 .map(|r| r.left())
                 .fold(f32::INFINITY, f32::min);
             // Every text glyph painted in the header left section must stay strictly left of all buttons.
@@ -3330,11 +3467,26 @@ mod tests {
                                 .clip_rect
                                 .right()
                                 .min(shape.visual_bounding_rect().right())
-                                <= leftmost_button_x + 1.0,
-                            "Header text '{text}' overlapped button at width {width}: right={} vs button={leftmost_button_x}",
+                                <= first_action_left + 1.0,
+                            "Header text '{text}' overlapped button at width {width}: right={} vs button={first_action_left}",
                             shape.visual_bounding_rect().right()
                         );
                     }
+                }
+            }
+            if width >= 1060.0 {
+                // Verify generous drag zone between left-clustered actions and right window controls.
+                let actions_right = interactive
+                    .iter()
+                    .filter(|r| maximize.is_none_or(|m| r.right() < m.left() - 60.0))
+                    .map(|r| r.right())
+                    .fold(0.0_f32, f32::max);
+                if let Some(max_rect) = maximize {
+                    assert!(
+                        max_rect.left() - actions_right >= 60.0,
+                        "Expected drag room at width {width}: actions_right={actions_right}, controls_left={}",
+                        max_rect.left()
+                    );
                 }
             }
         }
