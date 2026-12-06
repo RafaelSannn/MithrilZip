@@ -125,6 +125,27 @@ impl Archive {
         self.folders.contains_key(folder)
     }
 
+    /// Smart extraction avoids creating a duplicate wrapper folder (`Game/Game`) when the archive
+    /// already has a single root entry, and wraps multi-item roots in a dedicated subfolder.
+    pub fn smart_needs_subfolder(&self) -> bool {
+        self.children("").len() > 1
+    }
+
+    /// Returns direct children of `folder` when `query` is empty, or recursively searches
+    /// every entry in the archive by relative path when `query` is non-empty.
+    pub fn filter_entries(&self, folder: &str, query: &str) -> Vec<usize> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return self.children(folder).to_vec();
+        }
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.path.to_lowercase().contains(&needle))
+            .map(|(id, _)| id)
+            .collect()
+    }
+
     #[cfg(all(windows, feature = "desktop"))]
     pub fn clipboard_entries<'a>(
         &'a self,
@@ -507,6 +528,20 @@ impl Engine {
             }
         }
 
+        let zone_identifier = read_zone_identifier(&archive.path);
+        let motw_targets: Vec<PathBuf> = if zone_identifier.is_some() {
+            expected
+                .iter()
+                .filter_map(|(rel, entry)| {
+                    entry
+                        .filter(|e| !e.directory)
+                        .and_then(|_| safe_path(destination, rel).ok())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
         if !names.is_empty() {
             let stage = temporary(None)?;
             let list = write_list(stage.path(), names.into_iter())?;
@@ -522,6 +557,12 @@ impl Engine {
         check(cancel)?;
         archive.check()?;
         verify(destination, expected)?;
+        if let Some(zone_data) = zone_identifier.as_deref() {
+            for target in &motw_targets {
+                check(cancel)?;
+                write_zone_identifier(target, zone_data);
+            }
+        }
         roots
             .iter()
             .map(|id| safe_path(destination, &archive.entries[*id].path))
@@ -1580,6 +1621,65 @@ fn windows_move(source: &Path, target: &Path, replace: bool) -> io::Result<()> {
     }
 }
 
+#[cfg(windows)]
+fn zone_identifier_stream_path(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(":Zone.Identifier");
+    PathBuf::from(os)
+}
+
+#[cfg(windows)]
+pub fn read_zone_identifier(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    const MAX_ZONE_BYTES: u64 = 64 * 1024;
+    let stream_path = zone_identifier_stream_path(path);
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(stream_path)
+        .ok()?;
+    let mut buf = Vec::new();
+    file.take(MAX_ZONE_BYTES).read_to_end(&mut buf).ok()?;
+    (!buf.is_empty()).then_some(buf)
+}
+
+#[cfg(not(windows))]
+pub fn read_zone_identifier(_path: &Path) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(windows)]
+pub fn write_zone_identifier(path: &Path, data: &[u8]) {
+    use std::io::Write as _;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    if data.is_empty() {
+        return;
+    }
+    let stream_path = zone_identifier_stream_path(path);
+    // Best-effort: volumes without ADS support (FAT32/exFAT) or read-only files fail silently.
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(stream_path)
+    {
+        let _ = file.write_all(data);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn write_zone_identifier(_path: &Path, _data: &[u8]) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1661,5 +1761,140 @@ mod tests {
         // Immediately delete the extracted directory tree to confirm zero lingering handles.
         fs::remove_dir_all(&target).unwrap();
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn recursive_filter_and_smart_extract_decision() {
+        let Ok(engine) = Engine::discover() else {
+            return;
+        };
+        let work = temporary(None).unwrap();
+        let stop = AtomicBool::new(false);
+
+        // Archive 1: single root directory with nested files (smart extract -> NO extra subfolder).
+        let single_root = work.path().join("SkyrimMod");
+        let plugins = single_root.join("Data").join("SKSE").join("Plugins");
+        fs::create_dir_all(&plugins).unwrap();
+        fs::write(plugins.join("mod.ini"), b"[General]\nEnabled=1\n").unwrap();
+        fs::write(single_root.join("readme.txt"), b"docs").unwrap();
+        let single_zip = work.path().join("single.zip");
+        engine
+            .create(
+                &single_zip,
+                std::slice::from_ref(&single_root),
+                CreateOptions {
+                    format: FORMATS[0],
+                    level: 1,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+        let opened_single = engine.open(&single_zip, None, &stop).unwrap();
+        assert!(!opened_single.smart_needs_subfolder());
+
+        // Recursive filter finds nested mod.ini from archive root or any subfolder.
+        let found = opened_single.filter_entries("", "mod.ini");
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            opened_single.entries[found[0]].path,
+            "SkyrimMod/Data/SKSE/Plugins/mod.ini"
+        );
+        // Clearing the filter restores direct children of the current folder.
+        let restored = opened_single.filter_entries("SkyrimMod", "");
+        let names: Vec<&str> = restored
+            .iter()
+            .map(|&id| opened_single.entries[id].name())
+            .collect();
+        assert!(names.contains(&"Data"));
+        assert!(names.contains(&"readme.txt"));
+        assert!(!names.contains(&"mod.ini"));
+
+        // Archive 2: multiple loose items at root (smart extract -> creates subfolder).
+        let loose_a = work.path().join("a.txt");
+        let loose_b = work.path().join("b.txt");
+        fs::write(&loose_a, b"a").unwrap();
+        fs::write(&loose_b, b"b").unwrap();
+        let multi_zip = work.path().join("multi.zip");
+        engine
+            .create(
+                &multi_zip,
+                &[loose_a, loose_b],
+                CreateOptions {
+                    format: FORMATS[0],
+                    level: 1,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+        let opened_multi = engine.open(&multi_zip, None, &stop).unwrap();
+        assert!(opened_multi.smart_needs_subfolder());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn zone_identifier_propagates_to_extracted_files_without_leaking_handles() {
+        let Ok(engine) = Engine::discover() else {
+            return;
+        };
+        let work = temporary(None).unwrap();
+        let stop = AtomicBool::new(false);
+        let root_dir = work.path().join("Payload");
+        fs::create_dir_all(&root_dir).unwrap();
+        fs::write(root_dir.join("setup.txt"), b"downloaded content").unwrap();
+
+        let zip = work.path().join("downloaded.zip");
+        engine
+            .create(
+                &zip,
+                std::slice::from_ref(&root_dir),
+                CreateOptions {
+                    format: FORMATS[0],
+                    level: 1,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+
+        // 1. Archive WITHOUT Zone.Identifier extracts cleanly with no error.
+        let clean_archive = engine.open(&zip, None, &stop).unwrap();
+        let clean_out = temporary(Some(work.path())).unwrap();
+        engine
+            .extract(&clean_archive, clean_out.path(), None, None, &stop)
+            .unwrap();
+        assert!(
+            read_zone_identifier(&clean_out.path().join("Payload").join("setup.txt")).is_none()
+        );
+
+        // 2. Attach Mark-of-the-Web (ZoneId=3) to the archive and re-extract.
+        let motw = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        write_zone_identifier(&zip, motw);
+        if read_zone_identifier(&zip).is_none() {
+            // Skip assertion only if temp volume doesn't support NTFS ADS (e.g. FAT32/exFAT).
+            return;
+        }
+        let marked_archive = engine.open(&zip, None, &stop).unwrap();
+        let marked_out = work.path().join("marked-out");
+        fs::create_dir_all(&marked_out).unwrap();
+        engine
+            .extract(&marked_archive, &marked_out, None, None, &stop)
+            .unwrap();
+
+        let extracted_file = marked_out.join("Payload").join("setup.txt");
+        let extracted_dir = marked_out.join("Payload");
+        assert_eq!(
+            read_zone_identifier(&extracted_file).as_deref(),
+            Some(motw.as_slice())
+        );
+        assert!(read_zone_identifier(&extracted_dir).is_none());
+
+        // Immediate deletion succeeds with zero open handles left behind.
+        fs::remove_dir_all(&marked_out).unwrap();
+        assert!(!marked_out.exists());
     }
 }

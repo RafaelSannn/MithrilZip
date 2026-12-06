@@ -473,7 +473,7 @@ pub(crate) fn backdrop_colors(theme: Theme, acrylic: bool) -> [Color32; 2] {
 
 pub(crate) fn header_sheen(theme: Theme) -> (Color32, u8) {
     let p = theme.palette();
-    if theme == Theme::Light {
+    if theme.is_light_mode() {
         (mix(rgb(p.top), rgb(p.accent), 0.08), 140)
     } else {
         let base_top = mix(rgb(p.card), rgb(p.top), 0.5);

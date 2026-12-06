@@ -381,6 +381,7 @@ enum Task {
         ids: Option<Vec<usize>>,
         to: PathBuf,
         folder: bool,
+        post: PostExtractOptions,
     },
     BatchItem {
         source: PathBuf,
@@ -537,6 +538,7 @@ impl Task {
                 ids,
                 to,
                 folder,
+                post,
             } => {
                 let engine = engine.with_extract_progress(progress);
                 let stage = archive::temporary(if *folder {
@@ -582,6 +584,8 @@ impl Task {
                         _stage: stage,
                         items,
                         output_folder: to.clone(),
+                        archive_path: archive.path.clone(),
+                        post: *post,
                         policy: None,
                         moved_any: false,
                     }));
@@ -592,7 +596,11 @@ impl Task {
                     let sources: Vec<PathBuf> = items.into_iter().map(|item| item.source).collect();
                     platform::publish(&sources, to)?;
                 }
-                Ok(Answer::Extracted(to.clone()))
+                Ok(Answer::Extracted {
+                    folder: to.clone(),
+                    archive_path: archive.path.clone(),
+                    post: *post,
+                })
             }
         }
     }
@@ -612,10 +620,26 @@ struct PendingItem {
     is_dir: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PostExtractOptions {
+    open_destination: bool,
+    trash_archive: bool,
+}
+
+struct ExtractDialog {
+    archive: Arc<Archive>,
+    ids: Option<Vec<usize>>,
+    destination: PathBuf,
+    smart_subfolder: bool,
+    post: PostExtractOptions,
+}
+
 struct PendingPublish {
     _stage: TempDir,
     items: VecDeque<PendingItem>,
     output_folder: PathBuf,
+    archive_path: PathBuf,
+    post: PostExtractOptions,
     policy: Option<ConflictPolicy>,
     moved_any: bool,
 }
@@ -696,7 +720,11 @@ enum Answer {
     Opened(Archive),
     Tested,
     Hash(String),
-    Extracted(PathBuf),
+    Extracted {
+        folder: PathBuf,
+        archive_path: PathBuf,
+        post: PostExtractOptions,
+    },
     StagedPublish(PendingPublish),
     BatchItem(batch::Extraction),
     BatchPair([Result<batch::Extraction>; 2]),
@@ -885,6 +913,7 @@ enum Sheet {
     About,
     Associations(AssociationsDialog),
     Sources(Sources),
+    ExtractOptions(ExtractDialog),
     Batch(BatchRequest),
     BatchReport(BatchQueue),
     Password {
@@ -1490,8 +1519,12 @@ impl Desktop {
                     import_failed: false,
                 });
             }
-            Answer::Extracted(folder) => {
-                self.output = Some(folder);
+            Answer::Extracted {
+                folder,
+                archive_path,
+                post,
+            } => {
+                self.output = Some(folder.clone());
                 let _ = self.fs_browser.reload();
                 self.status = self
                     .text(
@@ -1500,9 +1533,10 @@ impl Desktop {
                         "Extracción completada",
                     )
                     .into();
+                self.apply_post_extract(ctx, &folder, &archive_path, post);
             }
             Answer::StagedPublish(pending) => {
-                self.advance_pending_publish(pending);
+                self.advance_pending_publish(ctx, pending);
             }
             #[cfg(windows)]
             Answer::Clipboard(selection) => {
@@ -1540,7 +1574,44 @@ impl Desktop {
         }
     }
 
-    fn advance_pending_publish(&mut self, mut pending: PendingPublish) {
+    fn apply_post_extract(
+        &mut self,
+        ctx: &egui::Context,
+        destination: &Path,
+        archive_path: &Path,
+        post: PostExtractOptions,
+    ) {
+        if post.open_destination {
+            let _ = platform::open(destination);
+        }
+        if post.trash_archive {
+            self.clear_clipboard_for_paths(&[archive_path.to_path_buf()]);
+            let was_open = self
+                .archive
+                .as_ref()
+                .is_some_and(|open| open.path == archive_path);
+            if was_open {
+                self.archive = None;
+                self.password = None;
+                self.folder.clear();
+                self.filter.clear();
+                self.rows.clear();
+                self.selected.clear();
+                self.anchor = None;
+                self.archive_drag = None;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Title("MithrilZip".into()));
+                self.fs_browser.return_to_existing_parent(archive_path);
+            }
+            match platform::move_to_recycle_bin(archive_path) {
+                Ok(()) => {
+                    let _ = self.fs_browser.reload();
+                }
+                Err(err) => self.error(err),
+            }
+        }
+    }
+
+    fn advance_pending_publish(&mut self, ctx: &egui::Context, mut pending: PendingPublish) {
         while let Some(item) = pending.items.pop_front() {
             let target = item.destination_dir.join(&item.original_name);
             let exists = std::fs::symlink_metadata(&target).is_ok();
@@ -1586,7 +1657,10 @@ impl Desktop {
         }
         let _ = self.fs_browser.reload();
         if pending.moved_any {
-            self.output = Some(pending.output_folder);
+            let output_folder = pending.output_folder.clone();
+            let archive_path = pending.archive_path.clone();
+            let post = pending.post;
+            self.output = Some(output_folder.clone());
             self.status = self
                 .text(
                     "Extração concluída",
@@ -1594,6 +1668,7 @@ impl Desktop {
                     "Extracción completada",
                 )
                 .into();
+            self.apply_post_extract(ctx, &output_folder, &archive_path, post);
         } else {
             self.status = self
                 .text(
@@ -1628,18 +1703,15 @@ impl Desktop {
         let Some(archive) = &self.archive else {
             return;
         };
-        let query = self.filter.trim().to_lowercase();
-        self.rows = archive
-            .children(&self.folder)
-            .iter()
-            .copied()
-            .filter(|id| {
-                query.is_empty() || archive.entries[*id].name().to_lowercase().contains(&query)
-            })
-            .collect();
+        let filtering = !self.filter.trim().is_empty();
+        self.rows = archive.filter_entries(&self.folder, &self.filter);
         self.rows.sort_by_cached_key(|id| {
             let entry = &archive.entries[*id];
-            (!entry.directory, entry.name().to_lowercase())
+            if filtering {
+                (!entry.directory, entry.path.to_lowercase())
+            } else {
+                (!entry.directory, entry.name().to_lowercase())
+            }
         });
         if self.anchor.is_some_and(|anchor| anchor >= self.rows.len()) {
             self.anchor = None;
@@ -1679,33 +1751,40 @@ impl Desktop {
             return;
         }
         let parent = archive.path.parent().unwrap_or(Path::new("."));
-        let auto_folder = matches!(mode, Destination::Folder)
-            || (matches!(mode, Destination::Smart) && archive.children("").len() > 1);
-        let destination = match mode {
-            Destination::Chosen => rfd::FileDialog::new()
-                .set_title(self.text(
-                    "Pasta de destino",
-                    "Destination folder",
-                    "Carpeta de destino",
-                ))
-                .set_directory(self.output.as_deref().unwrap_or(parent))
-                .pick_folder(),
-            _ if auto_folder => Some(parent.join(extraction_name(&archive.path))),
-            _ => Some(parent.to_path_buf()),
-        };
-        if let Some(to) = destination {
-            let ids = selection.then(|| self.selected.iter().copied().collect());
-            self.start(
-                ctx,
-                Task::Extract {
-                    archive,
-                    ids,
-                    to,
-                    folder: auto_folder,
-                },
-                self.password.clone(),
-            );
+        let ids = selection.then(|| self.selected.iter().copied().collect());
+        if matches!(mode, Destination::Chosen) {
+            let initial_dest = self
+                .output
+                .clone()
+                .filter(|dir| dir.is_dir())
+                .unwrap_or_else(|| parent.to_path_buf());
+            self.sheet = Some(Sheet::ExtractOptions(ExtractDialog {
+                archive,
+                ids,
+                destination: initial_dest,
+                smart_subfolder: !selection,
+                post: PostExtractOptions::default(),
+            }));
+            return;
         }
+        let auto_folder = matches!(mode, Destination::Folder)
+            || (matches!(mode, Destination::Smart) && archive.smart_needs_subfolder());
+        let to = if auto_folder {
+            parent.join(extraction_name(&archive.path))
+        } else {
+            parent.to_path_buf()
+        };
+        self.start(
+            ctx,
+            Task::Extract {
+                archive,
+                ids,
+                to,
+                folder: auto_folder,
+                post: PostExtractOptions::default(),
+            },
+            self.password.clone(),
+        );
     }
 
     fn row_action(&mut self, ctx: &egui::Context, action: RowAction) {
@@ -1728,12 +1807,17 @@ impl Desktop {
             }
             #[cfg(windows)]
             RowAction::Copy if !self.selected.is_empty() => {
+                let copy_folder = if self.filter.trim().is_empty() {
+                    self.folder.clone()
+                } else {
+                    String::new()
+                };
                 self.start(
                     ctx,
                     Task::Copy {
                         archive,
                         ids: self.selected.iter().copied().collect(),
-                        folder: self.folder.clone(),
+                        folder: copy_folder,
                     },
                     self.password.clone(),
                 );
@@ -1871,6 +1955,9 @@ impl Desktop {
                 if let Err(error) = platform::open(&path) {
                     self.error(error);
                 }
+            }
+            FsAction::ExtractSmart(path) => {
+                self.open_archive(ctx, path, Some(Destination::Smart), false)
             }
             FsAction::ExtractHere(path) => {
                 self.open_archive(ctx, path, Some(Destination::Here), false)
@@ -2273,6 +2360,17 @@ impl Desktop {
             if chrome::action(
                 ui,
                 Icon::Extract,
+                self.lang.smart_extract(),
+                archive.is_some(),
+                ButtonStyle::Plain,
+            )
+            .clicked()
+            {
+                self.extract(ctx, false, Destination::Smart);
+            }
+            if chrome::action(
+                ui,
+                Icon::Extract,
                 self.text("Extrair tudo", "Extract all", "Extraer todo"),
                 archive.is_some(),
                 ButtonStyle::Plain,
@@ -2436,11 +2534,8 @@ impl Desktop {
     }
 
     fn contents(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, archive: &Archive) {
-        let hint = self.text(
-            "Filtrar nesta pasta",
-            "Filter this folder",
-            "Filtrar en esta carpeta",
-        );
+        let hint = self.lang.filter_archive_hint();
+        let filtering = !self.filter.trim().is_empty();
         ui.horizontal(|ui| {
             if chrome::action(
                 ui,
@@ -2591,14 +2686,19 @@ impl Desktop {
                         };
                         let modified = entry.modified.get(..16).unwrap_or("—");
                         let text_color = ui.visuals().text_color();
+                        let display_name = if filtering {
+                            entry.path.as_str()
+                        } else {
+                            entry.name()
+                        };
                         columns(
                             ui,
                             rect,
-                            [entry.name(), &size, modified],
+                            [display_name, &size, modified],
                             text_color,
                             entry.encrypted,
                         );
-                        let response = response.on_hover_text(entry.name());
+                        let response = response.on_hover_text(display_name);
                         if response.is_pointer_button_down_on()
                             && ctx.input(|input| input.pointer.primary_down())
                             && self.archive_drag.is_none()
@@ -3970,6 +4070,90 @@ impl Desktop {
                         }
                     });
                 }
+                Sheet::ExtractOptions(dialog) => {
+                    ui.set_min_width(430.0);
+                    ui.heading(lang.extract_options_title());
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(file_name(&dialog.archive.path))
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(lang.extract_destination_label());
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Label::new(dialog.destination.display().to_string()).truncate(),
+                        )
+                        .on_hover_text(dialog.destination.display().to_string());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(lang.extract_choose_folder()).clicked()
+                                && let Some(chosen) = rfd::FileDialog::new()
+                                    .set_title(lang.extract_destination_label())
+                                    .set_directory(&dialog.destination)
+                                    .pick_folder()
+                            {
+                                dialog.destination = chosen;
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    if dialog.ids.is_none() {
+                        ui.checkbox(&mut dialog.smart_subfolder, lang.extract_smart_mode());
+                    }
+                    ui.checkbox(
+                        &mut dialog.post.open_destination,
+                        lang.extract_open_destination(),
+                    );
+                    ui.add_enabled(
+                        dialog.ids.is_none(),
+                        egui::Checkbox::new(
+                            &mut dialog.post.trash_archive,
+                            lang.extract_trash_archive(),
+                        ),
+                    );
+                    ui.add_space(12.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let can_extract = dialog.destination.is_dir();
+                        if ui
+                            .add_enabled(can_extract, |ui: &mut egui::Ui| {
+                                chrome::primary_text(ui, lang.extract_action())
+                            })
+                            .clicked()
+                        {
+                            let auto_folder = dialog.ids.is_none()
+                                && dialog.smart_subfolder
+                                && dialog.archive.smart_needs_subfolder();
+                            let to = if auto_folder {
+                                dialog
+                                    .destination
+                                    .join(extraction_name(&dialog.archive.path))
+                            } else {
+                                dialog.destination.clone()
+                            };
+                            let mut post = dialog.post;
+                            if dialog.ids.is_some() {
+                                post.trash_archive = false;
+                            }
+                            execute = Some((
+                                Task::Extract {
+                                    archive: dialog.archive.clone(),
+                                    ids: dialog.ids.clone(),
+                                    to,
+                                    folder: auto_folder,
+                                    post,
+                                },
+                                self.password.clone(),
+                            ));
+                            close = true;
+                        }
+                        if ui
+                            .button(lang.text("Cancelar", "Cancel", "Cancelar"))
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    });
+                }
                 Sheet::Error(detail) => {
                     ui.heading(RichText::new(&self.status).color(ui.visuals().error_fg_color));
                     ui.add_space(8.0);
@@ -4025,7 +4209,7 @@ impl Desktop {
                             if apply_all {
                                 pending.policy = Some(ConflictPolicy::AutoRename);
                             }
-                            self.advance_pending_publish(pending);
+                            self.advance_pending_publish(ctx, pending);
                         }
                         ConflictChoice::AutoRename => {
                             if let Some(item) = pending.items.pop_front() {
@@ -4050,7 +4234,7 @@ impl Desktop {
                             if apply_all {
                                 pending.policy = Some(ConflictPolicy::AutoRename);
                             }
-                            self.advance_pending_publish(pending);
+                            self.advance_pending_publish(ctx, pending);
                         }
                         ConflictChoice::Overwrite => {
                             if let Some(item) = pending.items.pop_front() {
@@ -4064,14 +4248,14 @@ impl Desktop {
                             if apply_all {
                                 pending.policy = Some(ConflictPolicy::Overwrite);
                             }
-                            self.advance_pending_publish(pending);
+                            self.advance_pending_publish(ctx, pending);
                         }
                         ConflictChoice::Skip => {
                             let _ = pending.items.pop_front();
                             if apply_all {
                                 pending.policy = Some(ConflictPolicy::Skip);
                             }
-                            self.advance_pending_publish(pending);
+                            self.advance_pending_publish(ctx, pending);
                         }
                     },
                     ConflictKind::Batch {
@@ -4242,6 +4426,19 @@ impl eframe::App for Desktop {
         let focused = ctx.input(|input| input.focused);
         let regained_focus = focused && !self.was_focused;
         self.was_focused = focused;
+        #[cfg(windows)]
+        let appearance_dirty = self
+            .window_chrome
+            .as_ref()
+            .is_some_and(|chrome| chrome.take_appearance_dirty());
+        #[cfg(not(windows))]
+        let appearance_dirty = false;
+        if (regained_focus || appearance_dirty)
+            && self.theme == Theme::System
+            && crate::theme::SystemAppearance::refresh().1
+        {
+            self.theme.apply(&ctx);
+        }
         #[cfg(windows)]
         self.sync_backdrop(frame, ui.visuals().dark_mode);
         #[cfg(not(windows))]
@@ -4824,12 +5021,15 @@ mod tests {
             _stage: stage,
             items,
             output_folder: dest.path().to_path_buf(),
+            archive_path: dest.path().join("sample.zip"),
+            post: PostExtractOptions::default(),
             policy: None,
             moved_any: false,
         };
 
+        let ctx = egui::Context::default();
         let mut desktop = Desktop::new(Launch::Empty);
-        desktop.advance_pending_publish(pending);
+        desktop.advance_pending_publish(&ctx, pending);
         let Some(Sheet::Conflict(mut dialog)) = desktop.sheet.take() else {
             panic!("collision must open Conflict modal");
         };
@@ -4840,7 +5040,7 @@ mod tests {
             panic!("expected extract conflict");
         };
         pending.policy = Some(ConflictPolicy::AutoRename);
-        desktop.advance_pending_publish(pending);
+        desktop.advance_pending_publish(&ctx, pending);
         assert!(desktop.sheet.is_none());
         assert_eq!(std::fs::read(&existing).unwrap(), b"original-content");
         assert_eq!(
@@ -4848,5 +5048,54 @@ mod tests {
             b"new-content"
         );
         dialog.error = None;
+    }
+
+    #[test]
+    fn desktop_archive_filter_searches_recursively_and_restores_current_folder() {
+        let Ok(engine) = Engine::discover() else {
+            return;
+        };
+        let work = archive::temporary(None).unwrap();
+        let data = work.path().join("Data");
+        let plugins = data.join("SKSE").join("Plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(plugins.join("mod.ini"), b"enabled=1").unwrap();
+        std::fs::write(data.join("index.txt"), b"top").unwrap();
+        let zip = work.path().join("mod.zip");
+        let stop = AtomicBool::new(false);
+        engine
+            .create(
+                &zip,
+                std::slice::from_ref(&data),
+                CreateOptions {
+                    format: FORMATS[0],
+                    level: 1,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+        let opened = Arc::new(engine.open(&zip, None, &stop).unwrap());
+
+        let mut desktop = Desktop::new(Launch::Empty);
+        desktop.archive = Some(opened.clone());
+        desktop.navigate("Data".into());
+        assert_eq!(desktop.rows.len(), 2);
+
+        // Typing a filter finds nested Data/SKSE/Plugins/mod.ini recursively.
+        desktop.filter = "mod.ini".into();
+        desktop.refresh();
+        assert_eq!(desktop.rows.len(), 1);
+        assert_eq!(
+            opened.entries[desktop.rows[0]].path,
+            "Data/SKSE/Plugins/mod.ini"
+        );
+
+        // Clearing the filter restores the exact folder ("Data") without losing location.
+        desktop.filter.clear();
+        desktop.refresh();
+        assert_eq!(desktop.folder, "Data");
+        assert_eq!(desktop.rows.len(), 2);
     }
 }

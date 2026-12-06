@@ -478,6 +478,68 @@ pub fn trash_or_delete(paths: &[PathBuf]) -> Result<()> {
     }
 }
 
+/// Strictly moves `path` to the OS Recycle Bin / Trash — never permanently deletes.
+pub fn move_to_recycle_bin(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::{
+            FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+            SHFILEOPSTRUCTW, SHFileOperationW,
+        };
+
+        let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let text = abs.to_string_lossy();
+        let clean = text.strip_prefix(r"\\?\").unwrap_or(&text);
+        let clean_path = PathBuf::from(clean);
+        if fs::symlink_metadata(&clean_path).is_err() {
+            return Ok(());
+        }
+        let mut wide: Vec<u16> = clean_path.as_os_str().encode_wide().collect();
+        wide.push(0);
+        wide.push(0);
+        let mut op = SHFILEOPSTRUCTW {
+            hwnd: std::ptr::null_mut(),
+            wFunc: FO_DELETE,
+            pFrom: wide.as_ptr(),
+            pTo: std::ptr::null(),
+            fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT) as u16,
+            fAnyOperationsAborted: 0,
+            hNameMappings: std::ptr::null_mut(),
+            lpszProgressTitle: std::ptr::null(),
+        };
+        let status = unsafe { SHFileOperationW(&mut op) };
+        if status == 0 && op.fAnyOperationsAborted == 0 {
+            return Ok(());
+        }
+        Err(Error::new(format!(
+            "Could not move archive to the Recycle Bin (error {status})."
+        )))
+    }
+    #[cfg(not(windows))]
+    {
+        for (cmd, args) in [
+            ("gio", &["trash"][..]),
+            ("trash-put", &[][..]),
+            ("kioclient5", &["move"][..]),
+        ] {
+            let mut command = std::process::Command::new(cmd);
+            command.args(args).arg(path);
+            if cmd == "kioclient5" {
+                command.arg("trash:/");
+            }
+            if let Ok(status) = command.status()
+                && status.success()
+            {
+                return Ok(());
+            }
+        }
+        Err(Error::new(
+            "Could not move archive to Trash (no desktop trash utility found).",
+        ))
+    }
+}
+
 #[cfg(windows)]
 pub fn ole_log_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

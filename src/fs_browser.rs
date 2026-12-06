@@ -128,6 +128,7 @@ impl FsEntry {
 pub(crate) enum FsAction {
     OpenArchive(PathBuf),
     OpenFile(PathBuf),
+    ExtractSmart(PathBuf),
     ExtractHere(PathBuf),
     ExtractTo(PathBuf),
     TestArchive(PathBuf),
@@ -815,71 +816,104 @@ impl FsBrowser {
         let selected_archives = self.selected_archives();
         let bar_state = action_bar_state(selected_paths.len(), selected_archives.len());
         let bar_height = (36.0 * FontScale::current(ui).factor()).round().max(36.0);
+        let strip_width = ui.available_width();
         ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), bar_height),
+            Vec2::new(strip_width, bar_height),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.set_height(bar_height);
-                let single_archive = selected_archives.first();
-                if chrome::action(
-                    ui,
-                    Icon::Extract,
-                    lang.text("Extrair aqui", "Extract here", "Extraer aquí"),
-                    bar_state.extract_here,
-                    ButtonStyle::Plain,
-                )
-                .clicked()
-                    && let Some(archive) = single_archive
-                {
-                    action = Some(FsAction::ExtractHere(archive.clone()));
-                }
-                if chrome::action(
-                    ui,
-                    Icon::Selection,
-                    lang.text("Extrair para…", "Extract to…", "Extraer a…"),
-                    bar_state.extract_to,
-                    ButtonStyle::Plain,
-                )
-                .clicked()
-                    && let Some(archive) = single_archive
-                {
-                    action = Some(FsAction::ExtractTo(archive.clone()));
-                }
-                if chrome::action(
-                    ui,
-                    Icon::Shield,
-                    lang.text("Testar integridade", "Test integrity", "Probar integridad"),
-                    bar_state.test_integrity,
-                    ButtonStyle::Plain,
-                )
-                .clicked()
-                    && let Some(archive) = single_archive
-                {
-                    action = Some(FsAction::TestArchive(archive.clone()));
-                }
-                if chrome::action(
-                    ui,
-                    Icon::New,
-                    lang.text("Criar arquivo", "Create archive", "Crear archivo"),
-                    bar_state.create_archive,
-                    ButtonStyle::Plain,
-                )
-                .clicked()
-                {
-                    action = Some(FsAction::CreateArchive(selected_paths));
-                }
-                if bar_state.batch_extract
-                    && chrome::action(
-                        ui,
-                        Icon::Stack,
-                        lang.text("Extrair em lote", "Batch extract", "Extraer en lote"),
-                        true,
-                        ButtonStyle::Primary,
-                    )
-                    .clicked()
-                {
-                    action = Some(FsAction::BatchExtract(selected_archives));
-                }
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.spacing_mut().button_padding.x = 8.0;
+                egui::ScrollArea::horizontal()
+                    .id_salt("fs-action-bar-scroll")
+                    .max_width(strip_width)
+                    .max_height(bar_height)
+                    .auto_shrink([false, true])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let single_archive = selected_archives.first();
+                            if chrome::action(
+                                ui,
+                                Icon::Extract,
+                                lang.smart_extract(),
+                                bar_state.extract_here,
+                                ButtonStyle::Plain,
+                            )
+                            .clicked()
+                                && let Some(archive) = single_archive
+                            {
+                                action = Some(FsAction::ExtractSmart(archive.clone()));
+                            }
+                            if chrome::action(
+                                ui,
+                                Icon::Extract,
+                                lang.text("Extrair aqui", "Extract here", "Extraer aquí"),
+                                bar_state.extract_here,
+                                ButtonStyle::Plain,
+                            )
+                            .clicked()
+                                && let Some(archive) = single_archive
+                            {
+                                action = Some(FsAction::ExtractHere(archive.clone()));
+                            }
+                            if chrome::action(
+                                ui,
+                                Icon::Selection,
+                                lang.text("Extrair para…", "Extract to…", "Extraer a…"),
+                                bar_state.extract_to,
+                                ButtonStyle::Plain,
+                            )
+                            .clicked()
+                                && let Some(archive) = single_archive
+                            {
+                                action = Some(FsAction::ExtractTo(archive.clone()));
+                            }
+                            if chrome::action(
+                                ui,
+                                Icon::Shield,
+                                lang.text(
+                                    "Testar integridade",
+                                    "Test integrity",
+                                    "Probar integridad",
+                                ),
+                                bar_state.test_integrity,
+                                ButtonStyle::Plain,
+                            )
+                            .clicked()
+                                && let Some(archive) = single_archive
+                            {
+                                action = Some(FsAction::TestArchive(archive.clone()));
+                            }
+                            if chrome::action(
+                                ui,
+                                Icon::New,
+                                lang.text("Criar arquivo", "Create archive", "Crear archivo"),
+                                bar_state.create_archive,
+                                ButtonStyle::Plain,
+                            )
+                            .clicked()
+                            {
+                                action = Some(FsAction::CreateArchive(selected_paths));
+                            }
+                            if bar_state.batch_extract
+                                && chrome::action(
+                                    ui,
+                                    Icon::Stack,
+                                    lang.text(
+                                        "Extrair em lote",
+                                        "Batch extract",
+                                        "Extraer en lote",
+                                    ),
+                                    true,
+                                    ButtonStyle::Primary,
+                                )
+                                .clicked()
+                            {
+                                action = Some(FsAction::BatchExtract(selected_archives));
+                            }
+                        });
+                    });
             },
         );
 
@@ -1015,6 +1049,10 @@ impl FsBrowser {
                                 ui.close();
                             }
                             if entry.is_archive {
+                                if ui.button(lang.smart_extract()).clicked() {
+                                    action = Some(FsAction::ExtractSmart(entry.path.clone()));
+                                    ui.close();
+                                }
                                 if ui
                                     .button(lang.text(
                                         "Extrair aqui",

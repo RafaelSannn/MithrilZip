@@ -12,9 +12,9 @@ use windows_sys::Win32::{
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
             GetClientRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTMAXBUTTON,
-            HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, WM_CANCELMODE, WM_NCDESTROY,
-            WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-            WM_NCMOUSEMOVE,
+            HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IsZoomed, WM_CANCELMODE,
+            WM_DWMCOLORIZATIONCOLORCHANGED, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK,
+            WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_SETTINGCHANGE,
         },
     },
 };
@@ -31,6 +31,7 @@ pub(crate) struct WindowChrome {
     blocked: Cell<bool>,
     maximize_hovered: Cell<bool>,
     maximize_pressed: Cell<bool>,
+    appearance_dirty: Cell<bool>,
 }
 
 impl WindowChrome {
@@ -47,6 +48,7 @@ impl WindowChrome {
             blocked: Cell::new(false),
             maximize_hovered: Cell::new(false),
             maximize_pressed: Cell::new(false),
+            appearance_dirty: Cell::new(false),
         });
         let callback_state = Rc::into_raw(state.clone());
         // The GUI thread owns the window. The subclass keeps one Rc until WM_NCDESTROY.
@@ -63,6 +65,10 @@ impl WindowChrome {
             return None;
         }
         Some(state)
+    }
+
+    pub(crate) fn take_appearance_dirty(&self) -> bool {
+        self.appearance_dirty.replace(false)
     }
 
     pub(crate) fn maximize_state(&self) -> (bool, bool) {
@@ -167,6 +173,10 @@ unsafe extern "system" fn window_proc(
             }
         }
         WM_CANCELMODE if state.maximize_pressed.replace(false) => {
+            state.ctx.request_repaint();
+        }
+        WM_SETTINGCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
+            state.appearance_dirty.set(true);
             state.ctx.request_repaint();
         }
         _ => {}

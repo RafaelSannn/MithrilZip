@@ -1,6 +1,129 @@
 use crate::i18n::{Lang, settings_dir};
 use eframe::egui::{self, Color32, Stroke, Vec2};
-use std::fs;
+use std::{fs, sync::RwLock};
+
+/// Native OS appearance snapshot (Windows Registry/DWM today; XDG Desktop Portal in 0.7.0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SystemAppearance {
+    pub is_dark: bool,
+    pub accent_rgb: Option<[u8; 3]>,
+    pub transparency_enabled: bool,
+}
+
+impl Default for SystemAppearance {
+    fn default() -> Self {
+        Self {
+            is_dark: true,
+            accent_rgb: None,
+            transparency_enabled: true,
+        }
+    }
+}
+
+static SYSTEM_APPEARANCE: RwLock<Option<SystemAppearance>> = RwLock::new(None);
+
+impl SystemAppearance {
+    pub fn current() -> Self {
+        if let Ok(guard) = SYSTEM_APPEARANCE.read()
+            && let Some(cached) = *guard
+        {
+            return cached;
+        }
+        let queried = Self::query();
+        if let Ok(mut guard) = SYSTEM_APPEARANCE.write() {
+            *guard = Some(queried);
+        }
+        queried
+    }
+
+    pub fn refresh() -> (Self, bool) {
+        let next = Self::query();
+        if let Ok(mut guard) = SYSTEM_APPEARANCE.write() {
+            let changed = *guard != Some(next);
+            *guard = Some(next);
+            return (next, changed);
+        }
+        (next, false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_for_test(appearance: Self) {
+        if let Ok(mut guard) = SYSTEM_APPEARANCE.write() {
+            *guard = Some(appearance);
+        }
+    }
+
+    #[cfg(windows)]
+    fn query() -> Self {
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+        use windows::core::PCWSTR;
+
+        let read_dword = |subkey: PCWSTR, value: PCWSTR| -> Option<u32> {
+            let mut data = 0u32;
+            let mut size = std::mem::size_of::<u32>() as u32;
+            let err = unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    subkey,
+                    value,
+                    RRF_RT_REG_DWORD,
+                    None,
+                    Some((&mut data as *mut u32).cast()),
+                    Some(&mut size),
+                )
+            };
+            err.is_ok().then_some(data)
+        };
+
+        let personalize =
+            windows::core::w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+        let is_dark = read_dword(personalize, windows::core::w!("AppsUseLightTheme")) != Some(1);
+        let transparency_enabled =
+            read_dword(personalize, windows::core::w!("EnableTransparency")) != Some(0);
+
+        let accent_rgb = read_dword(
+            windows::core::w!(r"Software\Microsoft\Windows\DWM"),
+            windows::core::w!("AccentColor"),
+        )
+        .map(abgr_dword_to_rgb)
+        .or_else(dwm_colorization_fallback);
+
+        Self {
+            is_dark,
+            accent_rgb,
+            transparency_enabled,
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn query() -> Self {
+        // Fallback until XDG Desktop Portal integration lands in 0.7.0.
+        Self::default()
+    }
+}
+
+/// Windows stores `HKCU\Software\Microsoft\Windows\DWM\AccentColor` in `AABBGGRR` (ABGR) order.
+pub(crate) fn abgr_dword_to_rgb(dword: u32) -> [u8; 3] {
+    [
+        (dword & 0xff) as u8,
+        ((dword >> 8) & 0xff) as u8,
+        ((dword >> 16) & 0xff) as u8,
+    ]
+}
+
+#[cfg(windows)]
+fn dwm_colorization_fallback() -> Option<[u8; 3]> {
+    use windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor;
+    let mut color = 0u32;
+    let mut opaque = 0i32;
+    let hr = unsafe { DwmGetColorizationColor(&mut color, &mut opaque) };
+    // DwmGetColorizationColor returns AARRGGBB.
+    (hr >= 0).then_some([
+        ((color >> 16) & 0xff) as u8,
+        ((color >> 8) & 0xff) as u8,
+        (color & 0xff) as u8,
+    ])
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FontScale {
@@ -195,19 +318,60 @@ impl Theme {
 
     pub fn apply(self, ctx: &egui::Context) {
         use egui::{Theme as EguiTheme, ThemePreference};
+        let appearance = SystemAppearance::current();
         ctx.data_mut(|data| data.insert_temp(egui::Id::new("mithrilzip-theme"), self));
-        ctx.set_visuals_of(EguiTheme::Light, visuals(self.effective(false)));
-        ctx.set_visuals_of(EguiTheme::Dark, visuals(self.effective(true)));
-        ctx.set_theme(match self {
-            Self::System => ThemePreference::System,
-            Self::Light | Self::LiquidGlass => ThemePreference::Light,
-            _ => ThemePreference::Dark,
-        });
-        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(match self {
-            Self::System => egui::SystemTheme::SystemDefault,
-            Self::Light | Self::LiquidGlass => egui::SystemTheme::Light,
-            _ => egui::SystemTheme::Dark,
-        }));
+        match self {
+            Self::System => {
+                ctx.set_visuals_of(
+                    EguiTheme::Light,
+                    visuals_for_palette(
+                        Self::System,
+                        system_palette(false, appearance.accent_rgb),
+                        false,
+                    ),
+                );
+                ctx.set_visuals_of(
+                    EguiTheme::Dark,
+                    visuals_for_palette(
+                        Self::System,
+                        system_palette(true, appearance.accent_rgb),
+                        true,
+                    ),
+                );
+                #[cfg(windows)]
+                {
+                    let (pref, sys) = if appearance.is_dark {
+                        (ThemePreference::Dark, egui::SystemTheme::Dark)
+                    } else {
+                        (ThemePreference::Light, egui::SystemTheme::Light)
+                    };
+                    ctx.set_theme(pref);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(sys));
+                }
+                #[cfg(not(windows))]
+                {
+                    ctx.set_theme(ThemePreference::System);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(
+                        egui::SystemTheme::SystemDefault,
+                    ));
+                }
+            }
+            other => {
+                ctx.set_visuals_of(EguiTheme::Light, visuals(other));
+                ctx.set_visuals_of(EguiTheme::Dark, visuals(other));
+                let is_light = matches!(other, Self::Light | Self::LiquidGlass);
+                ctx.set_theme(if is_light {
+                    ThemePreference::Light
+                } else {
+                    ThemePreference::Dark
+                });
+                ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if is_light {
+                    egui::SystemTheme::Light
+                } else {
+                    egui::SystemTheme::Dark
+                }));
+            }
+        }
         ctx.global_style_mut(|style| {
             style.spacing.item_spacing = Vec2::new(8.0, 4.0);
             style.spacing.button_padding = Vec2::new(10.0, 5.0);
@@ -218,19 +382,24 @@ impl Theme {
         ui.ctx()
             .data(|data| data.get_temp::<Self>(egui::Id::new("mithrilzip-theme")))
             .unwrap_or_default()
-            .effective(ui.visuals().dark_mode)
     }
 
-    fn effective(self, dark: bool) -> Self {
-        match (self, dark) {
-            (Self::System, true) => Self::Dark,
-            (Self::System, false) => Self::Light,
-            (theme, _) => theme,
+    pub(crate) fn is_light_mode(self) -> bool {
+        match self {
+            Self::Light | Self::LiquidGlass => true,
+            Self::System => !SystemAppearance::current().is_dark,
+            _ => false,
         }
     }
 
     pub fn success_color(self, visuals: &egui::Visuals) -> Color32 {
-        rgb(self.effective(visuals.dark_mode).palette().success)
+        match self {
+            Self::System => {
+                let p = system_palette(visuals.dark_mode, SystemAppearance::current().accent_rgb);
+                rgb(p.success)
+            }
+            theme => rgb(theme.palette().success),
+        }
     }
 
     #[cfg(test)]
@@ -240,6 +409,7 @@ impl Theme {
 
     pub(crate) fn link_color(self) -> Color32 {
         match self {
+            Self::System => rgb(self.palette().selected_line),
             Self::SolarizedDark => rgb(0x71c8f6),
             Self::CyberpunkProtanopia => rgb(0x33bbee),
             Self::ArcaneProtanopia => rgb(0x5cc8ff),
@@ -253,6 +423,7 @@ impl Theme {
     pub(crate) fn progress_colors(self) -> [Color32; 2] {
         let p = self.palette();
         match self {
+            Self::System => [rgb(p.selected_line), rgb(p.accent)],
             Self::LiquidGlass => [rgb(0x0d9488), rgb(0x15803d)],
             Self::SolarizedDark => [rgb(0x859900), rgb(p.success)],
             Self::CyberpunkProtanopia => [rgb(0x33bbee), rgb(0x86dcfa)],
@@ -271,6 +442,10 @@ impl Theme {
 
     pub(crate) fn palette(self) -> Palette {
         match self {
+            Self::System => {
+                let appearance = SystemAppearance::current();
+                system_palette(appearance.is_dark, appearance.accent_rgb)
+            }
             Self::Light => Palette {
                 base: 0xf0f6f3,
                 top: 0xe2f1e9,
@@ -291,7 +466,7 @@ impl Theme {
                 error: 0xa12747,
                 warning: 0x785014,
             },
-            Self::Dark | Self::System => Palette {
+            Self::Dark => Palette {
                 base: 0x10191c,
                 top: 0x16302e,
                 depth: 0x0a141a,
@@ -501,8 +676,266 @@ pub(crate) fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+fn pack_rgb([r, g, b]: [u8; 3]) -> u32 {
+    (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)
+}
+
+fn relative_luminance(color: Color32) -> f32 {
+    let [r, g, b, _] = color.to_array().map(|byte| {
+        let v = f32::from(byte) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn wcag_contrast(foreground: Color32, background: Color32) -> f32 {
+    let a = relative_luminance(foreground) + 0.05;
+    let b = relative_luminance(background) + 0.05;
+    a.max(b) / a.min(b)
+}
+
+fn rgb_to_hsl([r, g, b]: [u8; 3]) -> (f32, f32, f32) {
+    let rf = f32::from(r) / 255.0;
+    let gf = f32::from(g) / 255.0;
+    let bf = f32::from(b) / 255.0;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let delta = max - min;
+    let l = (max + min) * 0.5;
+    if delta <= 1e-6 {
+        return (0.0, 0.0, l);
+    }
+    let s = delta / (1.0 - (2.0 * l - 1.0).abs());
+    let mut h = if (max - rf).abs() <= 1e-6 {
+        ((gf - bf) / delta) % 6.0
+    } else if (max - gf).abs() <= 1e-6 {
+        (bf - rf) / delta + 2.0
+    } else {
+        (rf - gf) / delta + 4.0
+    };
+    if h < 0.0 {
+        h += 6.0;
+    }
+    (h * 60.0, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let hp = (h.rem_euclid(360.0)) / 60.0;
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r1, g1, b1) = if hp < 1.0 {
+        (c, x, 0.0)
+    } else if hp < 2.0 {
+        (x, c, 0.0)
+    } else if hp < 3.0 {
+        (0.0, c, x)
+    } else if hp < 4.0 {
+        (0.0, x, c)
+    } else if hp < 5.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let m = l - c * 0.5;
+    [
+        ((r1 + m).clamp(0.0, 1.0) * 255.0).round() as u8,
+        ((g1 + m).clamp(0.0, 1.0) * 255.0).round() as u8,
+        ((b1 + m).clamp(0.0, 1.0) * 255.0).round() as u8,
+    ]
+}
+
+fn blend_hex(base: u32, tint: [u8; 3], amount: f32) -> u32 {
+    let [_, br, bg, bb] = base.to_be_bytes();
+    let mix = |a: u8, b: u8| -> u8 {
+        (f32::from(a) * (1.0 - amount) + f32::from(b) * amount)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    pack_rgb([mix(br, tint[0]), mix(bg, tint[1]), mix(bb, tint[2])])
+}
+
+/// Blends `tint` into `base` at up to `max_amount`, scaling back automatically for extreme
+/// accents (e.g. neon yellow in dark mode) so `muted` text keeps WCAG contrast >= 4.6:1.
+fn safe_selection_bg(base: u32, tint: [u8; 3], max_amount: f32, muted: Color32) -> u32 {
+    let mut amount = max_amount;
+    while amount > 0.02 {
+        let cand = blend_hex(base, tint, amount);
+        if wcag_contrast(muted, rgb(cand)) >= 4.6 {
+            return cand;
+        }
+        amount -= 0.02;
+    }
+    base
+}
+
+/// Adjusts lightness in HSL (preserving the user's hue) until `min_contrast >= target`
+/// across every background surface in `backgrounds`.
+fn ensure_contrast_against(
+    raw: [u8; 3],
+    backgrounds: &[Color32],
+    move_lighter: bool,
+    target: f32,
+) -> [u8; 3] {
+    let min_ratio = |rgb_arr: [u8; 3]| -> f32 {
+        let fg = Color32::from_rgb(rgb_arr[0], rgb_arr[1], rgb_arr[2]);
+        backgrounds
+            .iter()
+            .map(|&bg| wcag_contrast(fg, bg))
+            .fold(f32::INFINITY, f32::min)
+    };
+    if min_ratio(raw) >= target {
+        return raw;
+    }
+    let (h, s, l) = rgb_to_hsl(raw);
+    let (mut lo, mut hi) = if move_lighter { (l, 1.0) } else { (0.0, l) };
+    let mut best = hsl_to_rgb(h, s, if move_lighter { 1.0 } else { 0.0 });
+    for _ in 0..20 {
+        let mid = (lo + hi) * 0.5;
+        let cand = hsl_to_rgb(h, s, mid);
+        if min_ratio(cand) >= target {
+            best = cand;
+            if move_lighter {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        } else if move_lighter {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    best
+}
+
+fn system_button_colors(raw: [u8; 3], is_dark: bool) -> (u32, u32, u32) {
+    let white = Color32::from_rgb(0xff, 0xff, 0xff);
+    let dark_ink = Color32::from_rgb(0x11, 0x11, 0x14);
+    let raw_color = Color32::from_rgb(raw[0], raw[1], raw[2]);
+    let use_white_ink = wcag_contrast(white, raw_color) >= wcag_contrast(dark_ink, raw_color);
+    let (ink_color, ink_hex) = if use_white_ink {
+        (white, 0xffffff)
+    } else {
+        (dark_ink, 0x111114)
+    };
+    // Target 6.0 at rest so hover/pressed states (mixed up to 13% toward ink) stay >= 4.5:1.
+    let fill_rgb = ensure_contrast_against(raw, &[ink_color], !use_white_ink, 6.0);
+    let (h, s, l) = rgb_to_hsl(fill_rgb);
+    let shifted_l = if is_dark {
+        (l + 0.06).min(0.92)
+    } else {
+        (l - 0.06).max(0.12)
+    };
+    let end_candidate = hsl_to_rgb(h, s, shifted_l);
+    let end_rgb = ensure_contrast_against(end_candidate, &[ink_color], !use_white_ink, 6.0);
+    (pack_rgb(fill_rgb), pack_rgb(end_rgb), ink_hex)
+}
+
+pub(crate) fn system_palette(is_dark: bool, accent_rgb: Option<[u8; 3]>) -> Palette {
+    // Default Windows 11 Fluent blue when no OS accent is reported.
+    let raw = accent_rgb.unwrap_or([0x00, 0x78, 0xd4]);
+    let (accent, accent_end, accent_ink) = system_button_colors(raw, is_dark);
+
+    if is_dark {
+        let base = 0x1c1c1e;
+        let top = 0x222225;
+        let depth = 0x141416;
+        let card = 0x252528;
+        let list = 0x1f1f22;
+        let control = 0x2e2e32;
+        let hover = 0x38383d;
+        let line = 0x45454b;
+        let muted = 0xc8c8ce;
+        let selection = safe_selection_bg(control, raw, 0.22, rgb(muted));
+        let fg_accent = ensure_contrast_against(
+            raw,
+            &[
+                rgb(base),
+                rgb(top),
+                rgb(card),
+                rgb(list),
+                rgb(control),
+                rgb(selection),
+            ],
+            true,
+            4.6,
+        );
+        Palette {
+            base,
+            top,
+            depth,
+            card,
+            list,
+            control,
+            hover,
+            line,
+            text: 0xf3f3f5,
+            muted,
+            accent,
+            accent_end,
+            accent_ink,
+            selection,
+            selected_line: pack_rgb(fg_accent),
+            success: 0x6ccb5f,
+            error: 0xff99a4,
+            warning: 0xf7d76e,
+        }
+    } else {
+        let base = 0xf3f3f3;
+        let top = 0xebebed;
+        let depth = 0xe2e2e6;
+        let card = 0xfafafb;
+        let list = 0xffffff;
+        let control = 0xeaecef;
+        let hover = 0xdce0e5;
+        let line = 0xadb2ba;
+        let muted = 0x4b4f56;
+        let selection = safe_selection_bg(control, raw, 0.16, rgb(muted));
+        let fg_accent = ensure_contrast_against(
+            raw,
+            &[
+                rgb(base),
+                rgb(top),
+                rgb(card),
+                rgb(list),
+                rgb(control),
+                rgb(selection),
+            ],
+            false,
+            4.6,
+        );
+        Palette {
+            base,
+            top,
+            depth,
+            card,
+            list,
+            control,
+            hover,
+            line,
+            text: 0x1b1b1d,
+            muted,
+            accent,
+            accent_end,
+            accent_ink,
+            selection,
+            selected_line: pack_rgb(fg_accent),
+            success: 0x0f7b0f,
+            error: 0xc42b1c,
+            warning: 0x8a5200,
+        }
+    }
+}
+
 fn visuals(theme: Theme) -> egui::Visuals {
-    let palette = theme.palette();
+    visuals_for_palette(theme, theme.palette(), !theme.is_light_mode())
+}
+
+fn visuals_for_palette(theme: Theme, palette: Palette, is_dark: bool) -> egui::Visuals {
     let layer = |hex, light, dark| {
         let color = rgb(hex);
         let alpha = match theme {
@@ -512,10 +945,10 @@ fn visuals(theme: Theme) -> egui::Visuals {
         };
         Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
     };
-    let mut style = if matches!(theme, Theme::Light | Theme::LiquidGlass) {
-        egui::Visuals::light()
-    } else {
+    let mut style = if is_dark {
         egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
     };
     style.panel_fill = rgb(palette.base);
     style.window_fill = layer(palette.card, 214, 84);
@@ -546,7 +979,11 @@ fn visuals(theme: Theme) -> egui::Visuals {
     );
     style.override_text_color = Some(rgb(palette.text));
     style.weak_text_color = Some(rgb(palette.muted));
-    style.hyperlink_color = theme.link_color();
+    style.hyperlink_color = if theme == Theme::System {
+        rgb(palette.selected_line)
+    } else {
+        theme.link_color()
+    };
     style.error_fg_color = rgb(palette.error);
     style.warn_fg_color = rgb(palette.warning);
     style.selection.bg_fill = layer(palette.selection, 36, 90);
@@ -615,43 +1052,100 @@ mod tests {
     use super::*;
 
     #[test]
-    fn system_theme_keeps_the_app_palette_in_light_mode() {
-        let ctx = egui::Context::default();
-        Theme::System.apply(&ctx);
-        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+    fn system_theme_mirrors_fluent_neutral_surfaces_distinct_from_mithrilzip_themes() {
+        for is_dark in [false, true] {
+            let appearance = SystemAppearance {
+                is_dark,
+                accent_rgb: Some([0x00, 0x78, 0xd4]),
+                transparency_enabled: true,
+            };
+            SystemAppearance::set_for_test(appearance);
+            let ctx = egui::Context::default();
+            Theme::System.apply(&ctx);
+            let expected = system_palette(is_dark, appearance.accent_rgb);
+            let mithril = if is_dark {
+                Theme::Dark.palette()
+            } else {
+                Theme::Light.palette()
+            };
+            // System uses neutral Fluent surfaces, distinct from MithrilZip's own Light/Dark emerald.
+            assert_ne!(expected.base, mithril.base);
+            assert_ne!(expected.accent, mithril.accent);
+
             let input = egui::RawInput {
-                system_theme: Some(theme),
+                system_theme: Some(if is_dark {
+                    egui::Theme::Dark
+                } else {
+                    egui::Theme::Light
+                }),
                 ..Default::default()
             };
             let _ = ctx.run_ui(input, |ui| {
-                assert_eq!(ui.visuals().dark_mode, theme == egui::Theme::Dark);
-                let expected = if theme == egui::Theme::Dark {
-                    Theme::Dark
-                } else {
-                    Theme::Light
-                };
-                assert_eq!(ui.visuals().panel_fill, visuals(expected).panel_fill);
-                assert_eq!(ui.visuals().text_color(), visuals(expected).text_color());
+                assert_eq!(ui.visuals().dark_mode, is_dark);
+                assert_eq!(ui.visuals().panel_fill, rgb(expected.base));
+                assert_eq!(ui.visuals().hyperlink_color, rgb(expected.selected_line));
             });
+        }
+        let _ = SystemAppearance::refresh();
+    }
+
+    #[test]
+    fn abgr_conversion_and_wcag_contrast_hold_for_extreme_system_accents() {
+        // Windows DWM AccentColor stores AABBGGRR (ABGR): e.g. 0xFFD47800 -> RGB (0x00, 0x78, 0xD4).
+        assert_eq!(abgr_dword_to_rgb(0xff_d4_78_00), [0x00, 0x78, 0xd4]);
+        assert_eq!(abgr_dword_to_rgb(0xff_00_ff_ff), [0xff, 0xff, 0x00]);
+        assert_eq!(abgr_dword_to_rgb(0xff_2c_0f_0a), [0x0a, 0x0f, 0x2c]);
+
+        // Extreme user accents: neon yellow, near-black navy, and mid neutral gray.
+        let extreme_accents = [
+            ("neon-yellow", [0xff, 0xff, 0x00]),
+            ("near-black-navy", [0x0a, 0x0f, 0x2c]),
+            ("neutral-gray", [0x80, 0x80, 0x80]),
+        ];
+        for (name, accent) in extreme_accents {
+            for is_dark in [false, true] {
+                let p = system_palette(is_dark, Some(accent));
+                let style = visuals_for_palette(Theme::System, p, is_dark);
+                // Primary button ink contrast >= 4.5:1 across start & end gradient + pressed mix.
+                for fill in [rgb(p.accent), rgb(p.accent_end)] {
+                    let rest = contrast(rgb(p.accent_ink), fill);
+                    assert!(
+                        rest >= 4.5,
+                        "{name} dark={is_dark} button rest contrast {rest}"
+                    );
+                    let pressed = fill.lerp_to_gamma(rgb(p.accent_ink), 0.13);
+                    let pressed_ratio = contrast(rgb(p.accent_ink), pressed);
+                    assert!(
+                        pressed_ratio >= 4.5,
+                        "{name} dark={is_dark} button pressed contrast {pressed_ratio}"
+                    );
+                }
+                // Link/focus accent and text over every surface >= 4.5:1.
+                for bg in [
+                    style.panel_fill,
+                    style.window_fill,
+                    style.faint_bg_color,
+                    style.selection.bg_fill,
+                    rgb(p.list),
+                ] {
+                    for fg in [
+                        style.text_color(),
+                        style.weak_text_color(),
+                        style.hyperlink_color,
+                    ] {
+                        let ratio = contrast(fg, bg);
+                        assert!(
+                            ratio >= 4.5,
+                            "{name} dark={is_dark} fg={fg:?} on bg={bg:?} contrast {ratio}"
+                        );
+                    }
+                }
+            }
         }
     }
 
-    fn luminance(color: Color32) -> f32 {
-        let [r, g, b, _] = color.to_array().map(|byte| {
-            let v = f32::from(byte) / 255.0;
-            if v <= 0.04045 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        });
-        0.2126 * r + 0.7152 * g + 0.0722 * b
-    }
-
     fn contrast(foreground: Color32, background: Color32) -> f32 {
-        let a = luminance(foreground) + 0.05;
-        let b = luminance(background) + 0.05;
-        a.max(b) / a.min(b)
+        wcag_contrast(foreground, background)
     }
 
     #[test]

@@ -181,6 +181,66 @@ impl Lang {
         )
     }
 
+    pub fn smart_extract(self) -> &'static str {
+        self.text(
+            "Extração inteligente",
+            "Smart extract",
+            "Extracción inteligente",
+        )
+    }
+
+    pub fn extract_options_title(self) -> &'static str {
+        self.text("Extrair arquivos", "Extract files", "Extraer archivos")
+    }
+
+    pub fn extract_destination_label(self) -> &'static str {
+        self.text(
+            "Pasta de destino",
+            "Destination folder",
+            "Carpeta de destino",
+        )
+    }
+
+    pub fn extract_choose_folder(self) -> &'static str {
+        self.text("Escolher…", "Browse…", "Elegir…")
+    }
+
+    pub fn extract_smart_mode(self) -> &'static str {
+        self.text(
+            "Extração inteligente (evitar pasta duplicada)",
+            "Smart extract (avoid duplicate folder)",
+            "Extracción inteligente (evitar carpeta duplicada)",
+        )
+    }
+
+    pub fn extract_open_destination(self) -> &'static str {
+        self.text(
+            "Abrir pasta de destino após extrair",
+            "Open destination folder after extracting",
+            "Abrir carpeta de destino tras extraer",
+        )
+    }
+
+    pub fn extract_trash_archive(self) -> &'static str {
+        self.text(
+            "Mover arquivo compactado para a Lixeira após extrair",
+            "Move archive to Recycle Bin after extracting",
+            "Mover archivo comprimido a la Papelera tras extraer",
+        )
+    }
+
+    pub fn extract_action(self) -> &'static str {
+        self.text("Extrair", "Extract", "Extraer")
+    }
+
+    pub fn filter_archive_hint(self) -> &'static str {
+        self.text(
+            "Filtrar no arquivo",
+            "Filter archive",
+            "Filtrar en el archivo",
+        )
+    }
+
     pub fn open_in_os(self) -> &'static str {
         if cfg!(windows) {
             self.text(
