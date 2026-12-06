@@ -2,7 +2,7 @@
 
 # MithrilZip
 
-MithrilZip is a Rust archive manager for Windows. Open an archive, select the files you need, and paste them straight into File Explorer.
+MithrilZip is a Rust archive manager for Windows and Linux. Open an archive, select the files you need, and paste them straight into File Explorer or your Linux file manager.
 
 [Project website](https://rafaelsannn.github.io/MithrilZip/) · [User guide](docs/en.md) · [Português (Brasil)](docs/pt-br.md) · [Español](docs/es.md) · [Build and contribute](docs/dev.md)
 
@@ -68,7 +68,24 @@ Setup offers English, Brazilian Portuguese, and Spanish. Starting with 0.3.4, th
 
 ![Preview of the RAR, ZIP, 7Z, TAR, ISO, CAB, and VHDX file icons](docs/media/format-icons-preview.png)
 
-The Linux source build uses an installed 7-Zip CLI. The repository includes a KDE Dolphin service menu. The official installer and selective clipboard workflow target Windows x64. [Linux build and integration instructions](docs/dev.md#linux-and-dolphin)
+## Download for Linux (x64)
+
+Official Linux x64 builds bundle the static 7-Zip engine (`engine/7zz`), are built on Ubuntu 22.04 (`glibc >= 2.35`, `OpenSSL 3`), and support Wayland/X11 clipboard copy-paste, FreeDesktop Trash, XDG Portal theme detection, and per-user file associations (`xdg-mime`, no `sudo` required). Download from [GitHub Releases](https://github.com/RafaelSannn/MithrilZip/releases) and verify against `SHA256SUMS.txt`:
+
+- **AppImage (universal):**
+  ```bash
+  chmod +x MithrilZip-*-linux-x64.AppImage
+  ./MithrilZip-*-linux-x64.AppImage
+  ```
+- **Portable tarball + per-user install (no `sudo`):**
+  ```bash
+  tar -xzf MithrilZip-*-linux-x64.tar.gz
+  cd MithrilZip-*-linux-x64
+  ./install.sh          # add --dolphin to also install the KDE Dolphin service menu
+  ```
+  Run `./uninstall.sh` from the extracted folder to remove MithrilZip from `~/.local` without deleting your preferences.
+
+[Linux build and integration instructions](docs/dev.md#linux-and-dolphin)
 
 ## Code signing policy
 
