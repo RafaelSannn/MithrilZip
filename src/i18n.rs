@@ -313,6 +313,74 @@ impl Lang {
         )
     }
 
+    pub fn conflict_title(self) -> &'static str {
+        self.text(
+            "O destino já contém este item",
+            "Destination already contains this item",
+            "El destino ya contiene este elemento",
+        )
+    }
+
+    pub fn conflict_subtitle(self) -> &'static str {
+        self.text(
+            "Escolha como deseja resolver o conflito antes de concluir a extração:",
+            "Choose how to resolve the conflict before finishing extraction:",
+            "Elige cómo resolver el conflicto antes de finalizar la extracción:",
+        )
+    }
+
+    pub fn conflict_rename_label(self) -> &'static str {
+        self.text("Novo nome:", "New name:", "Nuevo nombre:")
+    }
+
+    pub fn conflict_rename(self) -> &'static str {
+        self.text("Renomear", "Rename", "Renombrar")
+    }
+
+    pub fn conflict_auto_rename(self) -> &'static str {
+        self.text(
+            "Renomear automaticamente",
+            "Auto-rename",
+            "Renombrar automáticamente",
+        )
+    }
+
+    pub fn conflict_overwrite(self) -> &'static str {
+        self.text("Substituir", "Overwrite", "Reemplazar")
+    }
+
+    pub fn conflict_skip(self) -> &'static str {
+        self.text("Pular", "Skip", "Omitir")
+    }
+
+    pub fn conflict_apply_all(self) -> &'static str {
+        self.text(
+            "Aplicar a todos os conflitos",
+            "Apply to all conflicts",
+            "Aplicar a todos los conflictos",
+        )
+    }
+
+    pub fn conflict_exists_error(self) -> &'static str {
+        self.text(
+            "Já existe um item com esse nome nesta pasta.",
+            "An item with that name already exists in this folder.",
+            "Ya existe un elemento con ese nombre en esta carpeta.",
+        )
+    }
+
+    pub fn conflict_invalid_name(self) -> &'static str {
+        self.text(
+            "Nome inválido para arquivo ou pasta.",
+            "Invalid file or folder name.",
+            "Nombre no válido para archivo o carpeta.",
+        )
+    }
+
+    pub fn eta_calculating(self) -> &'static str {
+        self.text("Calculando…", "Calculating…", "Calculando…")
+    }
+
     fn from_locale(locale: &str) -> Option<Self> {
         let language = locale
             .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')

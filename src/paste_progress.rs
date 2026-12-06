@@ -176,6 +176,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> eframe::Result {
                 acrylic,
                 ready: false,
                 canceled: false,
+                eta: chrome::EtaEstimator::start(),
             }))
         }),
     )
@@ -303,6 +304,7 @@ struct ProgressWindow {
     acrylic: bool,
     ready: bool,
     canceled: bool,
+    eta: chrome::EtaEstimator,
 }
 
 impl eframe::App for ProgressWindow {
@@ -364,10 +366,23 @@ impl eframe::App for ProgressWindow {
                     )
                 };
                 ui.label(egui::RichText::new(title).size(scale.size(16.0)).strong());
+                let eta_label = match self
+                    .eta
+                    .update(f32::from(percent) / 100.0, std::time::Instant::now())
+                {
+                    chrome::EtaDisplay::Calculating => {
+                        format!("{percent:>3}% · {}", self.lang.eta_calculating())
+                    }
+                    chrome::EtaDisplay::Remaining(0) => format!("{percent:>3}%"),
+                    chrome::EtaDisplay::Remaining(secs) => {
+                        format!("{percent:>3}% · {}", chrome::format_eta(secs))
+                    }
+                };
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
-                        egui::RichText::new(format!("{percent}%"))
-                            .size(scale.size(14.0))
+                        egui::RichText::new(eta_label)
+                            .monospace()
+                            .size(scale.size(13.0))
                             .strong()
                             .color(ui.visuals().hyperlink_color),
                     );
@@ -424,6 +439,7 @@ mod tests {
                 acrylic: true,
                 ready: true,
                 canceled: false,
+                eta: chrome::EtaEstimator::start(),
             };
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(

@@ -1,6 +1,6 @@
 [package]
 name = "mithrilzip"
-version = "0.6.4"
+version = "0.6.5"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/RafaelSannn/MithrilZip"

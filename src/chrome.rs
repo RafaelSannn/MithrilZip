@@ -1002,6 +1002,83 @@ pub(crate) fn progress_width(ui: &mut Ui, fraction: Option<f32>, width: f32) {
         .add(gradient(ui.painter(), fill, 4, start, end, true));
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EtaDisplay {
+    Calculating,
+    Remaining(u64),
+}
+
+pub(crate) struct EtaEstimator {
+    started_at: std::time::Instant,
+    last_sample_at: Option<std::time::Instant>,
+    last_fraction: f32,
+    ema_rate: Option<f32>,
+}
+
+impl EtaEstimator {
+    pub(crate) fn start() -> Self {
+        Self::start_at(std::time::Instant::now())
+    }
+
+    pub(crate) fn start_at(started_at: std::time::Instant) -> Self {
+        Self {
+            started_at,
+            last_sample_at: None,
+            last_fraction: 0.0,
+            ema_rate: None,
+        }
+    }
+
+    pub(crate) fn update(&mut self, fraction: f32, now: std::time::Instant) -> EtaDisplay {
+        let frac = fraction.clamp(0.0, 1.0);
+        if frac >= 1.0 {
+            return EtaDisplay::Remaining(0);
+        }
+        let elapsed = now.saturating_duration_since(self.started_at).as_secs_f32();
+        if frac < 0.03 || elapsed < 1.5 {
+            if self.last_sample_at.is_none() && frac > 0.0 {
+                self.last_sample_at = Some(now);
+                self.last_fraction = frac;
+            }
+            return EtaDisplay::Calculating;
+        }
+
+        if let Some(prev_at) = self.last_sample_at {
+            let dt = now.saturating_duration_since(prev_at).as_secs_f32();
+            let df = frac - self.last_fraction;
+            if dt >= 0.15 && df > 0.002 {
+                let inst_rate = df / dt;
+                self.ema_rate = Some(match self.ema_rate {
+                    Some(prev) => prev * 0.75 + inst_rate * 0.25,
+                    None => (frac / elapsed) * 0.5 + inst_rate * 0.5,
+                });
+                self.last_sample_at = Some(now);
+                self.last_fraction = frac;
+            }
+        } else {
+            self.last_sample_at = Some(now);
+            self.last_fraction = frac;
+        }
+
+        let rate = self.ema_rate.unwrap_or(frac / elapsed);
+        if rate <= 1e-6 {
+            return EtaDisplay::Calculating;
+        }
+        let secs = ((1.0 - frac) / rate).round().max(1.0) as u64;
+        EtaDisplay::Remaining(secs)
+    }
+}
+
+pub(crate) fn format_eta(seconds: u64) -> String {
+    if seconds < 60 {
+        format!("~{}s", seconds.max(1))
+    } else if seconds < 3600 {
+        format!("~{}m {:02}s", seconds / 60, seconds % 60)
+    } else {
+        format!("~{}h {:02}m", seconds / 3600, (seconds % 3600) / 60)
+    }
+}
+
 fn gradient(
     painter: &Painter,
     rect: Rect,
@@ -1407,5 +1484,40 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn eta_estimator_smooths_and_formats_durations() {
+        use std::time::{Duration, Instant};
+
+        assert_eq!(format_eta(0), "~1s");
+        assert_eq!(format_eta(18), "~18s");
+        assert_eq!(format_eta(85), "~1m 25s");
+        assert_eq!(format_eta(3840), "~1h 04m");
+
+        let t0 = Instant::now();
+        // Under 1.5s or <3% always reports Calculating.
+        let mut early_low = EtaEstimator::start_at(t0);
+        assert_eq!(
+            early_low.update(0.02, t0 + Duration::from_secs(2)),
+            EtaDisplay::Calculating
+        );
+        let mut eta = EtaEstimator::start_at(t0);
+        assert_eq!(
+            eta.update(0.10, t0 + Duration::from_millis(800)),
+            EtaDisplay::Calculating
+        );
+
+        // Steady 10%/s -> at t=2s (20%), ~8-9s remaining.
+        let sample1 = eta.update(0.20, t0 + Duration::from_secs(2));
+        assert!(matches!(sample1, EtaDisplay::Remaining(s) if (7..=9).contains(&s)));
+
+        // Sudden spike is smoothed by EMA rather than jumping erratically (4s vs unsmoothed 2s).
+        let sample2 = eta.update(0.45, t0 + Duration::from_secs(3));
+        assert!(matches!(sample2, EtaDisplay::Remaining(s) if (3..=6).contains(&s)));
+        assert_eq!(
+            eta.update(1.0, t0 + Duration::from_secs(6)),
+            EtaDisplay::Remaining(0)
+        );
     }
 }

@@ -44,6 +44,109 @@ pub fn publish(paths: &[PathBuf], destination: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn validate_entry_name(name: &str) -> Result<()> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed != name {
+        return Err(Error::new(
+            "Name cannot be empty or have leading/trailing spaces.",
+        ));
+    }
+    if name.contains(['/', '\\', '\0']) || !archive::valid_name(name) {
+        return Err(Error::new(format!("Invalid file or folder name: {name}")));
+    }
+    Ok(())
+}
+
+pub fn suggest_unique_name(destination_dir: &Path, name: &str, is_dir: bool) -> String {
+    let (stem, ext) = if is_dir {
+        (name, "")
+    } else {
+        let lower = name.to_ascii_lowercase();
+        if let Some(compound) = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"]
+            .into_iter()
+            .find(|suffix| lower.ends_with(suffix) && name.len() > suffix.len())
+        {
+            let cut = name.len() - compound.len();
+            (&name[..cut], &name[cut..])
+        } else if let Some(dot) = name.rfind('.').filter(|&idx| idx > 0) {
+            (&name[..dot], &name[dot..])
+        } else {
+            (name, "")
+        }
+    };
+    for index in 2..=10_000 {
+        let candidate = format!("{stem} ({index}){ext}");
+        if fs::symlink_metadata(destination_dir.join(&candidate)).is_err() {
+            return candidate;
+        }
+    }
+    format!("{stem} (copy){ext}")
+}
+
+pub fn replace_path(source: &Path, target: &Path) -> Result<()> {
+    let existing = fs::symlink_metadata(target).ok();
+    let Some(existing_meta) = existing else {
+        archive::move_new(source, target)?;
+        return Ok(());
+    };
+    let parent = target
+        .parent()
+        .ok_or_else(|| Error::new("Invalid destination path."))?;
+    let backup_dir = archive::temporary(Some(parent))?;
+    let backup_path = backup_dir
+        .path()
+        .join(target.file_name().unwrap_or_default());
+    archive::move_new(target, &backup_path)?;
+    if let Err(err) = archive::move_new(source, target) {
+        let _ = archive::move_new(&backup_path, target);
+        return Err(err.into());
+    }
+    if existing_meta.file_type().is_dir() {
+        let _ = fs::remove_dir_all(&backup_path);
+    } else {
+        let _ = fs::remove_file(&backup_path);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn conflict_helpers_suggest_validate_and_safely_replace_targets() {
+    let work = archive::temporary(None).unwrap();
+    let existing_file = work.path().join("report.pdf");
+    fs::write(&existing_file, b"old").unwrap();
+    assert_eq!(
+        suggest_unique_name(work.path(), "report.pdf", false),
+        "report (2).pdf"
+    );
+    fs::write(work.path().join("report (2).pdf"), b"two").unwrap();
+    assert_eq!(
+        suggest_unique_name(work.path(), "report.pdf", false),
+        "report (3).pdf"
+    );
+    let existing_dir = work.path().join("R.E.P.O");
+    fs::create_dir(&existing_dir).unwrap();
+    assert_eq!(
+        suggest_unique_name(work.path(), "R.E.P.O", true),
+        "R.E.P.O (2)"
+    );
+    assert_eq!(
+        suggest_unique_name(work.path(), "backup.tar.gz", false),
+        "backup (2).tar.gz"
+    );
+
+    assert!(validate_entry_name("valid-name (2).zip").is_ok());
+    for bad in ["", " ", "CON", "a/b", r"a\b", "bad:name", "trail.", ".."] {
+        assert!(validate_entry_name(bad).is_err(), "{bad:?} must fail");
+    }
+
+    let replacement = work.path().join("new.bin");
+    fs::write(&replacement, b"fresh").unwrap();
+    replace_path(&replacement, &existing_file).unwrap();
+    assert_eq!(fs::read(&existing_file).unwrap(), b"fresh");
+    assert!(!replacement.exists());
+}
+
 #[cfg(test)]
 #[test]
 fn publish_reports_the_failed_item_and_preserves_earlier_moves() {

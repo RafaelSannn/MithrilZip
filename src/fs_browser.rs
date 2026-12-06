@@ -447,11 +447,42 @@ impl FsBrowser {
         let mut navigate_to = None;
 
         let scale = FontScale::current(ui);
+        let places = quick_places(lang);
+        let drive_labels: Vec<String> = self.drives.iter().map(|d| drive_label(d)).collect();
+        let label_font = egui::FontId::proportional(scale.size(13.5));
+        let heading_font = egui::TextStyle::Small.resolve(ui.style());
+        let max_text_w = ui.fonts_mut(|fonts| {
+            let mut max_w = 0.0_f32;
+            for header in [lang.quick_access(), lang.drives()] {
+                let w = fonts
+                    .layout_no_wrap(header.to_owned(), heading_font.clone(), Color32::WHITE)
+                    .size()
+                    .x;
+                max_w = max_w.max(w);
+            }
+            for (_, label, _) in &places {
+                let w = fonts
+                    .layout_no_wrap(label.clone(), label_font.clone(), Color32::WHITE)
+                    .size()
+                    .x;
+                max_w = max_w.max(w);
+            }
+            for label in &drive_labels {
+                let w = fonts
+                    .layout_no_wrap(label.clone(), label_font.clone(), Color32::WHITE)
+                    .size()
+                    .x;
+                max_w = max_w.max(w);
+            }
+            max_w
+        });
+        let sidebar_width = compute_sidebar_width(max_text_w, ui.available_width(), scale.factor());
+
         let sidebar_slot = ui.painter().add(egui::Shape::Noop);
         let sidebar = egui::Panel::left("fs-places")
             .show_separator_line(false)
             .resizable(false)
-            .exact_size((198.0 + (scale.factor() - 1.0) * 140.0).round())
+            .exact_size(sidebar_width)
             .frame(egui::Frame::new().inner_margin(12))
             .show_inside(ui, |ui| {
                 ui.label(
@@ -461,7 +492,7 @@ impl FsBrowser {
                         .color(ui.visuals().weak_text_color()),
                 );
                 ui.add_space(4.0);
-                for (icon, label, path) in quick_places(lang) {
+                for (icon, label, path) in places {
                     let active = self.current_dir == path;
                     if place_button(ui, icon, &label, active, theme) {
                         navigate_to = Some(path);
@@ -478,10 +509,9 @@ impl FsBrowser {
                 egui::ScrollArea::vertical()
                     .id_salt("fs-drives-scroll")
                     .show(ui, |ui| {
-                        for drive in &self.drives {
-                            let label = drive_label(drive);
+                        for (drive, label) in self.drives.iter().zip(&drive_labels) {
                             let active = self.current_dir == *drive;
-                            if place_button(ui, Icon::Drive, &label, active, theme) {
+                            if place_button(ui, Icon::Drive, label, active, theme) {
                                 navigate_to = Some(drive.clone());
                             }
                         }
@@ -1115,6 +1145,19 @@ fn entry_open_action(entry: &FsEntry) -> FsAction {
     }
 }
 
+pub(crate) fn compute_sidebar_width(
+    max_text_width: f32,
+    available_window_width: f32,
+    font_scale: f32,
+) -> f32 {
+    let overhead = (24.0 + 36.0 * font_scale.min(1.15)).round();
+    let min_w = (140.0 * font_scale).round();
+    let fixed_max = (232.0 * font_scale).round();
+    let ratio_max = (available_window_width * 0.26).floor();
+    let max_w = fixed_max.min(ratio_max).max(min_w);
+    (max_text_width + overhead).ceil().clamp(min_w, max_w)
+}
+
 fn place_button(ui: &mut egui::Ui, icon: Icon, label: &str, active: bool, theme: Theme) -> bool {
     let scale = FontScale::current(ui);
     let (rect, response) = ui.allocate_exact_size(
@@ -1152,18 +1195,33 @@ fn place_button(ui: &mut egui::Ui, icon: Icon, label: &str, active: bool, theme:
     );
     let text_rect = egui::Rect::from_min_max(
         egui::pos2(rect.left() + 26.0, rect.top()),
-        egui::pos2(rect.right() - 4.0, rect.bottom()),
+        egui::pos2(rect.right() - 6.0, rect.bottom()),
     );
+    let mut job = egui::text::LayoutJob::single_section(
+        label.to_owned(),
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(scale.size(13.5)),
+            color: ui.visuals().text_color(),
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: text_rect.width().max(1.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let truncated = galley.elided;
+    let text_pos = egui::pos2(text_rect.left(), rect.center().y - galley.size().y * 0.5);
     ui.painter()
         .with_clip_rect(ui.clip_rect().intersect(text_rect))
-        .text(
-            egui::pos2(text_rect.left(), rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            label,
-            egui::FontId::proportional(scale.size(13.5)),
-            ui.visuals().text_color(),
-        );
-    response.on_hover_text(label).clicked()
+        .galley(text_pos, galley, ui.visuals().text_color());
+    if truncated {
+        response.on_hover_text(label).clicked()
+    } else {
+        response.clicked()
+    }
 }
 
 fn column_bounds(rect: Rect, factor: f32) -> [(f32, f32); 4] {
@@ -1568,5 +1626,48 @@ mod tests {
         browser.apply_filter_and_sort();
         assert_eq!(browser.rows.len(), 10);
         browser.select_row(9, egui::Modifiers::SHIFT);
+    }
+
+    #[test]
+    fn dynamic_sidebar_width_clamps_min_max_ratio_and_truncates_long_labels() {
+        // Floor clamp for very short labels.
+        assert_eq!(compute_sidebar_width(24.0, 1060.0, 1.0), 140.0);
+        // Fits typical label ("Área de Trabalho" ~100px + 60px chrome = 160px) tightly without excess blank space.
+        let fitted = compute_sidebar_width(100.0, 1060.0, 1.0);
+        assert_eq!(fitted, 160.0);
+        // Caps at fixed max (232px) on wide windows even for huge names.
+        assert_eq!(compute_sidebar_width(400.0, 1400.0, 1.0), 232.0);
+        // Caps at 26% of window width on narrower windows (e.g. 700 * 0.26 = 182px).
+        assert_eq!(compute_sidebar_width(400.0, 700.0, 1.0), 182.0);
+
+        // Verify egui single-line ellipsis truncation triggers only when text exceeds available width.
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let layout_for = |label: &str, max_w: f32| {
+                let mut job = egui::text::LayoutJob::single_section(
+                    label.to_owned(),
+                    egui::TextFormat {
+                        font_id: egui::FontId::proportional(13.5),
+                        color: Color32::WHITE,
+                        ..Default::default()
+                    },
+                );
+                job.wrap = egui::text::TextWrapping {
+                    max_width: max_w,
+                    max_rows: 1,
+                    break_anywhere: true,
+                    overflow_character: Some('…'),
+                };
+                ui.fonts_mut(|fonts| fonts.layout_job(job))
+            };
+            assert!(!layout_for("Início", 140.0).elided);
+            assert!(
+                layout_for(
+                    "Unidade de Rede Corporativa Com Nome Extremamente Longo",
+                    120.0
+                )
+                .elided
+            );
+        });
     }
 }

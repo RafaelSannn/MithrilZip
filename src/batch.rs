@@ -49,6 +49,55 @@ pub fn extract_archive(
     extract_prepared(engine, &prepared, destination, password, cancel)
 }
 
+pub fn extract_archive_to(
+    engine: &Engine,
+    source: &Path,
+    target_folder: &Path,
+    overwrite: bool,
+    password: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<Extraction> {
+    let prepared = prepare(engine, source, password, cancel)?;
+    archive::check(cancel)?;
+    let parent = target_folder
+        .parent()
+        .ok_or_else(|| Error::new("Invalid destination folder."))?;
+    if free_space(parent).is_ok_and(|available| prepared.output_bytes > available) {
+        return Err(Error::new(
+            "There is not enough free space in the destination.",
+        ));
+    }
+    let stage = archive::temporary(Some(parent))?;
+    let start = Instant::now();
+    engine.extract(&prepared.archive, stage.path(), None, password, cancel)?;
+    let extract_time = start.elapsed();
+    let start = Instant::now();
+    if overwrite && let Ok(existing_meta) = fs::symlink_metadata(target_folder) {
+        let backup_dir = archive::temporary(Some(parent))?;
+        let backup_path = backup_dir
+            .path()
+            .join(target_folder.file_name().unwrap_or_default());
+        archive::move_new(target_folder, &backup_path)?;
+        if let Err(err) = archive::move_new(stage.path(), target_folder) {
+            let _ = archive::move_new(&backup_path, target_folder);
+            return Err(err.into());
+        }
+        if existing_meta.file_type().is_dir() {
+            let _ = fs::remove_dir_all(&backup_path);
+        } else {
+            let _ = fs::remove_file(&backup_path);
+        }
+    } else {
+        archive::move_new(stage.path(), target_folder)?;
+    }
+    Ok(Extraction {
+        destination: target_folder.to_path_buf(),
+        list_time: prepared.list_time,
+        extract_time,
+        publish_time: start.elapsed(),
+    })
+}
+
 pub fn extract_pair(
     engine: &Engine,
     sources: [&Path; 2],

@@ -19,7 +19,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         mpsc,
     },
     thread,
@@ -385,6 +385,8 @@ enum Task {
     BatchItem {
         source: PathBuf,
         destination: PathBuf,
+        target_folder: Option<PathBuf>,
+        overwrite: bool,
         threads: Option<usize>,
     },
     BatchPair {
@@ -416,6 +418,7 @@ impl Task {
         password: Option<&str>,
         cancel: &AtomicBool,
         performance: Controller,
+        progress: Arc<AtomicU8>,
     ) -> Result<Answer> {
         let engine = Engine::discover()?.with_performance(performance.clone());
         match self {
@@ -468,31 +471,43 @@ impl Task {
             Self::BatchItem {
                 source,
                 destination,
+                target_folder,
+                overwrite,
                 threads,
             } => {
+                let engine = engine.with_extract_progress(progress);
                 let engine = if let Some(threads) = threads {
                     engine.with_extract_threads(*threads)
                 } else {
                     engine
                 };
-                Ok(Answer::BatchItem(batch::extract_archive(
-                    &engine,
-                    source,
-                    destination,
-                    password,
-                    cancel,
-                )?))
+                let extraction = if let Some(target_folder) = target_folder {
+                    batch::extract_archive_to(
+                        &engine,
+                        source,
+                        target_folder,
+                        *overwrite,
+                        password,
+                        cancel,
+                    )?
+                } else {
+                    batch::extract_archive(&engine, source, destination, password, cancel)?
+                };
+                Ok(Answer::BatchItem(extraction))
             }
             Self::BatchPair {
                 sources,
                 destination,
-            } => Ok(Answer::BatchPair(batch::extract_pair(
-                &engine,
-                [&sources[0], &sources[1]],
-                destination,
-                &performance,
-                cancel,
-            ))),
+            } => {
+                let engine = engine.with_extract_progress(progress);
+                Ok(Answer::BatchPair(batch::extract_pair(
+                    &engine,
+                    [&sources[0], &sources[1]],
+                    destination,
+                    &performance,
+                    cancel,
+                )))
+            }
             #[cfg(windows)]
             Self::Copy {
                 archive,
@@ -506,6 +521,7 @@ impl Task {
                 password.map(str::to_owned),
             )?)),
             Self::OpenItem { archive, id } => {
+                let engine = engine.with_extract_progress(progress);
                 let storage = platform::staging("open")?;
                 let paths = engine.extract(
                     archive,
@@ -522,6 +538,7 @@ impl Task {
                 to,
                 folder,
             } => {
+                let engine = engine.with_extract_progress(progress);
                 let stage = archive::temporary(if *folder {
                     to.parent()
                 } else {
@@ -530,13 +547,147 @@ impl Task {
                 let files =
                     engine.extract(archive, stage.path(), ids.as_deref(), password, cancel)?;
                 archive::check(cancel)?;
+                let mut items = VecDeque::new();
+                if *folder {
+                    let parent = to
+                        .parent()
+                        .ok_or_else(|| Error::new("Invalid destination folder."))?
+                        .to_path_buf();
+                    let name = file_name(to);
+                    items.push_back(PendingItem {
+                        source: stage.path().to_path_buf(),
+                        destination_dir: parent,
+                        original_name: name,
+                        is_dir: true,
+                    });
+                } else {
+                    for source in files {
+                        let name = file_name(&source);
+                        let is_dir = std::fs::symlink_metadata(&source)
+                            .is_ok_and(|meta| meta.file_type().is_dir());
+                        items.push_back(PendingItem {
+                            source,
+                            destination_dir: to.clone(),
+                            original_name: name,
+                            is_dir,
+                        });
+                    }
+                }
+                let has_collision = items.iter().any(|item| {
+                    std::fs::symlink_metadata(item.destination_dir.join(&item.original_name))
+                        .is_ok()
+                });
+                if has_collision {
+                    return Ok(Answer::StagedPublish(PendingPublish {
+                        _stage: stage,
+                        items,
+                        output_folder: to.clone(),
+                        policy: None,
+                        moved_any: false,
+                    }));
+                }
                 if *folder {
                     archive::move_new(stage.path(), to)?;
                 } else {
-                    platform::publish(&files, to)?;
+                    let sources: Vec<PathBuf> = items.into_iter().map(|item| item.source).collect();
+                    platform::publish(&sources, to)?;
                 }
                 Ok(Answer::Extracted(to.clone()))
             }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConflictPolicy {
+    AutoRename,
+    Overwrite,
+    Skip,
+}
+
+struct PendingItem {
+    source: PathBuf,
+    destination_dir: PathBuf,
+    original_name: String,
+    is_dir: bool,
+}
+
+struct PendingPublish {
+    _stage: TempDir,
+    items: VecDeque<PendingItem>,
+    output_folder: PathBuf,
+    policy: Option<ConflictPolicy>,
+    moved_any: bool,
+}
+
+enum ConflictKind {
+    Extract(PendingPublish),
+    Batch {
+        source: PathBuf,
+        destination_dir: PathBuf,
+        original_name: String,
+    },
+}
+
+struct ConflictDialog {
+    kind: ConflictKind,
+    rename_input: String,
+    apply_to_all: bool,
+    error: Option<String>,
+}
+
+impl ConflictDialog {
+    fn new_extract(pending: PendingPublish) -> Self {
+        let (dir, name, is_dir) = pending
+            .items
+            .front()
+            .map(|item| {
+                (
+                    item.destination_dir.as_path(),
+                    item.original_name.as_str(),
+                    item.is_dir,
+                )
+            })
+            .unwrap_or((Path::new("."), "", false));
+        let rename_input = platform::suggest_unique_name(dir, name, is_dir);
+        Self {
+            kind: ConflictKind::Extract(pending),
+            rename_input,
+            apply_to_all: false,
+            error: None,
+        }
+    }
+
+    fn new_batch(source: PathBuf, destination_dir: PathBuf, original_name: String) -> Self {
+        let rename_input = platform::suggest_unique_name(&destination_dir, &original_name, true);
+        Self {
+            kind: ConflictKind::Batch {
+                source,
+                destination_dir,
+                original_name,
+            },
+            rename_input,
+            apply_to_all: false,
+            error: None,
+        }
+    }
+
+    fn current_info(&self) -> (&Path, &str, bool, bool) {
+        match &self.kind {
+            ConflictKind::Extract(pending) => {
+                let item = pending.items.front().expect("colliding item");
+                (
+                    &item.destination_dir,
+                    &item.original_name,
+                    item.is_dir,
+                    pending.items.len() > 1,
+                )
+            }
+            ConflictKind::Batch {
+                destination_dir,
+                original_name,
+                ..
+            } => (destination_dir, original_name, true, true),
         }
     }
 }
@@ -546,6 +697,7 @@ enum Answer {
     Tested,
     Hash(String),
     Extracted(PathBuf),
+    StagedPublish(PendingPublish),
     BatchItem(batch::Extraction),
     BatchPair([Result<batch::Extraction>; 2]),
     #[cfg(windows)]
@@ -565,12 +717,15 @@ struct BatchQueue {
     passwords: VecDeque<PathBuf>,
     total: usize,
     canceled: bool,
+    conflict_policy: Option<ConflictPolicy>,
 }
 
 struct Running {
     task: Task,
     password: Option<String>,
     stop: Arc<AtomicBool>,
+    progress: Arc<AtomicU8>,
+    eta: chrome::EtaEstimator,
     result: mpsc::Receiver<Result<Answer>>,
 }
 
@@ -740,6 +895,7 @@ enum Sheet {
     },
     Delete(Vec<usize>),
     DeleteLocal(Vec<PathBuf>),
+    Conflict(ConflictDialog),
     OpenProgram(usize),
     Hash {
         digest: String,
@@ -902,13 +1058,16 @@ impl Desktop {
         }
         let (send, result) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(AtomicU8::new(archive::PROGRESS_UNKNOWN));
         let worker_task = task.clone();
         let cancel = stop.clone();
+        let worker_progress = progress.clone();
         let secret = password.clone();
         let performance = self.performance.clone();
         let ctx = ctx.clone();
         thread::spawn(move || {
-            let result = worker_task.execute(secret.as_deref(), &cancel, performance);
+            let result =
+                worker_task.execute(secret.as_deref(), &cancel, performance, worker_progress);
             let _ = send.send(result);
             ctx.request_repaint();
         });
@@ -917,6 +1076,8 @@ impl Desktop {
             task,
             password,
             stop,
+            progress,
+            eta: chrome::EtaEstimator::start(),
             result,
         });
     }
@@ -1025,11 +1186,13 @@ impl Desktop {
             fast_disk,
             passwords: VecDeque::new(),
             canceled: false,
+            conflict_policy: None,
         });
         self.next_batch_item(ctx);
     }
 
     fn next_batch_item(&mut self, ctx: &egui::Context) {
+        let lang = self.lang;
         let Some(queue) = self.batch.as_mut() else {
             return;
         };
@@ -1040,6 +1203,8 @@ impl Desktop {
                 task: Task::BatchItem {
                     source,
                     destination: queue.destination.clone(),
+                    target_folder: None,
+                    overwrite: false,
                     threads: queue.threads,
                 },
                 value: String::new(),
@@ -1048,7 +1213,7 @@ impl Desktop {
             });
             return;
         }
-        if !queue.canceled
+        while !queue.canceled
             && let Some(source) = queue.remaining.pop_front()
         {
             let status = format!(
@@ -1057,9 +1222,63 @@ impl Desktop {
                 queue.total,
                 file_name(&source)
             );
+            let default_name = extraction_name(&source);
+            let default_target = queue.destination.join(&default_name);
+            if std::fs::symlink_metadata(&default_target).is_ok() {
+                match queue.conflict_policy {
+                    Some(ConflictPolicy::AutoRename) => {
+                        let unique =
+                            platform::suggest_unique_name(&queue.destination, &default_name, true);
+                        let task = Task::BatchItem {
+                            source,
+                            destination: queue.destination.clone(),
+                            target_folder: Some(queue.destination.join(unique)),
+                            overwrite: false,
+                            threads: queue.threads,
+                        };
+                        self.start(ctx, task, None);
+                        self.status = status;
+                        return;
+                    }
+                    Some(ConflictPolicy::Overwrite) => {
+                        let task = Task::BatchItem {
+                            source,
+                            destination: queue.destination.clone(),
+                            target_folder: Some(default_target),
+                            overwrite: true,
+                            threads: queue.threads,
+                        };
+                        self.start(ctx, task, None);
+                        self.status = status;
+                        return;
+                    }
+                    Some(ConflictPolicy::Skip) => {
+                        let skipped = Error::new(lang.text(
+                            "Pulado pelo usuário.",
+                            "Skipped by user.",
+                            "Omitido por el usuario.",
+                        ));
+                        queue.results.push((source, Err(skipped)));
+                        continue;
+                    }
+                    None => {
+                        let dest = queue.destination.clone();
+                        self.sheet = Some(Sheet::Conflict(ConflictDialog::new_batch(
+                            source,
+                            dest,
+                            default_name,
+                        )));
+                        return;
+                    }
+                }
+            }
             let plan = self.performance.plan();
+            let second_collides = queue.remaining.front().is_some_and(|next| {
+                std::fs::symlink_metadata(queue.destination.join(extraction_name(next))).is_ok()
+            });
             let task = if queue.fast_disk
                 && plan.parallel
+                && !second_collides
                 && let Some(other) = queue.remaining.pop_front()
             {
                 Task::BatchPair {
@@ -1070,6 +1289,8 @@ impl Desktop {
                 Task::BatchItem {
                     source,
                     destination: queue.destination.clone(),
+                    target_folder: Some(default_target),
+                    overwrite: false,
                     threads: queue.threads,
                 }
             };
@@ -1271,6 +1492,7 @@ impl Desktop {
             }
             Answer::Extracted(folder) => {
                 self.output = Some(folder);
+                let _ = self.fs_browser.reload();
                 self.status = self
                     .text(
                         "Extração concluída",
@@ -1278,6 +1500,9 @@ impl Desktop {
                         "Extracción completada",
                     )
                     .into();
+            }
+            Answer::StagedPublish(pending) => {
+                self.advance_pending_publish(pending);
             }
             #[cfg(windows)]
             Answer::Clipboard(selection) => {
@@ -1312,6 +1537,71 @@ impl Desktop {
                 }
                 Err(error) => self.error(error),
             },
+        }
+    }
+
+    fn advance_pending_publish(&mut self, mut pending: PendingPublish) {
+        while let Some(item) = pending.items.pop_front() {
+            let target = item.destination_dir.join(&item.original_name);
+            let exists = std::fs::symlink_metadata(&target).is_ok();
+            if !exists {
+                if let Err(err) = archive::move_new(&item.source, &target) {
+                    self.error(err.into());
+                    return;
+                }
+                pending.moved_any = true;
+                continue;
+            }
+            match pending.policy {
+                Some(ConflictPolicy::AutoRename) => {
+                    let unique = platform::suggest_unique_name(
+                        &item.destination_dir,
+                        &item.original_name,
+                        item.is_dir,
+                    );
+                    let renamed = item.destination_dir.join(unique);
+                    if let Err(err) = archive::move_new(&item.source, &renamed) {
+                        self.error(err.into());
+                        return;
+                    }
+                    if pending.items.is_empty() && pending.output_folder == target {
+                        pending.output_folder = renamed;
+                    }
+                    pending.moved_any = true;
+                }
+                Some(ConflictPolicy::Overwrite) => {
+                    if let Err(err) = platform::replace_path(&item.source, &target) {
+                        self.error(err);
+                        return;
+                    }
+                    pending.moved_any = true;
+                }
+                Some(ConflictPolicy::Skip) => {}
+                None => {
+                    pending.items.push_front(item);
+                    self.sheet = Some(Sheet::Conflict(ConflictDialog::new_extract(pending)));
+                    return;
+                }
+            }
+        }
+        let _ = self.fs_browser.reload();
+        if pending.moved_any {
+            self.output = Some(pending.output_folder);
+            self.status = self
+                .text(
+                    "Extração concluída",
+                    "Extraction complete",
+                    "Extracción completada",
+                )
+                .into();
+        } else {
+            self.status = self
+                .text(
+                    "Nenhum item extraído",
+                    "No items extracted",
+                    "No se extrajo ningún elemento",
+                )
+                .into();
         }
     }
 
@@ -2465,19 +2755,56 @@ impl Desktop {
                         ));
                     });
             }
+            let lang = self.lang;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(running) = &self.running {
+                if let Some(running) = &mut self.running {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(80));
                     if ui
-                        .button(self.text("Cancelar", "Cancel", "Cancelar"))
+                        .button(lang.text("Cancelar", "Cancel", "Cancelar"))
                         .clicked()
                     {
                         running.stop.store(true, Ordering::Relaxed);
                     }
-                    let fraction = self
-                        .batch
-                        .as_ref()
-                        .filter(|queue| queue.total > 0)
-                        .map(|queue| queue.results.len() as f32 / queue.total as f32);
+                    let raw = running.progress.load(Ordering::Relaxed);
+                    let sub_fraction = (raw <= 100).then(|| f32::from(raw) / 100.0);
+                    let fraction = if let Some(queue) = self.batch.as_ref().filter(|q| q.total > 0)
+                    {
+                        let base = queue.results.len() as f32;
+                        let part = sub_fraction.unwrap_or(0.0);
+                        Some(((base + part) / queue.total as f32).clamp(0.0, 1.0))
+                    } else {
+                        sub_fraction
+                    };
+                    let scale = FontScale::current(ui);
+                    let metric_text = if let Some(frac) = fraction {
+                        let pct = (frac * 100.0).round() as u8;
+                        match running.eta.update(frac, std::time::Instant::now()) {
+                            chrome::EtaDisplay::Calculating => {
+                                format!("{pct:>3}% · {}", self.lang.eta_calculating())
+                            }
+                            chrome::EtaDisplay::Remaining(0) => format!("{pct:>3}%"),
+                            chrome::EtaDisplay::Remaining(secs) => {
+                                format!("{pct:>3}% · {}", chrome::format_eta(secs))
+                            }
+                        }
+                    } else {
+                        self.lang.eta_calculating().to_owned()
+                    };
+                    // Fixed reserved width keeps the Cancel button completely steady as numbers update.
+                    let metric_width = (144.0 * scale.factor()).round();
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(metric_width, (22.0 * scale.factor()).round()),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new(metric_text)
+                                    .monospace()
+                                    .small()
+                                    .color(ui.visuals().weak_text_color()),
+                            );
+                        },
+                    );
                     chrome::progress(ui, fraction);
                 } else if let Some(output) = &self.output
                     && ui
@@ -2500,6 +2827,14 @@ impl Desktop {
         let mut execute = None;
         let mut begin_batch = None;
         let mut delete_local: Option<Vec<PathBuf>> = None;
+        enum ConflictChoice {
+            Rename(String),
+            AutoRename,
+            Overwrite,
+            Skip,
+            Cancel,
+        }
+        let mut conflict_choice: Option<(ConflictChoice, bool)> = None;
         let render = |ui: &mut egui::Ui| {
             ui.set_width(455.0);
             match &mut sheet {
@@ -2697,13 +3032,22 @@ impl Desktop {
                         ui.add_space(4.0);
                     }
 
+                    let modal_budget = (ctx.content_rect().height() - 104.0).max(260.0);
+                    let mut reserved = 172.0;
+                    if !supported {
+                        reserved += 52.0;
+                    }
+                    if !state.pending_confirm.is_empty() {
+                        reserved += 116.0;
+                    }
+                    if state.error.is_some() || state.feedback.is_some() {
+                        reserved += 28.0;
+                    }
+                    let scroll_height = (modal_budget - reserved).clamp(135.0, 310.0);
                     egui::ScrollArea::vertical()
                         .id_salt("associations-grid-scroll")
-                        .max_height(if state.pending_confirm.is_empty() {
-                            270.0
-                        } else {
-                            205.0
-                        })
+                        .max_height(scroll_height)
+                        .auto_shrink([false, false])
                         .show(ui, |ui| {
                             for group in FormatGroup::ALL {
                                 egui::Frame::new()
@@ -2773,9 +3117,9 @@ impl Desktop {
                                                                     });
                                                             }
                                                             AssociationStatus::Registered => {
-                                                                let fg = ui.visuals().hyperlink_color;
+                                                                let fg = ui.visuals().warn_fg_color;
                                                                 egui::Frame::new()
-                                                                    .fill(fg.linear_multiply(0.16))
+                                                                    .fill(fg.linear_multiply(0.18))
                                                                     .corner_radius(7)
                                                                     .inner_margin(
                                                                         egui::Margin::symmetric(
@@ -2788,6 +3132,7 @@ impl Desktop {
                                                                                 lang.assoc_badge_registered(),
                                                                             )
                                                                             .small()
+                                                                            .strong()
                                                                             .color(fg),
                                                                         );
                                                                     })
@@ -2855,7 +3200,9 @@ impl Desktop {
                         ui.colored_label(self.theme.success_color(ui.visuals()), feedback);
                     }
 
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         close = ui.button(lang.text("Fechar", "Close", "Cerrar")).clicked();
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3445,6 +3792,88 @@ impl Desktop {
                         }
                     });
                 }
+                Sheet::Conflict(dialog) => {
+                    ui.set_width(510.0);
+                    let (dest_dir, orig_name, _is_dir, has_more) = dialog.current_info();
+                    let dest_dir = dest_dir.to_path_buf();
+                    let conflicting_path = dest_dir.join(orig_name);
+                    ui.heading(lang.conflict_title());
+                    ui.label(
+                        RichText::new(lang.conflict_subtitle())
+                            .color(ui.visuals().weak_text_color()),
+                    );
+                    ui.add_space(6.0);
+                    egui::Frame::new()
+                        .fill(ui.visuals().faint_bg_color)
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(conflicting_path.display().to_string()).strong(),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    ui.add_space(8.0);
+                    ui.label(lang.conflict_rename_label());
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut dialog.rename_input)
+                            .desired_width(f32::INFINITY),
+                    );
+                    let candidate = dialog.rename_input.clone();
+                    let validation = if platform::validate_entry_name(&candidate).is_err() {
+                        Err(lang.conflict_invalid_name())
+                    } else if std::fs::symlink_metadata(dest_dir.join(&candidate)).is_ok() {
+                        Err(lang.conflict_exists_error())
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(msg) = validation {
+                        ui.colored_label(ui.visuals().error_fg_color, msg);
+                    } else if let Some(err) = &dialog.error {
+                        ui.colored_label(ui.visuals().error_fg_color, err);
+                    }
+                    if has_more {
+                        ui.add_space(4.0);
+                        ui.checkbox(&mut dialog.apply_to_all, lang.conflict_apply_all());
+                    }
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    let apply_all = dialog.apply_to_all;
+                    let enter_rename = edit.lost_focus()
+                        && ctx.input(|input| input.key_pressed(Key::Enter))
+                        && validation.is_ok();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button(lang.text("Cancelar", "Cancel", "Cancelar"))
+                            .clicked()
+                        {
+                            conflict_choice = Some((ConflictChoice::Cancel, false));
+                        }
+                        if has_more && ui.button(lang.conflict_skip()).clicked() {
+                            conflict_choice = Some((ConflictChoice::Skip, apply_all));
+                        }
+                        if ui.button(lang.conflict_overwrite()).clicked() {
+                            conflict_choice = Some((ConflictChoice::Overwrite, apply_all));
+                        }
+                        if ui.button(lang.conflict_auto_rename()).clicked() {
+                            conflict_choice = Some((ConflictChoice::AutoRename, apply_all));
+                        }
+                        if ui
+                            .add_enabled_ui(validation.is_ok(), |ui| {
+                                chrome::primary_text(ui, lang.conflict_rename())
+                            })
+                            .inner
+                            .clicked()
+                            || enter_rename
+                        {
+                            conflict_choice = Some((ConflictChoice::Rename(candidate), apply_all));
+                        }
+                    });
+                }
                 Sheet::OpenProgram(id) => {
                     ui.heading(lang.text(
                         "Abrir item executável?",
@@ -3564,7 +3993,174 @@ impl Desktop {
             .frame(frame)
             .backdrop_color(backdrop)
             .show(ctx, |ui| chrome::overlay_contents(ui, frame, render));
-        if let Some(targets) = delete_local {
+        if let Some((choice, apply_all)) = conflict_choice {
+            if let Sheet::Conflict(dialog) = sheet {
+                match dialog.kind {
+                    ConflictKind::Extract(mut pending) => match choice {
+                        ConflictChoice::Cancel => {
+                            let _ = self.fs_browser.reload();
+                            self.status = self
+                                .text(
+                                    "Operação cancelada",
+                                    "Operation canceled",
+                                    "Operación cancelada",
+                                )
+                                .into();
+                        }
+                        ConflictChoice::Rename(new_name) => {
+                            if let Some(item) = pending.items.pop_front() {
+                                let target = item.destination_dir.join(&new_name);
+                                if let Err(err) = archive::move_new(&item.source, &target) {
+                                    self.error(err.into());
+                                    return;
+                                }
+                                if pending.items.is_empty()
+                                    && pending.output_folder
+                                        == item.destination_dir.join(&item.original_name)
+                                {
+                                    pending.output_folder = target;
+                                }
+                                pending.moved_any = true;
+                            }
+                            if apply_all {
+                                pending.policy = Some(ConflictPolicy::AutoRename);
+                            }
+                            self.advance_pending_publish(pending);
+                        }
+                        ConflictChoice::AutoRename => {
+                            if let Some(item) = pending.items.pop_front() {
+                                let unique = platform::suggest_unique_name(
+                                    &item.destination_dir,
+                                    &item.original_name,
+                                    item.is_dir,
+                                );
+                                let target = item.destination_dir.join(&unique);
+                                if let Err(err) = archive::move_new(&item.source, &target) {
+                                    self.error(err.into());
+                                    return;
+                                }
+                                if pending.items.is_empty()
+                                    && pending.output_folder
+                                        == item.destination_dir.join(&item.original_name)
+                                {
+                                    pending.output_folder = target;
+                                }
+                                pending.moved_any = true;
+                            }
+                            if apply_all {
+                                pending.policy = Some(ConflictPolicy::AutoRename);
+                            }
+                            self.advance_pending_publish(pending);
+                        }
+                        ConflictChoice::Overwrite => {
+                            if let Some(item) = pending.items.pop_front() {
+                                let target = item.destination_dir.join(&item.original_name);
+                                if let Err(err) = platform::replace_path(&item.source, &target) {
+                                    self.error(err);
+                                    return;
+                                }
+                                pending.moved_any = true;
+                            }
+                            if apply_all {
+                                pending.policy = Some(ConflictPolicy::Overwrite);
+                            }
+                            self.advance_pending_publish(pending);
+                        }
+                        ConflictChoice::Skip => {
+                            let _ = pending.items.pop_front();
+                            if apply_all {
+                                pending.policy = Some(ConflictPolicy::Skip);
+                            }
+                            self.advance_pending_publish(pending);
+                        }
+                    },
+                    ConflictKind::Batch {
+                        source,
+                        destination_dir,
+                        original_name,
+                    } => {
+                        let threads = self.batch.as_ref().and_then(|q| q.threads);
+                        match choice {
+                            ConflictChoice::Cancel => {
+                                if let Some(queue) = self.batch.as_mut() {
+                                    queue.canceled = true;
+                                }
+                                self.next_batch_item(ctx);
+                            }
+                            ConflictChoice::Rename(new_name) => {
+                                if apply_all && let Some(queue) = self.batch.as_mut() {
+                                    queue.conflict_policy = Some(ConflictPolicy::AutoRename);
+                                }
+                                let target = destination_dir.join(new_name);
+                                self.start(
+                                    ctx,
+                                    Task::BatchItem {
+                                        source,
+                                        destination: destination_dir,
+                                        target_folder: Some(target),
+                                        overwrite: false,
+                                        threads,
+                                    },
+                                    None,
+                                );
+                            }
+                            ConflictChoice::AutoRename => {
+                                if apply_all && let Some(queue) = self.batch.as_mut() {
+                                    queue.conflict_policy = Some(ConflictPolicy::AutoRename);
+                                }
+                                let unique = platform::suggest_unique_name(
+                                    &destination_dir,
+                                    &original_name,
+                                    true,
+                                );
+                                self.start(
+                                    ctx,
+                                    Task::BatchItem {
+                                        source,
+                                        destination: destination_dir.clone(),
+                                        target_folder: Some(destination_dir.join(unique)),
+                                        overwrite: false,
+                                        threads,
+                                    },
+                                    None,
+                                );
+                            }
+                            ConflictChoice::Overwrite => {
+                                if apply_all && let Some(queue) = self.batch.as_mut() {
+                                    queue.conflict_policy = Some(ConflictPolicy::Overwrite);
+                                }
+                                let target = destination_dir.join(original_name);
+                                self.start(
+                                    ctx,
+                                    Task::BatchItem {
+                                        source,
+                                        destination: destination_dir,
+                                        target_folder: Some(target),
+                                        overwrite: true,
+                                        threads,
+                                    },
+                                    None,
+                                );
+                            }
+                            ConflictChoice::Skip => {
+                                if let Some(queue) = self.batch.as_mut() {
+                                    if apply_all {
+                                        queue.conflict_policy = Some(ConflictPolicy::Skip);
+                                    }
+                                    let skipped = Error::new(lang.text(
+                                        "Pulado pelo usuário.",
+                                        "Skipped by user.",
+                                        "Omitido por el usuario.",
+                                    ));
+                                    queue.results.push((source, Err(skipped)));
+                                }
+                                self.next_batch_item(ctx);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let Some(targets) = delete_local {
             self.clear_clipboard_for_paths(&targets);
             if self.archive.as_ref().is_some_and(|open| {
                 targets
@@ -4204,5 +4800,52 @@ mod tests {
         assert!(desktop.rows.is_empty());
         assert_eq!(desktop.fs_browser.current_dir(), folder.as_path());
         assert!(matches!(desktop.sheet, Some(Sheet::Error(_))));
+    }
+
+    #[test]
+    fn pending_publish_opens_conflict_modal_and_auto_renames_without_overwriting() {
+        let dest = tempfile::tempdir().unwrap();
+        let existing = dest.path().join("notes.txt");
+        std::fs::write(&existing, b"original-content").unwrap();
+
+        let stage = tempfile::tempdir_in(dest.path()).unwrap();
+        let staged_file = stage.path().join("notes.txt");
+        std::fs::write(&staged_file, b"new-content").unwrap();
+
+        let mut items = VecDeque::new();
+        items.push_back(PendingItem {
+            source: staged_file,
+            destination_dir: dest.path().to_path_buf(),
+            original_name: "notes.txt".into(),
+            is_dir: false,
+        });
+        let pending = PendingPublish {
+            _stage: stage,
+            items,
+            output_folder: dest.path().to_path_buf(),
+            policy: None,
+            moved_any: false,
+        };
+
+        let mut desktop = Desktop::new(Launch::Empty);
+        desktop.advance_pending_publish(pending);
+        let Some(Sheet::Conflict(mut dialog)) = desktop.sheet.take() else {
+            panic!("collision must open Conflict modal");
+        };
+        assert_eq!(dialog.rename_input, "notes (2).txt");
+
+        // Applying AutoRename must keep original file untouched and write "notes (2).txt".
+        let ConflictKind::Extract(mut pending) = dialog.kind else {
+            panic!("expected extract conflict");
+        };
+        pending.policy = Some(ConflictPolicy::AutoRename);
+        desktop.advance_pending_publish(pending);
+        assert!(desktop.sheet.is_none());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"original-content");
+        assert_eq!(
+            std::fs::read(dest.path().join("notes (2).txt")).unwrap(),
+            b"new-content"
+        );
+        dialog.error = None;
     }
 }

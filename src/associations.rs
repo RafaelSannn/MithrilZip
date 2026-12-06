@@ -360,6 +360,92 @@ pub fn all_extensions() -> BTreeSet<String> {
         .collect()
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EffectiveProbe {
+    pub com_current_prog_id: Option<String>,
+    pub assoc_prog_id: Option<String>,
+    pub assoc_executable: Option<String>,
+    pub user_choice_prog_id: Option<String>,
+    pub registered_in_hkcu: bool,
+}
+
+pub(crate) fn is_mithrilzip_prog_id(prog_id: &str, spec: &FormatSpec) -> bool {
+    let trimmed = prog_id.trim();
+    trimmed.eq_ignore_ascii_case(spec.prog_id)
+        || trimmed.to_ascii_lowercase().starts_with("mithrilzip.")
+}
+
+pub(crate) fn is_mithrilzip_executable(path: &str) -> bool {
+    let trimmed = path.trim().trim_matches('"');
+    Path::new(trimmed)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("mithrilzip.exe"))
+}
+
+pub(crate) fn classify_extension_status(
+    spec: &FormatSpec,
+    probe: &EffectiveProbe,
+) -> AssociationStatus {
+    // Explicit UserChoice / UserChoiceLatest owned by another app always wins over HKCU\Classes.
+    if let Some(uc) = probe.user_choice_prog_id.as_deref()
+        && !uc.trim().is_empty()
+        && !is_mithrilzip_prog_id(uc, spec)
+    {
+        return if probe.registered_in_hkcu {
+            AssociationStatus::Registered
+        } else {
+            AssociationStatus::Unassociated
+        };
+    }
+
+    let mut observed_effective = false;
+    let mut all_effective_match = true;
+
+    if let Some(exe) = probe.assoc_executable.as_deref()
+        && !exe.trim().is_empty()
+    {
+        observed_effective = true;
+        if !is_mithrilzip_executable(exe) {
+            all_effective_match = false;
+        }
+    }
+    if let Some(prog) = probe.assoc_prog_id.as_deref()
+        && !prog.trim().is_empty()
+    {
+        observed_effective = true;
+        if !is_mithrilzip_prog_id(prog, spec) {
+            all_effective_match = false;
+        }
+    }
+    if let Some(com_prog) = probe.com_current_prog_id.as_deref()
+        && !com_prog.trim().is_empty()
+    {
+        observed_effective = true;
+        if !is_mithrilzip_prog_id(com_prog, spec) {
+            all_effective_match = false;
+        }
+    }
+
+    if observed_effective && all_effective_match {
+        return AssociationStatus::Default;
+    }
+    if !observed_effective
+        && probe
+            .user_choice_prog_id
+            .as_deref()
+            .is_some_and(|uc| is_mithrilzip_prog_id(uc, spec))
+    {
+        return AssociationStatus::Default;
+    }
+
+    if probe.registered_in_hkcu {
+        AssociationStatus::Registered
+    } else {
+        AssociationStatus::Unassociated
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ApplyReport {
     pub statuses: Vec<(&'static str, AssociationStatus)>,
@@ -416,12 +502,13 @@ mod win {
                 },
             },
             UI::Shell::{
-                AL_EFFECTIVE, AT_FILEEXTENSION, ApplicationAssociationRegistration,
+                AL_EFFECTIVE, ASSOCF_NONE, ASSOCSTR, ASSOCSTR_EXECUTABLE, ASSOCSTR_PROGID,
+                AT_FILEEXTENSION, ApplicationAssociationRegistration, AssocQueryStringW,
                 IApplicationAssociationRegistration, SHCNE_ASSOCCHANGED, SHCNF_IDLIST,
                 SHChangeNotify,
             },
         },
-        core::{BOOL, PCWSTR, PWSTR},
+        core::{PCWSTR, PWSTR},
     };
 
     fn to_wide(value: &str) -> Vec<u16> {
@@ -613,75 +700,91 @@ mod win {
         }
     }
 
+    fn query_user_choice_prog_id(extension: &str) -> Option<String> {
+        // Windows 11 24H2+ stores protected per-user overrides in UserChoiceLatest\ProgId.
+        query_sz(
+            &format!(
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{extension}\UserChoiceLatest\ProgId"
+            ),
+            Some("ProgId"),
+        )
+        .filter(|val| !val.trim().is_empty())
+        .or_else(|| {
+            query_sz(
+                &format!(
+                    r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{extension}\UserChoice"
+                ),
+                Some("ProgId"),
+            )
+            .filter(|val| !val.trim().is_empty())
+        })
+    }
+
+    fn assoc_query_string(extension: &str, kind: ASSOCSTR) -> Option<String> {
+        let ext_wide = to_wide(extension);
+        let mut len = 0u32;
+        let _ = unsafe {
+            AssocQueryStringW(
+                ASSOCF_NONE,
+                kind,
+                PCWSTR(ext_wide.as_ptr()),
+                PCWSTR::null(),
+                None,
+                &mut len,
+            )
+        };
+        if len == 0 || len > 4096 {
+            return None;
+        }
+        let mut buf = vec![0u16; len as usize];
+        let hr = unsafe {
+            AssocQueryStringW(
+                ASSOCF_NONE,
+                kind,
+                PCWSTR(ext_wide.as_ptr()),
+                PCWSTR::null(),
+                Some(PWSTR(buf.as_mut_ptr())),
+                &mut len,
+            )
+        };
+        if hr.is_err() {
+            return None;
+        }
+        let end = buf.iter().position(|&ch| ch == 0).unwrap_or(buf.len());
+        let text = String::from_utf16_lossy(&buf[..end]).trim().to_owned();
+        (!text.is_empty()).then_some(text)
+    }
+
     fn query_extension_status(
         reg: Option<&IApplicationAssociationRegistration>,
         spec: &FormatSpec,
     ) -> AssociationStatus {
         let ext_wide = to_wide(spec.extension);
-        let app_wide = to_wide(APP_NAME);
-
-        let is_default_com = reg.is_some_and(|iface| {
-            let by_app = unsafe {
-                iface.QueryAppIsDefault(
-                    PCWSTR(ext_wide.as_ptr()),
-                    AT_FILEEXTENSION,
-                    AL_EFFECTIVE,
-                    PCWSTR(app_wide.as_ptr()),
-                )
-            };
-            if matches!(by_app, Ok(BOOL(1))) {
-                return true;
-            }
+        let com_current_prog_id = reg.and_then(|iface| {
             let current = unsafe {
                 iface.QueryCurrentDefault(PCWSTR(ext_wide.as_ptr()), AT_FILEEXTENSION, AL_EFFECTIVE)
             };
-            if let Ok(pwstr) = current
-                && let Some(prog) = pwstr_to_string_and_free(pwstr)
-            {
-                return prog == spec.prog_id || prog.starts_with("MithrilZip.");
-            }
-            false
+            current.ok().and_then(pwstr_to_string_and_free)
         });
-
-        if is_default_com {
-            return AssociationStatus::Default;
-        }
-
-        let user_choice_prog = query_sz(
-            &format!(
-                r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{}\UserChoice",
-                spec.extension
-            ),
-            Some("ProgId"),
-        );
-        if user_choice_prog
-            .as_deref()
-            .is_some_and(|prog| prog == spec.prog_id || prog.starts_with("MithrilZip."))
-        {
-            return AssociationStatus::Default;
-        }
+        let assoc_prog_id = assoc_query_string(spec.extension, ASSOCSTR_PROGID);
+        let assoc_executable = assoc_query_string(spec.extension, ASSOCSTR_EXECUTABLE);
+        let user_choice_prog_id = query_user_choice_prog_id(spec.extension);
 
         let open_with_key = format!(r"Software\Classes\{}\OpenWithProgids", spec.extension);
         let cap_registered = query_sz(CAPABILITIES_FILE_ASSOC_KEY, Some(spec.extension))
-            .is_some_and(|val| val == spec.prog_id);
+            .is_some_and(|val| is_mithrilzip_prog_id(&val, spec));
         let open_with_registered = has_value(&open_with_key, spec.prog_id);
-        let hkcu_default_is_ours = user_choice_prog.is_none()
-            && query_sz(&format!(r"Software\Classes\{}", spec.extension), None)
-                .is_some_and(|val| val == spec.prog_id || val.starts_with("MithrilZip."));
+        let prog_exists =
+            open_key(&format!(r"Software\Classes\{}", spec.prog_id), KEY_READ.0).is_some();
 
-        if hkcu_default_is_ours {
-            // If UserChoice does not override it and HKCU default points directly to us
-            // while COM didn't resolve otherwise, report Default when ProgID exists.
-            if open_key(&format!(r"Software\Classes\{}", spec.prog_id), KEY_READ.0).is_some() {
-                return AssociationStatus::Default;
-            }
-        }
-
-        if cap_registered || open_with_registered {
-            AssociationStatus::Registered
-        } else {
-            AssociationStatus::Unassociated
-        }
+        let probe = EffectiveProbe {
+            com_current_prog_id,
+            assoc_prog_id,
+            assoc_executable,
+            user_choice_prog_id,
+            registered_in_hkcu: prog_exists && (cap_registered || open_with_registered),
+        };
+        classify_extension_status(spec, &probe)
     }
 
     pub fn query_statuses() -> Result<Vec<(&'static str, AssociationStatus)>> {
@@ -767,22 +870,16 @@ mod win {
                     };
                 }
 
-                // On uncontested extensions (no UserChoice and no conflicting HKCU ProgID),
+                // On uncontested extensions (no UserChoice/UserChoiceLatest and no conflicting HKCU ProgID),
                 // set HKCU\Software\Classes\.ext (Default) so clean systems associate immediately.
-                let user_choice_prog = query_sz(
-                    &format!(
-                        r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{}\UserChoice",
-                        spec.extension
-                    ),
-                    Some("ProgId"),
-                );
+                let user_choice_prog = query_user_choice_prog_id(spec.extension);
                 let current_hkcu_default = query_sz(&ext_key, None);
                 let uncontested_user_choice = user_choice_prog
                     .as_deref()
-                    .is_none_or(|p| p == spec.prog_id || p.starts_with("MithrilZip."));
-                let uncontested_hkcu = current_hkcu_default.as_deref().is_none_or(|p| {
-                    p.is_empty() || p == spec.prog_id || p.starts_with("MithrilZip.")
-                });
+                    .is_none_or(|p| is_mithrilzip_prog_id(p, spec));
+                let uncontested_hkcu = current_hkcu_default
+                    .as_deref()
+                    .is_none_or(|p| p.is_empty() || is_mithrilzip_prog_id(p, spec));
                 if uncontested_user_choice && uncontested_hkcu {
                     let ek = create_key(&ext_key)?;
                     set_sz(&ek, None, spec.prog_id)?;
@@ -909,6 +1006,66 @@ mod tests {
             statuses
                 .iter()
                 .all(|(_, s)| *s == AssociationStatus::UnsupportedPlatform)
+        );
+    }
+
+    #[test]
+    fn classify_never_reports_false_positive_default_when_other_handler_is_effective() {
+        let zip = spec_for_extension(".zip").unwrap();
+        let rar = spec_for_extension(".rar").unwrap();
+
+        // Registered in HKCU, but UserChoice points to Windows Explorer (CompressedFolder).
+        let explorer_owned = EffectiveProbe {
+            com_current_prog_id: Some("CompressedFolder".into()),
+            assoc_prog_id: Some("CompressedFolder".into()),
+            assoc_executable: Some(r"C:\Windows\explorer.exe".into()),
+            user_choice_prog_id: Some("CompressedFolder".into()),
+            registered_in_hkcu: true,
+        };
+        assert_eq!(
+            classify_extension_status(zip, &explorer_owned),
+            AssociationStatus::Registered
+        );
+
+        // Even if UserChoice is absent, AssocQueryStringW pointing to WinRAR must NOT report Default.
+        let winrar_effective = EffectiveProbe {
+            com_current_prog_id: Some("MithrilZip.Rar".into()),
+            assoc_prog_id: Some("WinRAR".into()),
+            assoc_executable: Some(r"C:\Program Files\WinRAR\WinRAR.exe".into()),
+            user_choice_prog_id: None,
+            registered_in_hkcu: true,
+        };
+        assert_eq!(
+            classify_extension_status(rar, &winrar_effective),
+            AssociationStatus::Registered
+        );
+
+        // Only when effective handler genuinely resolves to MithrilZip does it report Default.
+        let mithril_effective = EffectiveProbe {
+            com_current_prog_id: Some("MithrilZip.Zip".into()),
+            assoc_prog_id: Some("MithrilZip.Zip".into()),
+            assoc_executable: Some(
+                r"C:\Users\Dev\AppData\Local\Programs\MithrilZip\MithrilZip.exe".into(),
+            ),
+            user_choice_prog_id: Some("MithrilZip.Zip".into()),
+            registered_in_hkcu: true,
+        };
+        assert_eq!(
+            classify_extension_status(zip, &mithril_effective),
+            AssociationStatus::Default
+        );
+
+        // Unregistered and owned by another app -> Unassociated.
+        let unassociated = EffectiveProbe {
+            com_current_prog_id: Some("7-Zip.7z".into()),
+            assoc_prog_id: Some("7-Zip.7z".into()),
+            assoc_executable: Some(r"C:\Program Files\7-Zip\7zFM.exe".into()),
+            user_choice_prog_id: Some("7-Zip.7z".into()),
+            registered_in_hkcu: false,
+        };
+        assert_eq!(
+            classify_extension_status(zip, &unassociated),
+            AssociationStatus::Unassociated
         );
     }
 }

@@ -58,6 +58,8 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 pub type Result<T> = std::result::Result<T, Error>;
 
+pub const PROGRESS_UNKNOWN: u8 = u8::MAX;
+
 pub fn check(cancel: &AtomicBool) -> Result<()> {
     if cancel.load(Ordering::Relaxed) {
         return Err(Error {
@@ -898,7 +900,7 @@ impl Engine {
         process
             .arg(command)
             .args(["-sccUTF-8", "-scsUTF-8", "-bb0"])
-            .arg(if progress.is_some() { "-bsp2" } else { "-bsp0" })
+            .arg(if progress.is_some() { "-bsp1" } else { "-bsp0" })
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -934,13 +936,13 @@ impl Engine {
 
         let (status, stdout, stderr) = thread::scope(|scope| -> io::Result<_> {
             let output = scope.spawn(move || {
+                if let Some(percent) = progress {
+                    return read_extract_progress(out, percent);
+                }
                 let mut data = Vec::new();
                 out.read_to_end(&mut data).map(|_| data)
             });
             let errors = scope.spawn(move || {
-                if let Some(percent) = progress {
-                    return read_extract_progress(err, percent);
-                }
                 let mut data = Vec::new();
                 err.read_to_end(&mut data).map(|_| data)
             });
@@ -1069,7 +1071,23 @@ fn read_extract_progress(mut input: impl Read, percent: &AtomicU8) -> io::Result
                         .and_then(|prefix| prefix.trim_start_matches(' ').parse::<u8>().ok())
                         .filter(|value| *value <= 100)
                     {
-                        percent.fetch_max(value, Ordering::Relaxed);
+                        let mut cur = percent.load(Ordering::Relaxed);
+                        loop {
+                            let next = if cur == PROGRESS_UNKNOWN {
+                                value
+                            } else {
+                                cur.max(value)
+                            };
+                            match percent.compare_exchange_weak(
+                                cur,
+                                next,
+                                Ordering::Relaxed,
+                                Ordering::Relaxed,
+                            ) {
+                                Ok(_) => break,
+                                Err(actual) => cur = actual,
+                            }
+                        }
                         progress_frame = true;
                     } else {
                         frame.push(byte);
@@ -1298,7 +1316,7 @@ fn safe_path(root: &Path, relative: &str) -> Result<PathBuf> {
     Ok(output)
 }
 
-pub(crate) fn valid_name(name: &str) -> bool {
+pub fn valid_name(name: &str) -> bool {
     if name.is_empty() || matches!(name, "." | "..") || name.chars().any(char::is_control) {
         return false;
     }
