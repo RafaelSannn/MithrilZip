@@ -125,11 +125,14 @@ def render_badge_icon(template: Image.Image, label: str, font_path: str) -> Imag
     return img
 
 
+LANCZOS = getattr(Image, "Resampling", Image).LANCZOS
+
+
 def save_sized(img: Image.Image, base_dir: Path, sizes: tuple[int, ...], filename: str) -> None:
     for size in sizes:
         target_dir = base_dir / f"{size}x{size}"
         target_dir.mkdir(parents=True, exist_ok=True)
-        out = img if img.size == (size, size) else img.resize((size, size), Image.Resampling.LANCZOS)
+        out = img if img.size == (size, size) else img.resize((size, size), LANCZOS)
         out.save(target_dir / filename, format="PNG", optimize=True)
 
 
