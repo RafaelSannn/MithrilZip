@@ -1,46 +1,60 @@
 [Desktop Entry]
 Type=Service
 Icon=mithrilzip
-MimeType=application/zip;application/x-7z-compressed;application/vnd.rar;application/x-rar;application/x-tar;application/gzip;application/x-compressed-tar;application/x-bzip2;application/x-bzip;application/x-bzip-compressed-tar;application/x-bzip2-compressed-tar;application/x-xz;application/x-xz-compressed-tar;application/zstd;application/x-zstd-compressed-tar;application/x-iso9660-image;
+MimeType=application/zip;application/x-7z-compressed;application/vnd.rar;application/x-rar;application/x-tar;application/gzip;application/x-compressed-tar;application/x-bzip2;application/x-bzip;application/x-bzip-compressed-tar;application/x-bzip2-compressed-tar;application/x-xz;application/x-xz-compressed-tar;application/zstd;application/x-zstd-compressed-tar;application/x-iso9660-image;application/x-archive-split;
 X-KDE-Submenu=MithrilZip
-Actions=open;smart;here;folder;extract;test;hash;
+Actions=open;smart;here;folder;extract;batch;test;hash;
 
 [Desktop Action open]
 Name=Open archive
 Name[pt_BR]=Abrir arquivo
 Name[es]=Abrir archivo
+Icon=mithrilzip
 Exec=mithrilzip -- %f
 
 [Desktop Action smart]
 Name=Extract here (smart)
 Name[pt_BR]=Extrair aqui (inteligente)
 Name[es]=Extraer aquí (inteligente)
+Icon=mithrilzip
 Exec=mithrilzip --extract-smart %f
 
 [Desktop Action here]
 Name=Extract here
 Name[pt_BR]=Extrair aqui
 Name[es]=Extraer aquí
+Icon=mithrilzip
 Exec=mithrilzip --extract-here %f
 
 [Desktop Action folder]
 Name=Extract to a folder
 Name[pt_BR]=Extrair para uma pasta
 Name[es]=Extraer en una carpeta
+Icon=mithrilzip
 Exec=mithrilzip --extract-folder %f
 
 [Desktop Action extract]
 Name=Extract to…
 Name[pt_BR]=Extrair para…
 Name[es]=Extraer en…
+Icon=mithrilzip
 Exec=mithrilzip --extract %f
+
+[Desktop Action batch]
+Name=Batch extract…
+Name[pt_BR]=Extrair em lote…
+Name[es]=Extraer en lote…
+Icon=mithrilzip
+Exec=mithrilzip --extract-batch -- %F
 
 [Desktop Action test]
 Name=Test integrity
 Name[pt_BR]=Testar integridade
 Name[es]=Probar integridad
+Icon=mithrilzip
 Exec=mithrilzip --test %f
 
 [Desktop Action hash]
 Name=SHA-256
+Icon=mithrilzip
 Exec=mithrilzip --hash %f

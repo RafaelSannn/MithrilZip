@@ -2,7 +2,7 @@
 
 # MithrilZip
 
-Gerenciador de arquivos compactados escrito em Rust. Abra um arquivo, selecione o que precisa e cole no Explorer com `Ctrl+V`.
+Gerenciador de arquivos compactados escrito em Rust para Windows e Linux. Abra um arquivo, selecione o que precisa e cole com `Ctrl+V` no Explorer ou no gerenciador de arquivos do Linux.
 
 [Página do projeto](https://rafaelsannn.github.io/MithrilZip/pt-br.html) · [English](../README.md) · [Español](es.md) · [Arquitetura e contribuição](dev.md)
 
@@ -43,9 +43,9 @@ O `Ctrl+C` registra a seleção. A extração começa quando o Explorador solici
 
 Em **Configurações → Tema**, escolha Do sistema, Claro, Escuro, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Cyberpunk (Conforto Protanopia), Arcane (Conforto Protanopia), Paul Tol – Muted (Conforto Protanopia), Liquid Glass ou Liquid Glass Dark. Os temas Conforto Protanopia combinam paletas acessíveis de alto contraste com texto e ícones para distinguir estados. Liquid Glass traz vidro fosco claro em cristal esmeralda/menta, enquanto o Liquid Glass Dark oferece a contraparte escura em tom esmeralda. Ambos usam Acrylic em sistemas Windows compatíveis e um gradiente opaco quando o desfoque está indisponível ou o alto contraste do Windows está ativo.
 
-**Configurações → Formatos padrão** permite escolher quaisquer extensões compatíveis (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.xz`, `.zst`, `.iso`, `.cab`, `.wim` e mais) com atalhos (**Mais usados**, **Selecionar todos**, **Desmarcar todos**), registrá-las por usuário no `HKCU` sem administrador, consultar o status real no Windows (**Padrão** / **Registrado**) e abrir diretamente os **Aplicativos padrão** do Windows quando for preciso confirmar o `UserChoice`.
+**Configurações → Formatos padrão** permite escolher quaisquer extensões compatíveis (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.xz`, `.zst`, `.iso`, `.cab`, `.wim` e mais) com atalhos (**Mais usados**, **Selecionar todos**, **Desmarcar todos**) sem administrador: no Windows registra por usuário no `HKCU`, consulta o status real (**Padrão** / **Registrado**) e abre **Aplicativos padrão** quando for preciso confirmar o `UserChoice`; no Linux aplica associações por usuário via `xdg-mime` / `mimeapps.list` e permite instalar ou atualizar os menus de serviço do KDE Dolphin.
 
-Em **Configurações → Desempenho**, escolha **Automático**, **Jogo / segundo plano** ou **Turbo**. O menu mostra o uso da CPU, a quantidade de processadores lógicos e a RAM disponível. No Windows, os perfis Automático e Turbo podem extrair dois arquivos em paralelo quando o armazenamento, a carga da máquina e o espaço livre permitem. Use Jogo / segundo plano para reduzir a concorrência com outros programas.
+Em **Configurações → Desempenho**, escolha **Automático**, **Jogo / segundo plano** ou **Turbo**. O menu mostra o uso da CPU, a quantidade de processadores lógicos e a RAM disponível. No Windows e no Linux, os perfis Automático e Turbo podem extrair dois arquivos em paralelo quando o armazenamento (SSD/NVMe), a carga da máquina e o espaço livre permitem. Use Jogo / segundo plano para reduzir a concorrência com outros programas.
 
 ## Menu do Explorer
 
@@ -67,9 +67,18 @@ A desinstalação remove o submenu. Os rótulos seguem o idioma selecionado no i
 - **Senhas** — a janela de criação permite criptografar ZIP e 7z. Com 7z também é possível esconder os nomes dos arquivos. A criação de ZIP com senha usa caracteres ASCII imprimíveis.
 - A extração do app pede outro destino em caso de conflito. O Explorer cuida de conflitos durante a colagem. Links e outros itens especiais são recusados na extração. O motor propaga a marca de origem da internet no Windows.
 
-## Linux
+## Linux (x64)
 
-A interface e o núcleo Rust foram preparados para Linux com a CLI `7zz`. O repositório inclui um [menu de serviço do Dolphin](../integration/linux/mithrilzip-dolphin.desktop) com as ações de arquivo compactado. O instalador oficial e a integração de cópia de arquivos foram desenvolvidos para Windows. Veja os passos de compilação e integração em [docs/dev.md](dev.md).
+As builds oficiais para Linux x64 trazem o motor `engine/7zz` estático embutido (compiladas em Ubuntu 22.04, `glibc >= 2.35`, `OpenSSL 3`) em **AppImage** universal e **tarball portátil** com `install.sh` / `uninstall.sh` por usuário (sem `sudo`).
+
+No Linux, o MithrilZip oferece:
+- **Copiar e colar (`Ctrl+C` → `Ctrl+V`)** no gerenciador de arquivos via Wayland (`wl-copy`) e X11 (`xclip` / `xsel`), além de arrastar arquivos **para dentro** da janela.
+- **Ícones de formato customizados** (`RAR`, `ZIP`, `7Z`, `TGZ`, `TAR`, `GZ`, `BZ2`, `XZ`, `ZST`, `ISO`, `001` e outros) instalados via `shared-mime-info` pelo `install.sh` (use `--no-mime-icons` se preferir os ícones do tema do sistema).
+- **Menus de contexto no KDE Dolphin** instalados automaticamente quando o KDE/Dolphin é detectado (ou com `--dolphin`): abrir, extrair inteligente/aqui/para pasta/em lote, testar integridade, SHA-256 e compactar (`Compactar…`, `.zip`, `.7z`).
+- **Acesso rápido** com pastas XDG e favoritos fixados do **KDE Dolphin** (`user-places.xbel`) e **GTK** (`bookmarks`), além de discos sob `/`, `/mnt`, `/media` e `/run/media`.
+- **Integração nativa:** Lixeira FreeDesktop, tema claro/escuro e cor de destaque via XDG Desktop Portal, detecção de SSD/NVMe e associações por usuário (`xdg-mime`).
+
+Veja os detalhes de compilação e empacotamento em [docs/dev.md](dev.md#linux-and-dolphin).
 
 ## Créditos
 

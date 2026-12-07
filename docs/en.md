@@ -4,7 +4,7 @@
 
 ## Install and open an archive
 
-Download and run the Windows x64 Setup, then open **MithrilZip** from Start. Select the Explorer submenu during Setup if you want right-click integration. Double-click a folder inside an archive to browse it. Press `Alt+↑` or use the up arrow to return to the parent folder. [Download for Windows](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe)
+On Windows, download and run the Windows x64 Setup, then open **MithrilZip** from Start (select the Explorer submenu during Setup for right-click integration). On Linux x64, run the universal **AppImage** directly or extract the portable tarball and run `./install.sh` (per-user, no `sudo`, with custom archive format icons and automatic KDE Dolphin menu setup). Double-click a folder inside an archive to browse it. Press `Alt+↑` or use the up arrow to return to the parent folder. [Download for Windows](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe) · [All releases (Windows & Linux)](https://github.com/RafaelSannn/MithrilZip/releases)
 
 ### Keyboard shortcuts
 
@@ -12,7 +12,7 @@ Download and run the Windows x64 Setup, then open **MithrilZip** from Start. Sel
 | --- | --- |
 | `Ctrl+O` | Open an archive. |
 | `Ctrl+N` | Create an archive. |
-| `Ctrl+C` | Copy the selection. Keep MithrilZip open and press `Ctrl+V` in File Explorer to start extraction. A progress window offers **Cancel** during longer extractions. |
+| `Ctrl+C` | Copy the selection. Keep MithrilZip open and press `Ctrl+V` in File Explorer or your Linux file manager (`wl-copy` / `xclip` / `xsel`) to paste. On Windows, a progress window offers **Cancel** during longer extractions. |
 | `Ctrl+E` | Extract the selection to a folder you choose. |
 | `Alt+↑` | Browse to the parent folder in the archive. |
 | `Delete` | Remove selected entries from an editable archive after confirmation. |
@@ -21,9 +21,11 @@ Download and run the Windows x64 Setup, then open **MithrilZip** from Start. Sel
 
 Open **Settings → Theme** to follow the operating system or select Light, Dark, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Cyberpunk (Protanopia Comfort), Arcane (Protanopia Comfort), Paul Tol – Muted (Protanopia Comfort), Liquid Glass, or Liquid Glass Dark. The Protanopia Comfort themes pair high-contrast colorblind-safe accents with text and icons to distinguish states. Liquid Glass is a light frosted mint-emerald glass theme, and Liquid Glass Dark is its deep emerald dark counterpart. Both use Windows Acrylic on compatible systems and an opaque gradient when blur is unavailable or Windows high contrast is active.
 
-On Windows, **Settings → Default formats** lets you check any supported extensions (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.xz`, `.zst`, `.iso`, `.cab`, `.wim`, and more) with **Most used**, **Select all**, and **Deselect all**, register them per user in HKCU without admin rights, inspect real Windows default statuses (`Default` / `Registered`), and open Windows **Default apps** directly when `UserChoice` confirmation is required.
+**Settings → Default formats** lets you check any supported extensions (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.xz`, `.zst`, `.iso`, `.cab`, `.wim`, and more) with **Most used**, **Select all**, and **Deselect all**, without admin rights. On Windows it registers per-user HKCU entries, inspects real default statuses (`Default` / `Registered`), and opens Windows **Default apps** when `UserChoice` confirmation is required. On Linux it applies per-user `xdg-mime` / `mimeapps.list` defaults and lets you install or update the KDE Dolphin service menus.
 
-**Settings → Performance** offers **Automatic**, **Game / background**, and **Turbo**. The menu shows current system CPU use, the logical processor count, and available RAM. In Game mode, new archive tasks use fewer threads and Windows lowers the priority of active engine processes. Turbo can request more threads for supported compression methods while resources are available.
+The built-in file browser's **Quick access** sidebar automatically loads your OS standard folders and pinned places—Windows Quick Access pins on Windows, and KDE Dolphin (`user-places.xbel`) and GTK (`bookmarks`) pinned folders on Linux.
+
+**Settings → Performance** offers **Automatic**, **Game / background**, and **Turbo**. The menu shows current system CPU use, the logical processor count, and available RAM. In Game mode, new archive tasks use fewer threads and lower process priority. Turbo can request more threads for supported compression methods while resources are available.
 
 ## Choose an extraction mode
 
@@ -35,7 +37,7 @@ On Windows, **Settings → Default formats** lets you check any supported extens
 
 ## Extract several archives
 
-Drag archives into the app or click **Batch extract** and choose an existing destination. Automatic and Turbo can extract two archives concurrently on Windows when both sources and the destination are on fast storage and CPU, RAM, and output space allow it. Each archive has separate temporary storage and validation before publishing. **Skip archive** continues the queue when a password is unavailable.
+Drag archives into the app or click **Batch extract** and choose an existing destination. Automatic and Turbo can extract two archives concurrently on Windows and Linux when both sources and the destination are on fast storage (SSD/NVMe) and CPU, RAM, and output space allow it. Each archive has separate temporary storage and validation before publishing. **Skip archive** continues the queue when a password is unavailable.
 
 To start the same queue from a script, pass paths after `--`. Omit `--dest` to show the destination picker. Use `--profile auto`, `--profile background`, or `--profile turbo` to override the saved preference for that run. With `--threads`, the queue runs sequentially and treats the value as a per-archive thread ceiling. The report shows elapsed time per item.
 

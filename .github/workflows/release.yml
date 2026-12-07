@@ -224,6 +224,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates curl xz-utils tar gzip file binutils desktop-file-utils \
+            python3 python3-pil fonts-dejavu-core shared-mime-info \
             build-essential pkg-config libssl-dev \
             libx11-dev libxi-dev libxcursor-dev libxrandr-dev \
             libxkbcommon-dev libwayland-dev libegl-dev libgl-dev libgl1-mesa-dri
@@ -284,12 +285,24 @@ jobs:
           test -L "$fake_home/.local/bin/mithrilzip"
           test -x "$fake_home/.local/lib/mithrilzip/engine/7zz"
           desktop-file-validate "$fake_home/.local/share/applications/mithrilzip.desktop"
+          test -f "$fake_home/.local/share/icons/hicolor/48x48/apps/mithrilzip.png"
+          test -f "$fake_home/.local/share/icons/hicolor/128x128/apps/mithrilzip.png"
+          test -f "$fake_home/.local/share/icons/hicolor/256x256/apps/mithrilzip.png"
+          test -f "$fake_home/.local/share/icons/hicolor/256x256/mimetypes/mithrilzip-rar.png"
+          test -f "$fake_home/.local/share/icons/hicolor/256x256/mimetypes/mithrilzip-zip.png"
+          test -f "$fake_home/.local/share/icons/hicolor/256x256/mimetypes/mithrilzip-7z.png"
+          test -f "$fake_home/.local/share/icons/hicolor/256x256/mimetypes/mithrilzip-tgz.png"
+          test -f "$fake_home/.local/share/mime/packages/mithrilzip.xml"
+          grep -q 'application/zip:mithrilzip-zip' "$fake_home/.local/share/mime/icons"
           test -x "$fake_home/.local/share/kio/servicemenus/mithrilzip-dolphin.desktop"
           test -x "$fake_home/.local/share/kio/servicemenus/mithrilzip-dolphin-compress.desktop"
           HOME="$fake_home" XDG_DATA_HOME="$fake_home/.local/share" "$pkg_dir/uninstall.sh"
           test ! -e "$fake_home/.local/bin/mithrilzip"
           test ! -e "$fake_home/.local/lib/mithrilzip"
           test ! -e "$fake_home/.local/share/applications/mithrilzip.desktop"
+          test ! -e "$fake_home/.local/share/icons/hicolor/256x256/apps/mithrilzip.png"
+          test ! -e "$fake_home/.local/share/icons/hicolor/256x256/mimetypes/mithrilzip-zip.png"
+          test ! -e "$fake_home/.local/share/mime/packages/mithrilzip.xml"
           test ! -e "$fake_home/.local/share/kio/servicemenus/mithrilzip-dolphin.desktop"
           test ! -e "$fake_home/.local/share/kio/servicemenus/mithrilzip-dolphin-compress.desktop"
 

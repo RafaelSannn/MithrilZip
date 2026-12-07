@@ -372,6 +372,144 @@ pub(super) fn build_sidebar_places(lang: Lang) -> Vec<SidebarPlace> {
     dedupe_sidebar_places(standard, enumerate_quick_access_pins())
 }
 
+#[cfg(any(not(windows), test))]
+fn unescape_xml_entities(input: &str) -> String {
+    input
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+}
+
+#[cfg(any(not(windows), test))]
+fn decode_file_uri(uri: &str) -> Option<PathBuf> {
+    let raw = uri
+        .strip_prefix("file://localhost")
+        .or_else(|| uri.strip_prefix("file://"))?;
+    let raw = raw.split(['?', '#']).next().unwrap_or(raw);
+    if !raw.starts_with('/') {
+        return None;
+    }
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%'
+            && idx + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[idx + 1] as char).to_digit(16),
+                (bytes[idx + 2] as char).to_digit(16),
+            )
+        {
+            decoded.push(((hi << 4) | lo) as u8);
+            idx += 3;
+            continue;
+        }
+        decoded.push(bytes[idx]);
+        idx += 1;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(PathBuf::from(std::ffi::OsString::from_vec(decoded)))
+    }
+    #[cfg(not(unix))]
+    {
+        Some(PathBuf::from(
+            String::from_utf8_lossy(&decoded).into_owned(),
+        ))
+    }
+}
+
+#[cfg(any(not(windows), test))]
+fn parse_kde_user_places(xml: &str) -> Vec<(String, PathBuf)> {
+    let mut pins = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<bookmark ") {
+        let block_rest = &rest[start..];
+        let Some(end) = block_rest.find("</bookmark>") else {
+            break;
+        };
+        let block = &block_rest[..end];
+        rest = &block_rest[end + "</bookmark>".len()..];
+
+        if block.contains("<isHidden>true</isHidden>")
+            || block.contains("<isSystemItem>true</isSystemItem>")
+        {
+            continue;
+        }
+        let Some(href_start) = block.find("href=\"") else {
+            continue;
+        };
+        let after_href = &block[href_start + "href=\"".len()..];
+        let Some(href_end) = after_href.find('"') else {
+            continue;
+        };
+        let href = unescape_xml_entities(&after_href[..href_end]);
+        let Some(path) = decode_file_uri(&href) else {
+            continue;
+        };
+        let label = block
+            .find("<title>")
+            .and_then(|t_start| {
+                let after = &block[t_start + "<title>".len()..];
+                after
+                    .find("</title>")
+                    .map(|t_end| unescape_xml_entities(after[..t_end].trim()))
+            })
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| drive_label(&path));
+        pins.push((label, path));
+    }
+    pins
+}
+
+#[cfg(any(not(windows), test))]
+fn parse_gtk_bookmarks(text: &str) -> Vec<(String, PathBuf)> {
+    let mut pins = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let (uri, custom_label) = match line.split_once(' ') {
+            Some((u, label)) => (u, label.trim()),
+            None => (line, ""),
+        };
+        let Some(path) = decode_file_uri(uri) else {
+            continue;
+        };
+        let label = if custom_label.is_empty() {
+            drive_label(&path)
+        } else {
+            custom_label.to_owned()
+        };
+        pins.push((label, path));
+    }
+    pins
+}
+
+#[cfg(not(windows))]
+fn enumerate_linux_bookmarks(home: &Path, config_dir: &Path) -> Vec<(String, PathBuf)> {
+    let data_home = env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local").join("share"));
+    let mut raw = Vec::new();
+    if let Ok(xml) = fs::read_to_string(data_home.join("user-places.xbel")) {
+        raw.extend(parse_kde_user_places(&xml));
+    }
+    for rel in ["gtk-3.0/bookmarks", "gtk-4.0/bookmarks"] {
+        if let Ok(text) = fs::read_to_string(config_dir.join(rel)) {
+            raw.extend(parse_gtk_bookmarks(&text));
+        }
+    }
+    raw.into_iter()
+        .filter_map(|(label, path)| path.is_dir().then(|| (label, normalize_dir(&path))))
+        .collect()
+}
+
 #[cfg(not(windows))]
 pub(super) fn build_sidebar_places(lang: Lang) -> Vec<SidebarPlace> {
     let Some(home) = home_dir().filter(|p| p.is_dir()).map(|p| normalize_dir(&p)) else {
@@ -441,7 +579,7 @@ pub(super) fn build_sidebar_places(lang: Lang) -> Vec<SidebarPlace> {
             });
         }
     }
-    dedupe_sidebar_places(standard, Vec::new())
+    dedupe_sidebar_places(standard, enumerate_linux_bookmarks(&home, &config_dir))
 }
 
 fn drive_label(path: &Path) -> String {
@@ -681,6 +819,54 @@ mod tests {
                 false
             ),
             Some("SSD Corporativo Enorme (B:)\nB:\\".to_owned())
+        );
+
+        // KDE user-places.xbel and GTK bookmarks parsing (Linux Quick Access pins).
+        let xbel = r#"
+        <xbel>
+         <bookmark href="file:///home/alice">
+          <title>Home</title>
+          <info><metadata owner="http://www.kde.org"><isSystemItem>true</isSystemItem></metadata></info>
+         </bookmark>
+         <bookmark href="file:///home/alice/Hidden%20Dir">
+          <title>Hidden</title>
+          <info><metadata owner="http://www.kde.org"><isHidden>true</isHidden></metadata></info>
+         </bookmark>
+         <bookmark href="trash:/">
+          <title>Trash</title>
+         </bookmark>
+         <bookmark href="file:///home/alice/Meus%20Projetos/A%20%26%20B">
+          <title>Projetos &amp; Labs</title>
+         </bookmark>
+        </xbel>
+        "#;
+        let kde_pins = parse_kde_user_places(xbel);
+        assert_eq!(
+            kde_pins,
+            vec![(
+                "Projetos & Labs".to_owned(),
+                PathBuf::from("/home/alice/Meus Projetos/A & B")
+            )]
+        );
+
+        let gtk = "\
+file:///home/alice/Games/Switch
+file:///home/alice/My%20Work%20Dir Trabalho
+smb://server/share
+";
+        let gtk_pins = parse_gtk_bookmarks(gtk);
+        assert_eq!(
+            gtk_pins,
+            vec![
+                (
+                    "Switch".to_owned(),
+                    PathBuf::from("/home/alice/Games/Switch")
+                ),
+                (
+                    "Trabalho".to_owned(),
+                    PathBuf::from("/home/alice/My Work Dir")
+                ),
+            ]
         );
     }
 

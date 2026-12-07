@@ -1582,6 +1582,47 @@ mod linux {
         write_atomic(&icon_path, APP_ICON_PNG, None)
     }
 
+    fn run_quiet(program: &str, args: &[&str]) {
+        let _ = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+
+    fn refresh_desktop_caches(data_home: &Path) {
+        let hicolor = data_home.join("icons").join("hicolor");
+        if let Some(dir) = hicolor.to_str() {
+            run_quiet("gtk-update-icon-cache", &["-f", "-t", dir]);
+        }
+        let apps_dir = data_home.join("applications");
+        if let Some(dir) = apps_dir.to_str() {
+            run_quiet("update-desktop-database", &[dir]);
+        }
+        if Command::new("kbuildsycoca6")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_err()
+        {
+            run_quiet("kbuildsycoca5", &[]);
+        }
+        if env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+            run_quiet(
+                "dbus-send",
+                &[
+                    "--session",
+                    "--type=signal",
+                    "/KIconLoader",
+                    "org.kde.KIconLoader.iconChanged",
+                    "int32:0",
+                ],
+            );
+        }
+    }
+
     pub fn query_statuses() -> Result<Vec<(&'static str, AssociationStatus)>> {
         let mimeapps_files: Vec<String> = mimeapps_search_paths()
             .into_iter()
@@ -1679,13 +1720,8 @@ mod linux {
             }
         }
 
-        // Best-effort refresh of user desktop entry MIME cache.
-        let _ = Command::new("update-desktop-database")
-            .arg(&apps_dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        // Best-effort refresh of user desktop, icon, and KDE Plasma caches.
+        refresh_desktop_caches(&data_home);
 
         let statuses = query_statuses()?;
         Ok(ApplyReport {
@@ -1729,6 +1765,7 @@ mod linux {
             render_dolphin_compress_service_menu(&exe).as_bytes(),
             Some(0o755),
         )?;
+        refresh_desktop_caches(&data_home);
         Ok(target)
     }
 }
@@ -1860,6 +1897,7 @@ mod tests {
         assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --extract-smart %f"));
         assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --extract-here %f"));
         assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --extract-folder %f"));
+        assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --extract-batch -- %F"));
         assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --test %f"));
         assert!(!dolphin.contains("--quick-zip"));
         assert!(!dolphin.contains("--quick-7z"));
@@ -1868,6 +1906,7 @@ mod tests {
             render_dolphin_compress_service_menu(Path::new("/home/alice/bin/mithrilzip"));
         assert!(dolphin_compress.contains("MimeType=all/all;"));
         assert!(dolphin_compress.contains("X-KDE-Submenu=MithrilZip"));
+        assert!(dolphin_compress.contains("Exec=/home/alice/bin/mithrilzip --add -- %F"));
         assert!(dolphin_compress.contains("Exec=/home/alice/bin/mithrilzip --quick-zip -- %F"));
         assert!(dolphin_compress.contains("Exec=/home/alice/bin/mithrilzip --quick-7z -- %F"));
 

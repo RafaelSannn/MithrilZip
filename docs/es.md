@@ -1,10 +1,10 @@
 # MithrilZip en español
 
-MithrilZip es un gestor de archivos comprimidos escrito en Rust. Ejecuta el instalador de Windows y abre MithrilZip desde Inicio. Selecciona **Español** en el selector de idioma. [Descargar MithrilZip](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe)
+MithrilZip es un gestor de archivos comprimidos escrito en Rust para Windows y Linux. En Windows ejecuta el instalador y abre MithrilZip desde Inicio; en Linux x64 ejecuta el **AppImage** o extrae el tarball portátil y corre `./install.sh` (sin `sudo`). Selecciona **Español** en el selector de idioma. [Descargar para Windows](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe) · [Todas las descargas (Windows y Linux)](https://github.com/RafaelSannn/MithrilZip/releases)
 
 1. Pulsa **Abrir archivo** o `Ctrl+O`.
 2. Selecciona los archivos o carpetas que quieras copiar y pulsa `Ctrl+C`.
-3. Después de la confirmación, deja MithrilZip abierto y pega con `Ctrl+V` en una carpeta del Explorador. La extracción empieza al pegar. Si tarda, una ventana muestra el porcentaje y ofrece el botón **Cancelar**.
+3. Después de la confirmación, deja MithrilZip abierto y pega con `Ctrl+V` en una carpeta del Explorador o de tu gestor de archivos en Linux (`wl-copy` / `xclip` / `xsel`). En Windows, la extracción empieza al pegar y una ventana muestra el porcentaje con el botón **Cancelar**.
 
 También puedes extraer el contenido completo o la selección, crear un archivo y comprobar su integridad. Los ZIP, 7z y TAR comunes admiten edición. RAR y otros formatos compatibles con 7-Zip admiten lectura y extracción.
 
@@ -12,13 +12,15 @@ Cuando hay una versión estable nueva en GitHub, la aplicación descarga el inst
 
 Selecciona el submenú del Explorador durante la instalación. En Windows 11, aparece en **Mostrar más opciones**. Puedes desinstalar MithrilZip desde **Configuración → Aplicaciones → Aplicaciones instaladas** para quitar también el submenú.
 
-A partir de la versión 0.3.4, el selector de idioma ofrece la opción **Del sistema** y el Explorador puede mostrar iconos por formato. El Explorador muestra estos iconos cuando MithrilZip es la aplicación predeterminada para ese formato.
+A partir de la versión 0.3.4, el selector de idioma ofrece la opción **Del sistema** y MithrilZip incluye iconos propios por formato tanto en el Explorador de Windows (al asociarlo como predeterminado) como en Linux (instalados por `./install.sh` mediante `shared-mime-info`; usa `--no-mime-icons` si prefieres mantener los iconos de tu tema).
 
-En **Configuración → Tema** puedes seguir al sistema o elegir Claro, Oscuro, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Cyberpunk (Confort Protanopia), Arcane (Confort Protanopia), Paul Tol – Muted (Confort Protanopia), Liquid Glass o Liquid Glass Dark. Los temas Confort Protanopia combinan acentos accesibles de alto contraste con texto e iconos para distinguir estados. Liquid Glass ofrece un vidrio esmerilado claro en tono menta esmeralda, y Liquid Glass Dark aporta su contraparte oscura en esmeralda. Ambos usan Acrylic en sistemas Windows compatibles y un degradado opaco cuando el desenfoque no está disponible o el alto contraste de Windows está activo.
+En **Configuración → Tema** puedes seguir al sistema (incluyendo el portal XDG en Linux) o elegir Claro, Oscuro, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Cyberpunk (Confort Protanopia), Arcane (Confort Protanopia), Paul Tol – Muted (Confort Protanopia), Liquid Glass o Liquid Glass Dark. Los temas Confort Protanopia combinan acentos accesibles de alto contraste con texto e iconos para distinguir estados. Liquid Glass ofrece un vidrio esmerilado claro en tono menta esmeralda, y Liquid Glass Dark aporta su contraparte oscura en esmeralda. Ambos usan Acrylic en sistemas Windows compatibles y un degradado opaco cuando el desenfoque no está disponible o el alto contraste está activo.
 
-**Configuración → Formatos predeterminados** te permite elegir extensiones compatibles (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.xz`, `.zst`, `.iso`, `.cab`, `.wim` y más) con accesos rápidos (**Más usados**, **Seleccionar todos**, **Deseleccionar todos**), registrarlas por usuario en `HKCU` sin permisos de administrador, consultar el estado real en Windows (`Predeterminado` / `Registrado`) y abrir **Aplicaciones predeterminadas** directamente cuando Windows requiera confirmar `UserChoice`.
+**Configuración → Formatos predeterminados** te permite elegir extensiones compatibles (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.xz`, `.zst`, `.iso`, `.cab`, `.wim` y más) con accesos rápidos (**Más usados**, **Seleccionar todos**, **Deseleccionar todos**) sin permisos de administrador: en Windows registra en `HKCU`, consulta el estado real (`Predeterminado` / `Registrado`) y abre **Aplicaciones predeterminadas** cuando requiera confirmar `UserChoice`; en Linux aplica asociaciones por usuario con `xdg-mime` / `mimeapps.list` y permite instalar o actualizar los menús de servicio de KDE Dolphin.
 
-En **Configuración → Rendimiento** puedes elegir **Automático**, **Juego / segundo plano** o **Turbo**. En Windows, los perfiles Automático y Turbo pueden extraer dos archivos a la vez cuando la carga del equipo, la memoria y el almacenamiento lo permiten. El perfil de juego reduce la prioridad del motor de extracción.
+En **Configuración → Rendimiento** puedes elegir **Automático**, **Juego / segundo plano** o **Turbo**. En Windows y Linux, los perfiles Automático y Turbo pueden extraer dos archivos a la vez cuando la carga del equipo, la memoria y el almacenamiento rápido (SSD/NVMe) lo permiten. El perfil de juego reduce la prioridad del motor de extracción.
+
+En el navegador integrado, la barra lateral de **Acceso rápido** carga automáticamente tus carpetas fijadas del sistema (Acceso rápido de Windows, favoritos de KDE Dolphin `user-places.xbel` y marcadores GTK en Linux). En Linux también dispone de papelera FreeDesktop y menús contextuales de KDE Dolphin para abrir, extraer (incluyendo en lote), verificar y comprimir.
 
 En la versión 0.4.0 puedes arrastrar varios archivos comprimidos o elegir **Extraer en lote**. Escoge un destino para que cada archivo se extraiga en su propia carpeta. El menú **Enviar a** del Explorador también ofrece extracción en lote y compresión rápida en ZIP y 7z.
 

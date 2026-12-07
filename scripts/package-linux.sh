@@ -55,6 +55,9 @@ mkdir -p "$DIST_DIR"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
+ICONS_DIR="$WORK_DIR/icons"
+python3 "$SCRIPT_DIR/generate-archive-icons-linux.py" "$PROJECT_ROOT/assets" "$ICONS_DIR"
+
 # ------------------------------------------------------------------------------
 # 1. Portable tarball (MithrilZip-<version>-linux-x64.tar.gz)
 # ------------------------------------------------------------------------------
@@ -69,6 +72,8 @@ install -m 0644 "$PROJECT_ROOT/integration/linux/mithrilzip.desktop" "$STAGE_DIR
 install -m 0644 "$PROJECT_ROOT/integration/linux/mithrilzip-dolphin.desktop" "$STAGE_DIR/mithrilzip-dolphin.desktop"
 install -m 0644 "$PROJECT_ROOT/integration/linux/mithrilzip-dolphin-compress.desktop" "$STAGE_DIR/mithrilzip-dolphin-compress.desktop"
 install -m 0644 "$PROJECT_ROOT/assets/mithrilzip.png" "$STAGE_DIR/mithrilzip.png"
+install -m 0644 "$ICONS_DIR/mithrilzip-mime.xml" "$STAGE_DIR/mithrilzip-mime.xml"
+cp -R "$ICONS_DIR/apps" "$ICONS_DIR/mimetypes" "$STAGE_DIR/"
 install -m 0644 "$PROJECT_ROOT/LICENSE" "$STAGE_DIR/LICENSE"
 install -m 0644 "$PROJECT_ROOT/README.md" "$STAGE_DIR/README.md"
 
@@ -77,11 +82,13 @@ cat > "$STAGE_DIR/install.sh" <<'EOF'
 set -euo pipefail
 
 FORCE_DOLPHIN=0
+INSTALL_MIME_ICONS=1
 for arg in "$@"; do
     case "$arg" in
         --dolphin) FORCE_DOLPHIN=1 ;;
+        --no-mime-icons) INSTALL_MIME_ICONS=0 ;;
         -h|--help)
-            echo "Usage: ./install.sh [--dolphin]"
+            echo "Usage: ./install.sh [--dolphin] [--no-mime-icons]"
             echo "Installs MithrilZip for the current user (no sudo required)."
             exit 0
             ;;
@@ -97,7 +104,9 @@ XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 LIB_DIR="$HOME/.local/lib/mithrilzip"
 BIN_DIR="$HOME/.local/bin"
 APPS_DIR="$XDG_DATA_HOME/applications"
-ICON_DIR="$XDG_DATA_HOME/icons/hicolor/256x256/apps"
+HICOLOR_DIR="$XDG_DATA_HOME/icons/hicolor"
+MIME_DIR="$XDG_DATA_HOME/mime"
+MIME_PKG_DIR="$MIME_DIR/packages"
 KIO_DIR="$XDG_DATA_HOME/kio"
 DOLPHIN_DIR="$KIO_DIR/servicemenus"
 
@@ -129,7 +138,24 @@ rewrite_exec() {
     done < "$src"
 }
 
-mkdir -p "$LIB_DIR/engine" "$BIN_DIR" "$APPS_DIR" "$ICON_DIR"
+refresh_desktop_caches() {
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -f -t "$HICOLOR_DIR" >/dev/null 2>&1 || true
+    fi
+    if command -v kbuildsycoca6 >/dev/null 2>&1; then
+        kbuildsycoca6 >/dev/null 2>&1 || true
+    elif command -v kbuildsycoca5 >/dev/null 2>&1; then
+        kbuildsycoca5 >/dev/null 2>&1 || true
+    fi
+    if [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && command -v dbus-send >/dev/null 2>&1; then
+        dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 >/dev/null 2>&1 || true
+    fi
+}
+
+mkdir -p "$LIB_DIR/engine" "$BIN_DIR" "$APPS_DIR"
 
 install -m 0755 "$SRC_DIR/mithrilzip" "$LIB_DIR/mithrilzip"
 install -m 0755 "$SRC_DIR/engine/7zz" "$LIB_DIR/engine/7zz"
@@ -138,11 +164,45 @@ if [[ -f "$SRC_DIR/engine/License.txt" ]]; then
 fi
 ln -sfn "$LIB_DIR/mithrilzip" "$BIN_DIR/mithrilzip"
 
+# Install icons BEFORE .desktop files so desktop watchers (e.g. KDE Plasma KDirWatch)
+# never cache a missing icon lookup on first detection.
+for size in 48x48 128x128 256x256; do
+    if [[ -f "$SRC_DIR/apps/$size/mithrilzip.png" ]]; then
+        mkdir -p "$HICOLOR_DIR/$size/apps"
+        install -m 0644 "$SRC_DIR/apps/$size/mithrilzip.png" "$HICOLOR_DIR/$size/apps/mithrilzip.png"
+    fi
+done
+if [[ ! -f "$HICOLOR_DIR/256x256/apps/mithrilzip.png" ]]; then
+    mkdir -p "$HICOLOR_DIR/256x256/apps"
+    install -m 0644 "$SRC_DIR/mithrilzip.png" "$HICOLOR_DIR/256x256/apps/mithrilzip.png"
+fi
+
+if [[ "$INSTALL_MIME_ICONS" -eq 1 && -d "$SRC_DIR/mimetypes" ]]; then
+    for size in 48x48 256x256; do
+        if [[ -d "$SRC_DIR/mimetypes/$size" ]]; then
+            mkdir -p "$HICOLOR_DIR/$size/mimetypes"
+            for icon in "$SRC_DIR/mimetypes/$size"/mithrilzip-*.png; do
+                [[ -f "$icon" ]] || continue
+                install -m 0644 "$icon" "$HICOLOR_DIR/$size/mimetypes/$(basename "$icon")"
+            done
+        fi
+    done
+    if [[ -f "$SRC_DIR/mithrilzip-mime.xml" ]]; then
+        mkdir -p "$MIME_PKG_DIR"
+        install -m 0644 "$SRC_DIR/mithrilzip-mime.xml" "$MIME_PKG_DIR/mithrilzip.xml"
+        if command -v update-mime-database >/dev/null 2>&1; then
+            update-mime-database "$MIME_DIR" >/dev/null 2>&1 || true
+        fi
+    fi
+fi
+
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$HICOLOR_DIR" >/dev/null 2>&1 || true
+fi
+
 EXEC_ESC="$(escape_desktop_exec "$LIB_DIR/mithrilzip")"
 rewrite_exec "$SRC_DIR/mithrilzip.desktop" "$APPS_DIR/mithrilzip.desktop" "$EXEC_ESC"
 chmod 0644 "$APPS_DIR/mithrilzip.desktop"
-
-install -m 0644 "$SRC_DIR/mithrilzip.png" "$ICON_DIR/mithrilzip.png"
 
 HAS_KDE_DOLPHIN=0
 if [[ "$FORCE_DOLPHIN" -eq 1 || -d "$KIO_DIR" ]] || command -v dolphin >/dev/null 2>&1; then
@@ -162,12 +222,7 @@ if [[ "$HAS_KDE_DOLPHIN" -eq 1 ]]; then
     echo "Installed KDE Dolphin service menus in $DOLPHIN_DIR"
 fi
 
-if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
-fi
-if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -f -t "$XDG_DATA_HOME/icons/hicolor" >/dev/null 2>&1 || true
-fi
+refresh_desktop_caches
 
 echo "MithrilZip installed for user ${USER:-$(id -un)}:"
 echo "  Binary:   $LIB_DIR/mithrilzip"
@@ -186,10 +241,13 @@ set -euo pipefail
 XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 LIB_DIR="$HOME/.local/lib/mithrilzip"
 BIN_LINK="$HOME/.local/bin/mithrilzip"
-DESKTOP_FILE="$XDG_DATA_HOME/applications/mithrilzip.desktop"
-ICON_FILE="$XDG_DATA_HOME/icons/hicolor/256x256/apps/mithrilzip.png"
+APPS_DIR="$XDG_DATA_HOME/applications"
+HICOLOR_DIR="$XDG_DATA_HOME/icons/hicolor"
+MIME_DIR="$XDG_DATA_HOME/mime"
+DESKTOP_FILE="$APPS_DIR/mithrilzip.desktop"
 DOLPHIN_FILE="$XDG_DATA_HOME/kio/servicemenus/mithrilzip-dolphin.desktop"
 DOLPHIN_COMPRESS_FILE="$XDG_DATA_HOME/kio/servicemenus/mithrilzip-dolphin-compress.desktop"
+MIME_XML="$MIME_DIR/packages/mithrilzip.xml"
 
 if [[ -L "$BIN_LINK" || -f "$BIN_LINK" ]]; then
     rm -f "$BIN_LINK"
@@ -197,13 +255,30 @@ fi
 if [[ -d "$LIB_DIR" ]]; then
     rm -rf "$LIB_DIR"
 fi
-rm -f "$DESKTOP_FILE" "$ICON_FILE" "$DOLPHIN_FILE" "$DOLPHIN_COMPRESS_FILE"
+rm -f "$DESKTOP_FILE" "$DOLPHIN_FILE" "$DOLPHIN_COMPRESS_FILE" "$MIME_XML"
+for size in 48x48 128x128 256x256; do
+    rm -f "$HICOLOR_DIR/$size/apps/mithrilzip.png"
+done
+for size in 48x48 256x256; do
+    rm -f "$HICOLOR_DIR/$size/mimetypes"/mithrilzip-*.png
+done
 
+if [[ -d "$MIME_DIR" ]] && command -v update-mime-database >/dev/null 2>&1; then
+    update-mime-database "$MIME_DIR" >/dev/null 2>&1 || true
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
-    update-desktop-database "$XDG_DATA_HOME/applications" >/dev/null 2>&1 || true
+    update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
 fi
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
-    gtk-update-icon-cache -f -t "$XDG_DATA_HOME/icons/hicolor" >/dev/null 2>&1 || true
+    gtk-update-icon-cache -f -t "$HICOLOR_DIR" >/dev/null 2>&1 || true
+fi
+if command -v kbuildsycoca6 >/dev/null 2>&1; then
+    kbuildsycoca6 >/dev/null 2>&1 || true
+elif command -v kbuildsycoca5 >/dev/null 2>&1; then
+    kbuildsycoca5 >/dev/null 2>&1 || true
+fi
+if [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && command -v dbus-send >/dev/null 2>&1; then
+    dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 >/dev/null 2>&1 || true
 fi
 
 echo "MithrilZip has been removed from user directories. User configuration was not deleted."
@@ -246,6 +321,8 @@ APPDIR="$WORK_DIR/MithrilZip.AppDir"
 mkdir -p \
     "$APPDIR/usr/bin/engine" \
     "$APPDIR/usr/share/applications" \
+    "$APPDIR/usr/share/icons/hicolor/48x48/apps" \
+    "$APPDIR/usr/share/icons/hicolor/128x128/apps" \
     "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 
 install -m 0755 "$BINARY" "$APPDIR/usr/bin/mithrilzip"
@@ -253,7 +330,9 @@ install -m 0755 "$SEVENZIP_BIN" "$APPDIR/usr/bin/engine/7zz"
 install -m 0644 "$SEVENZIP_LICENSE" "$APPDIR/usr/bin/engine/License.txt"
 install -m 0644 "$PROJECT_ROOT/integration/linux/mithrilzip.desktop" "$APPDIR/usr/share/applications/mithrilzip.desktop"
 install -m 0644 "$PROJECT_ROOT/integration/linux/mithrilzip.desktop" "$APPDIR/mithrilzip.desktop"
-install -m 0644 "$PROJECT_ROOT/assets/mithrilzip.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/mithrilzip.png"
+install -m 0644 "$ICONS_DIR/apps/48x48/mithrilzip.png" "$APPDIR/usr/share/icons/hicolor/48x48/apps/mithrilzip.png"
+install -m 0644 "$ICONS_DIR/apps/128x128/mithrilzip.png" "$APPDIR/usr/share/icons/hicolor/128x128/apps/mithrilzip.png"
+install -m 0644 "$ICONS_DIR/apps/256x256/mithrilzip.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/mithrilzip.png"
 install -m 0644 "$PROJECT_ROOT/assets/mithrilzip.png" "$APPDIR/mithrilzip.png"
 install -m 0644 "$PROJECT_ROOT/assets/mithrilzip.png" "$APPDIR/.DirIcon"
 
