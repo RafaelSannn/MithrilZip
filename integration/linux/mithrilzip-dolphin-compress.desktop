@@ -1,0 +1,20 @@
+[Desktop Entry]
+Type=Service
+Icon=mithrilzip
+MimeType=all/all;
+X-KDE-Submenu=MithrilZip
+Actions=quick-zip;quick-7z;
+
+[Desktop Action quick-zip]
+Name=Compress to .zip
+Name[pt_BR]=Compactar para .zip
+Name[es]=Comprimir a .zip
+Icon=mithrilzip
+Exec=mithrilzip --quick-zip -- %F
+
+[Desktop Action quick-7z]
+Name=Compress to .7z
+Name[pt_BR]=Compactar para .7z
+Name[es]=Comprimir a .7z
+Icon=mithrilzip
+Exec=mithrilzip --quick-7z -- %F

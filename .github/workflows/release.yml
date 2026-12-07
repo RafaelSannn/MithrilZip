@@ -284,11 +284,14 @@ jobs:
           test -L "$fake_home/.local/bin/mithrilzip"
           test -x "$fake_home/.local/lib/mithrilzip/engine/7zz"
           desktop-file-validate "$fake_home/.local/share/applications/mithrilzip.desktop"
-          test -f "$fake_home/.local/share/kio/servicemenus/mithrilzip-dolphin.desktop"
+          test -x "$fake_home/.local/share/kio/servicemenus/mithrilzip-dolphin.desktop"
+          test -x "$fake_home/.local/share/kio/servicemenus/mithrilzip-dolphin-compress.desktop"
           HOME="$fake_home" XDG_DATA_HOME="$fake_home/.local/share" "$pkg_dir/uninstall.sh"
           test ! -e "$fake_home/.local/bin/mithrilzip"
           test ! -e "$fake_home/.local/lib/mithrilzip"
           test ! -e "$fake_home/.local/share/applications/mithrilzip.desktop"
+          test ! -e "$fake_home/.local/share/kio/servicemenus/mithrilzip-dolphin.desktop"
+          test ! -e "$fake_home/.local/share/kio/servicemenus/mithrilzip-dolphin-compress.desktop"
 
           # 3. AppImage smoke test without FUSE (--appimage-extract-and-run).
           env -u MITHRILZIP_7ZIP "$appimage" --appimage-extract-and-run --batch-cli \

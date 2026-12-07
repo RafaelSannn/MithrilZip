@@ -625,12 +625,14 @@ impl FsBrowser {
                         ui.add_space(4.0);
                         for drive in &self.drives {
                             let active = same_path(&self.current_dir, &drive.path);
+                            let show_path_tooltip =
+                                cfg!(not(windows)) && drive.path != Path::new("/");
                             if place_button(
                                 ui,
                                 Icon::Drive,
                                 &drive.label,
                                 Some(&drive.path),
-                                false,
+                                show_path_tooltip,
                                 active,
                                 theme,
                             ) {

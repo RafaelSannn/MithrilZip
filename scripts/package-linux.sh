@@ -67,6 +67,7 @@ install -m 0755 "$SEVENZIP_BIN" "$STAGE_DIR/engine/7zz"
 install -m 0644 "$SEVENZIP_LICENSE" "$STAGE_DIR/engine/License.txt"
 install -m 0644 "$PROJECT_ROOT/integration/linux/mithrilzip.desktop" "$STAGE_DIR/mithrilzip.desktop"
 install -m 0644 "$PROJECT_ROOT/integration/linux/mithrilzip-dolphin.desktop" "$STAGE_DIR/mithrilzip-dolphin.desktop"
+install -m 0644 "$PROJECT_ROOT/integration/linux/mithrilzip-dolphin-compress.desktop" "$STAGE_DIR/mithrilzip-dolphin-compress.desktop"
 install -m 0644 "$PROJECT_ROOT/assets/mithrilzip.png" "$STAGE_DIR/mithrilzip.png"
 install -m 0644 "$PROJECT_ROOT/LICENSE" "$STAGE_DIR/LICENSE"
 install -m 0644 "$PROJECT_ROOT/README.md" "$STAGE_DIR/README.md"
@@ -143,11 +144,22 @@ chmod 0644 "$APPS_DIR/mithrilzip.desktop"
 
 install -m 0644 "$SRC_DIR/mithrilzip.png" "$ICON_DIR/mithrilzip.png"
 
-if [[ "$FORCE_DOLPHIN" -eq 1 || -d "$KIO_DIR" ]]; then
+HAS_KDE_DOLPHIN=0
+if [[ "$FORCE_DOLPHIN" -eq 1 || -d "$KIO_DIR" ]] || command -v dolphin >/dev/null 2>&1; then
+    HAS_KDE_DOLPHIN=1
+else
+    case ":${XDG_CURRENT_DESKTOP:-}:${XDG_SESSION_DESKTOP:-}:" in
+        *KDE*|*kde*|*Plasma*|*plasma*) HAS_KDE_DOLPHIN=1 ;;
+    esac
+fi
+
+if [[ "$HAS_KDE_DOLPHIN" -eq 1 ]]; then
     mkdir -p "$DOLPHIN_DIR"
-    rewrite_exec "$SRC_DIR/mithrilzip-dolphin.desktop" "$DOLPHIN_DIR/mithrilzip-dolphin.desktop" "$EXEC_ESC"
-    chmod 0644 "$DOLPHIN_DIR/mithrilzip-dolphin.desktop"
-    echo "Installed KDE Dolphin service menu in $DOLPHIN_DIR/mithrilzip-dolphin.desktop"
+    for menu in mithrilzip-dolphin.desktop mithrilzip-dolphin-compress.desktop; do
+        rewrite_exec "$SRC_DIR/$menu" "$DOLPHIN_DIR/$menu" "$EXEC_ESC"
+        chmod 0755 "$DOLPHIN_DIR/$menu"
+    done
+    echo "Installed KDE Dolphin service menus in $DOLPHIN_DIR"
 fi
 
 if command -v update-desktop-database >/dev/null 2>&1; then
@@ -177,6 +189,7 @@ BIN_LINK="$HOME/.local/bin/mithrilzip"
 DESKTOP_FILE="$XDG_DATA_HOME/applications/mithrilzip.desktop"
 ICON_FILE="$XDG_DATA_HOME/icons/hicolor/256x256/apps/mithrilzip.png"
 DOLPHIN_FILE="$XDG_DATA_HOME/kio/servicemenus/mithrilzip-dolphin.desktop"
+DOLPHIN_COMPRESS_FILE="$XDG_DATA_HOME/kio/servicemenus/mithrilzip-dolphin-compress.desktop"
 
 if [[ -L "$BIN_LINK" || -f "$BIN_LINK" ]]; then
     rm -f "$BIN_LINK"
@@ -184,7 +197,7 @@ fi
 if [[ -d "$LIB_DIR" ]]; then
     rm -rf "$LIB_DIR"
 fi
-rm -f "$DESKTOP_FILE" "$ICON_FILE" "$DOLPHIN_FILE"
+rm -f "$DESKTOP_FILE" "$ICON_FILE" "$DOLPHIN_FILE" "$DOLPHIN_COMPRESS_FILE"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$XDG_DATA_HOME/applications" >/dev/null 2>&1 || true

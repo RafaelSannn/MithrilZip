@@ -444,7 +444,18 @@ pub(super) fn build_sidebar_places(lang: Lang) -> Vec<SidebarPlace> {
     dedupe_sidebar_places(standard, Vec::new())
 }
 
+#[cfg(any(not(windows), test))]
 fn drive_label(path: &Path) -> String {
+    if path == Path::new("/") {
+        return "/".to_owned();
+    }
+    if let Some(name) = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.trim().is_empty())
+    {
+        return name;
+    }
     let text = path.to_string_lossy();
     text.strip_suffix('\\').unwrap_or(&text).to_owned()
 }
@@ -546,6 +557,7 @@ pub(super) fn enumerate_drives() -> Vec<SidebarDrive> {
             }
         }
     }
+    mounts[1..].sort_by(|a, b| a.file_name().cmp(&b.file_name()).then_with(|| a.cmp(b)));
     mounts
         .into_iter()
         .map(|path| {
@@ -587,10 +599,16 @@ mod tests {
             Some(Path::new("/home/alice/Documentos"))
         );
 
-        // Volume label formatting.
+        // Volume label formatting (Windows) and mount basename formatting (Linux/Unix).
         assert_eq!(format_drive_label('B', Some("SSD 120GB")), "SSD 120GB (B:)");
         assert_eq!(format_drive_label('C', Some("   ")), "C:");
         assert_eq!(format_drive_label('D', None), "D:");
+        assert_eq!(drive_label(Path::new("/")), "/");
+        assert_eq!(
+            drive_label(Path::new("/run/media/rafael/HD_SEAGATE_SAFE")),
+            "HD_SEAGATE_SAFE"
+        );
+        assert_eq!(drive_label(Path::new("/mnt/backup")), "backup");
 
         // Remapped folder detection & deduplication between standard and pinned places.
         let profile = Path::new(if cfg!(windows) {

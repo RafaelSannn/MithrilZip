@@ -706,6 +706,30 @@ pub(crate) fn render_dolphin_service_menu(executable: &Path) -> String {
 }
 
 #[cfg(any(target_os = "linux", test))]
+pub(crate) fn render_dolphin_compress_service_menu(executable: &Path) -> String {
+    let template = include_str!("../integration/linux/mithrilzip-dolphin-compress.desktop");
+    let exec = escape_desktop_exec_arg(executable);
+    template.replace("Exec=mithrilzip ", &format!("Exec={exec} "))
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn resolve_linux_desktop_executable(
+    appimage: Option<std::ffi::OsString>,
+    current_exe: std::io::Result<PathBuf>,
+) -> Result<PathBuf> {
+    // Inside an AppImage, current_exe() points into an ephemeral /tmp/.mount_* directory.
+    if let Some(raw) = appimage
+        && !raw.is_empty()
+    {
+        let path = PathBuf::from(raw);
+        if path.starts_with("/") {
+            return Ok(path);
+        }
+    }
+    current_exe.map_err(|err| Error::new(format!("Could not locate MithrilZip binary: {err}")))
+}
+
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn is_mithrilzip_desktop_id(id: &str) -> bool {
     id.trim().eq_ignore_ascii_case(LINUX_DESKTOP_ID)
 }
@@ -1393,12 +1417,19 @@ mod linux {
     use std::{
         collections::HashMap,
         env, fs,
+        os::unix::fs::PermissionsExt,
         process::{Command, Stdio},
         thread,
         time::{Duration, Instant},
     };
 
     const APP_ICON_PNG: &[u8] = include_bytes!("../assets/mithrilzip.png");
+    const DOLPHIN_ARCHIVE_MENU: &str = "mithrilzip-dolphin.desktop";
+    const DOLPHIN_COMPRESS_MENU: &str = "mithrilzip-dolphin-compress.desktop";
+
+    fn desktop_executable() -> Result<PathBuf> {
+        resolve_linux_desktop_executable(env::var_os("APPIMAGE"), env::current_exe())
+    }
 
     fn xdg_config_home() -> Result<PathBuf> {
         if let Some(dir) = env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
@@ -1518,7 +1549,7 @@ mod linux {
         run_command_bounded("xdg-mime", &["query", "default", mime], 500)
     }
 
-    fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    fn write_atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<()> {
         let parent = path
             .parent()
             .ok_or_else(|| Error::new("Invalid target path."))?;
@@ -1531,6 +1562,9 @@ mod linux {
             std::process::id()
         ));
         fs::write(&temp, bytes)?;
+        if let Some(mode) = mode {
+            fs::set_permissions(&temp, fs::Permissions::from_mode(mode))?;
+        }
         if let Err(err) = fs::rename(&temp, path) {
             let _ = fs::remove_file(&temp);
             return Err(err.into());
@@ -1545,7 +1579,7 @@ mod linux {
             .join("256x256")
             .join("apps")
             .join("mithrilzip.png");
-        write_atomic(&icon_path, APP_ICON_PNG)
+        write_atomic(&icon_path, APP_ICON_PNG, None)
     }
 
     pub fn query_statuses() -> Result<Vec<(&'static str, AssociationStatus)>> {
@@ -1583,15 +1617,18 @@ mod linux {
     }
 
     pub fn apply_selections(selected: &BTreeSet<String>, _lang: Lang) -> Result<ApplyReport> {
-        let exe = env::current_exe()
-            .map_err(|err| Error::new(format!("Could not locate MithrilZip binary: {err}")))?;
+        let exe = desktop_executable()?;
         let data_home = xdg_data_home()?;
         let config_home = xdg_config_home()?;
         let apps_dir = data_home.join("applications");
 
         install_user_icon(&data_home)?;
         let desktop_path = apps_dir.join(LINUX_DESKTOP_ID);
-        write_atomic(&desktop_path, render_linux_desktop_entry(&exe).as_bytes())?;
+        write_atomic(
+            &desktop_path,
+            render_linux_desktop_entry(&exe).as_bytes(),
+            None,
+        )?;
 
         let normalized_selected: BTreeSet<String> = selected
             .iter()
@@ -1638,7 +1675,7 @@ mod linux {
             let updated =
                 update_mimeapps_list(&existing, &fallback_adds, &unwanted_mimes, LINUX_DESKTOP_ID);
             if updated != existing && (!updated.is_empty() || mimeapps_path.exists()) {
-                write_atomic(&mimeapps_path, updated.as_bytes())?;
+                write_atomic(&mimeapps_path, updated.as_bytes(), None)?;
             }
         }
 
@@ -1662,25 +1699,36 @@ mod linux {
             || desktop_prefixes().iter().any(|part| part.contains("kde"))
     }
 
+    fn is_executable_file(path: &Path) -> bool {
+        fs::metadata(path)
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    }
+
     pub fn dolphin_service_menu_installed() -> bool {
         xdg_data_home().is_ok_and(|dir| {
-            dir.join("kio")
-                .join("servicemenus")
-                .join("mithrilzip-dolphin.desktop")
-                .is_file()
+            let menus = dir.join("kio").join("servicemenus");
+            is_executable_file(&menus.join(DOLPHIN_ARCHIVE_MENU))
+                && is_executable_file(&menus.join(DOLPHIN_COMPRESS_MENU))
         })
     }
 
     pub fn install_dolphin_service_menu() -> Result<PathBuf> {
-        let exe = env::current_exe()
-            .map_err(|err| Error::new(format!("Could not locate MithrilZip binary: {err}")))?;
+        let exe = desktop_executable()?;
         let data_home = xdg_data_home()?;
         install_user_icon(&data_home)?;
-        let target = data_home
-            .join("kio")
-            .join("servicemenus")
-            .join("mithrilzip-dolphin.desktop");
-        write_atomic(&target, render_dolphin_service_menu(&exe).as_bytes())?;
+        let menus = data_home.join("kio").join("servicemenus");
+        let target = menus.join(DOLPHIN_ARCHIVE_MENU);
+        // KDE Plasma 6 KIO requires user servicemenus to be executable (0755).
+        write_atomic(
+            &target,
+            render_dolphin_service_menu(&exe).as_bytes(),
+            Some(0o755),
+        )?;
+        write_atomic(
+            &menus.join(DOLPHIN_COMPRESS_MENU),
+            render_dolphin_compress_service_menu(&exe).as_bytes(),
+            Some(0o755),
+        )?;
         Ok(target)
     }
 }
@@ -1812,9 +1860,44 @@ mod tests {
         assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --extract-smart %f"));
         assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --extract-here %f"));
         assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --extract-folder %f"));
-        assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --quick-zip -- %F"));
-        assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --quick-7z -- %F"));
         assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --test %f"));
+        assert!(!dolphin.contains("--quick-zip"));
+        assert!(!dolphin.contains("--quick-7z"));
+
+        let dolphin_compress =
+            render_dolphin_compress_service_menu(Path::new("/home/alice/bin/mithrilzip"));
+        assert!(dolphin_compress.contains("MimeType=all/all;"));
+        assert!(dolphin_compress.contains("X-KDE-Submenu=MithrilZip"));
+        assert!(dolphin_compress.contains("Exec=/home/alice/bin/mithrilzip --quick-zip -- %F"));
+        assert!(dolphin_compress.contains("Exec=/home/alice/bin/mithrilzip --quick-7z -- %F"));
+
+        // AppImage path must win over the ephemeral /tmp/.mount_* current_exe().
+        assert_eq!(
+            resolve_linux_desktop_executable(
+                Some("/home/alice/Apps/MithrilZip-0.7.0-linux-x64.AppImage".into()),
+                Ok(PathBuf::from("/tmp/.mount_Mithri123456/usr/bin/mithrilzip")),
+            )
+            .unwrap(),
+            PathBuf::from("/home/alice/Apps/MithrilZip-0.7.0-linux-x64.AppImage")
+        );
+        assert_eq!(
+            resolve_linux_desktop_executable(
+                None,
+                Ok(PathBuf::from(
+                    "/home/alice/.local/lib/mithrilzip/mithrilzip"
+                )),
+            )
+            .unwrap(),
+            PathBuf::from("/home/alice/.local/lib/mithrilzip/mithrilzip")
+        );
+        assert_eq!(
+            resolve_linux_desktop_executable(
+                Some("relative/MithrilZip.AppImage".into()),
+                Ok(PathBuf::from("/usr/bin/mithrilzip")),
+            )
+            .unwrap(),
+            PathBuf::from("/usr/bin/mithrilzip")
+        );
     }
 
     #[test]
