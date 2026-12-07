@@ -241,6 +241,14 @@ impl Lang {
         )
     }
 
+    pub fn show_hidden_files(self) -> &'static str {
+        self.text(
+            "Mostrar arquivos ocultos (Ctrl+H)",
+            "Show hidden files (Ctrl+H)",
+            "Mostrar archivos ocultos (Ctrl+H)",
+        )
+    }
+
     pub fn open_in_os(self) -> &'static str {
         if cfg!(windows) {
             self.text(
@@ -294,11 +302,19 @@ impl Lang {
     }
 
     pub fn assoc_subtitle(self) -> &'static str {
-        self.text(
-            "Escolha quais formatos o MithrilZip registra no seu usuário do Windows (HKCU, sem precisar de administrador).",
-            "Choose which formats MithrilZip registers for your Windows user account (per-user HKCU, no admin required).",
-            "Elige qué formatos registra MithrilZip para tu usuario de Windows (por usuario en HKCU, sin administrador).",
-        )
+        if cfg!(windows) {
+            self.text(
+                "Escolha quais formatos o MithrilZip registra no seu usuário do Windows (HKCU, sem precisar de administrador).",
+                "Choose which formats MithrilZip registers for your Windows user account (per-user HKCU, no admin required).",
+                "Elige qué formatos registra MithrilZip para tu usuario de Windows (por usuario en HKCU, sin administrador).",
+            )
+        } else {
+            self.text(
+                "Escolha quais formatos o MithrilZip registra no seu usuário Linux (~/.local/share/applications e xdg-mime, sem precisar de sudo).",
+                "Choose which formats MithrilZip registers for your Linux user (~/.local/share/applications and xdg-mime, no sudo required).",
+                "Elige qué formatos registra MithrilZip para tu usuario Linux (~/.local/share/applications y xdg-mime, sin sudo).",
+            )
+        }
     }
 
     pub fn assoc_most_used(self) -> &'static str {
@@ -357,6 +373,7 @@ impl Lang {
         self.text("Registrado", "Registered", "Registrado")
     }
 
+    #[cfg(any(windows, test))]
     pub fn assoc_confirm_banner(self) -> &'static str {
         self.text(
             "O Windows 10/11 protege algumas extensões com UserChoice. Clique abaixo para confirmar os formatos marcados na página do MithrilZip; o status aqui atualiza ao voltar.",
@@ -365,6 +382,7 @@ impl Lang {
         )
     }
 
+    #[cfg(any(windows, test))]
     pub fn assoc_confirm_button(self) -> &'static str {
         self.text(
             "Confirmar no Windows (Apps padrão)",
@@ -383,9 +401,158 @@ impl Lang {
 
     pub fn assoc_unsupported_platform(self) -> &'static str {
         self.text(
-            "No Linux, configure associações pelo gerenciador de arquivos do sistema (ex.: menu de serviço do Dolphin em integration/linux).",
-            "On Linux, configure file associations through your desktop file manager (for example, the Dolphin service menu in integration/linux).",
-            "En Linux, configura las asociaciones desde el gestor de archivos del escritorio (por ejemplo, el menú de Dolphin en integration/linux).",
+            "Associações automáticas de arquivos não são suportadas nesta plataforma.",
+            "Automatic file associations are not supported on this platform.",
+            "Las asociaciones automáticas de archivos no son compatibles en esta plataforma.",
+        )
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub fn assoc_dolphin_button(self) -> &'static str {
+        self.text(
+            "Instalar/atualizar menu do KDE Dolphin",
+            "Install/update KDE Dolphin menu",
+            "Instalar/actualizar menú de KDE Dolphin",
+        )
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub fn assoc_dolphin_installed(self) -> &'static str {
+        self.text(
+            "Menu de serviço do KDE Dolphin instalado/atualizado.",
+            "KDE Dolphin service menu installed/updated.",
+            "Menú de servicio de KDE Dolphin instalado/actualizado.",
+        )
+    }
+
+    #[cfg(any(target_os = "linux", test))]
+    pub fn assoc_dolphin_hint(self) -> &'static str {
+        self.text(
+            "Integração opcional com o menu de contexto do Dolphin (~/.local/share/kio/servicemenus).",
+            "Optional KDE Dolphin context-menu integration (~/.local/share/kio/servicemenus).",
+            "Integración opcional con el menú contextual de Dolphin (~/.local/share/kio/servicemenus).",
+        )
+    }
+
+    pub fn copy_to_file_manager(self) -> &'static str {
+        if cfg!(windows) {
+            self.text(
+                "Copiar para o Explorer",
+                "Copy to Explorer",
+                "Copiar al Explorador",
+            )
+        } else {
+            self.text(
+                "Copiar para o gerenciador de arquivos",
+                "Copy to file manager",
+                "Copiar al gestor de archivos",
+            )
+        }
+    }
+
+    pub fn clipboard_ready_archive(self) -> &'static str {
+        if cfg!(windows) {
+            self.text(
+                "Seleção pronta. Cole no Explorador com o MithrilZip aberto.",
+                "Selection ready. Paste in File Explorer while MithrilZip is open.",
+                "Selección lista. Pega en el Explorador con MithrilZip abierto.",
+            )
+        } else {
+            self.text(
+                "Seleção copiada. Cole no gerenciador de arquivos com Ctrl+V.",
+                "Selection copied. Paste in your file manager with Ctrl+V.",
+                "Selección copiada. Pega en el gestor de archivos con Ctrl+V.",
+            )
+        }
+    }
+
+    pub fn clipboard_ready_local(self) -> &'static str {
+        self.text(
+            "Itens copiados para a área de transferência.",
+            "Items copied to clipboard.",
+            "Elementos copiados al portapapeles.",
+        )
+    }
+
+    #[cfg(any(not(windows), test))]
+    pub fn clipboard_linux_missing_tool(self) -> &'static str {
+        self.text(
+            "Nenhum utilitário de área de transferência encontrado (wl-copy no Wayland ou xclip/xsel no X11). Instale wl-clipboard ou xclip para copiar arquivos.",
+            "No clipboard helper found (wl-copy on Wayland or xclip/xsel on X11). Install wl-clipboard or xclip to copy files.",
+            "No se encontró ninguna herramienta de portapapeles (wl-copy en Wayland o xclip/xsel en X11). Instala wl-clipboard o xclip para copiar archivos.",
+        )
+    }
+
+    #[cfg(any(not(windows), test))]
+    pub fn clipboard_linux_no_display(self) -> &'static str {
+        self.text(
+            "Nenhuma sessão gráfica Wayland ou X11 detectada (WAYLAND_DISPLAY/DISPLAY ausentes).",
+            "No Wayland or X11 display session detected (WAYLAND_DISPLAY/DISPLAY not set).",
+            "No se detectó ninguna sesión gráfica Wayland o X11 (WAYLAND_DISPLAY/DISPLAY no definidos).",
+        )
+    }
+
+    pub fn archive_paste_title(self) -> &'static str {
+        if cfg!(windows) {
+            self.text(
+                "Colar no Explorer",
+                "Paste in Explorer",
+                "Pegar en el Explorador",
+            )
+        } else {
+            self.text(
+                "Colar no gerenciador",
+                "Paste in file manager",
+                "Pegar en el gestor",
+            )
+        }
+    }
+
+    pub fn archive_paste_hint(self) -> &'static str {
+        if cfg!(windows) {
+            self.text(
+                "Selecione e copie com Ctrl+C. Cole no Explorer com Ctrl+V.",
+                "Select and copy with Ctrl+C. Paste in Explorer with Ctrl+V.",
+                "Selecciona y copia con Ctrl+C. Pega con Ctrl+V en el Explorador.",
+            )
+        } else {
+            self.text(
+                "Selecione e copie com Ctrl+C. Cole no Dolphin, Nautilus ou outro gerenciador com Ctrl+V.",
+                "Select and copy with Ctrl+C. Paste into Dolphin, Nautilus, or another file manager with Ctrl+V.",
+                "Selecciona y copia con Ctrl+C. Pega en Dolphin, Nautilus u otro gestor con Ctrl+V.",
+            )
+        }
+    }
+
+    #[cfg(any(not(windows), test))]
+    pub fn update_available_short(self) -> &'static str {
+        self.text("Nova versão", "New version", "Nueva versión")
+    }
+
+    #[cfg(any(not(windows), test))]
+    pub fn update_available_label(self) -> &'static str {
+        self.text(
+            "Nova versão disponível:",
+            "New version available:",
+            "Nueva versión disponible:",
+        )
+    }
+
+    #[cfg(any(not(windows), test))]
+    pub fn update_open_release_page(self) -> &'static str {
+        self.text(
+            "Abrir página da release",
+            "Open release page",
+            "Abrir página de la versión",
+        )
+    }
+
+    #[cfg(any(not(windows), test))]
+    pub fn update_check_auto(self) -> &'static str {
+        self.text(
+            "Verificar atualizações automaticamente",
+            "Check for updates automatically",
+            "Buscar actualizaciones automáticamente",
         )
     }
 
@@ -642,6 +809,20 @@ mod tests {
                 lang.assoc_confirm_button(),
                 lang.assoc_applied_ok(),
                 lang.assoc_unsupported_platform(),
+                lang.assoc_dolphin_button(),
+                lang.assoc_dolphin_installed(),
+                lang.assoc_dolphin_hint(),
+                lang.copy_to_file_manager(),
+                lang.clipboard_ready_archive(),
+                lang.clipboard_ready_local(),
+                lang.clipboard_linux_missing_tool(),
+                lang.clipboard_linux_no_display(),
+                lang.archive_paste_title(),
+                lang.archive_paste_hint(),
+                lang.update_available_short(),
+                lang.update_available_label(),
+                lang.update_open_release_page(),
+                lang.update_check_auto(),
             ] {
                 assert!(!value.trim().is_empty());
             }

@@ -1,4 +1,4 @@
-name: Release Windows
+name: Release
 
 on:
   push:
@@ -197,20 +197,162 @@ jobs:
           if-no-files-found: error
           path: dist/MithrilZip-v*-win-x64/MithrilZip.exe
 
+  build-linux:
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      MITHRILZIP_RELEASE_REPOSITORY: ${{ github.repository }}
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.RELEASE_TAG != '' && format('refs/tags/{0}', env.RELEASE_TAG) || github.sha }}
+      - name: Check release tag
+        if: env.RELEASE_TAG != ''
+        run: |
+          version="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/')"
+          if [[ -z "$version" || "$RELEASE_TAG" != "v${version}" ]]; then
+            echo "The tag must match the stable Cargo.toml version." >&2
+            exit 1
+          fi
+      - name: Install system dependencies and Rust
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl xz-utils tar gzip file binutils desktop-file-utils \
+            python3 python3-pil fonts-dejavu-core shared-mime-info \
+            build-essential pkg-config libssl-dev \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev \
+            libxkbcommon-dev libwayland-dev libegl-dev libgl-dev libgl1-mesa-dri
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --default-toolchain stable --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Prepare 7-Zip, test, and package Linux artifacts
+        run: |
+          ./scripts/prepare-7zip-linux.sh
+          MITHRILZIP_7ZIP="$PWD/.tools/7zip-linux/engine/7zz" cargo test --release --locked
+          ./scripts/package-linux.sh
+      - name: Verify Linux packages, glibc compatibility, and AppImage
+        run: |
+          set -euo pipefail
+          version="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          tarball="$PWD/dist/MithrilZip-${version}-linux-x64.tar.gz"
+          appimage="$PWD/dist/MithrilZip-${version}-linux-x64.AppImage"
+          bin="$PWD/target/release/mithrilzip"
+
+          desktop-file-validate integration/linux/mithrilzip.desktop
+
+          echo "=== Verifying glibc <= 2.35 and OpenSSL 3 ==="
+          ldd "$bin"
+          ldd "$bin" | grep -q 'libssl\.so\.3'
+          bad_glibc="$(objdump -T "$bin" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -uV | awk -F'[_.]' '$2 > 2 || ($2 == 2 && $3 > 35)' || true)"
+          if [[ -n "$bad_glibc" ]]; then
+            echo "ERROR: Binary requires glibc newer than 2.35: $bad_glibc" >&2
+            exit 1
+          fi
+
+          smoke="$(mktemp -d)"
+          trap 'rm -rf "$smoke"' EXIT
+
+          # Ensure no system 7z/7zz interferes so only bundled engine/7zz is used.
+          if command -v 7z >/dev/null 2>&1 || command -v 7zz >/dev/null 2>&1; then
+            echo "ERROR: Unexpected system 7z/7zz found in container PATH." >&2
+            exit 1
+          fi
+
+          mkdir -p "$smoke/portable" "$smoke/out-tar" "$smoke/out-appimage" "$smoke/src"
+          tar -xzf "$tarball" -C "$smoke/portable"
+          pkg_dir="$smoke/portable/MithrilZip-${version}-linux-x64"
+          printf 'MithrilZip Linux smoke test\n' > "$smoke/src/notes.txt"
+          "$pkg_dir/engine/7zz" a -tzip -- "$smoke/Example Archive.zip" "$smoke/src/notes.txt" >/dev/null
+          "$pkg_dir/engine/7zz" a -t7z -- "$smoke/Example Archive.7z" "$smoke/src/notes.txt" >/dev/null
+
+          # 1. Portable tarball batch-cli smoke test using bundled engine/7zz.
+          env -u MITHRILZIP_7ZIP "$pkg_dir/mithrilzip" --batch-cli \
+            --dest "$smoke/out-tar" --threads 2 -- \
+            "$smoke/Example Archive.zip" "$smoke/Example Archive.7z"
+          test -f "$smoke/out-tar/Example Archive/notes.txt"
+          test -f "$smoke/out-tar/Example Archive (2)/notes.txt"
+
+          # 2. Per-user install.sh / uninstall.sh smoke test + desktop validation.
+          fake_home="$smoke/fake-home"
+          mkdir -p "$fake_home"
+          HOME="$fake_home" XDG_DATA_HOME="$fake_home/.local/share" "$pkg_dir/install.sh" --dolphin
+          test -L "$fake_home/.local/bin/mithrilzip"
+          test -x "$fake_home/.local/lib/mithrilzip/engine/7zz"
+          desktop-file-validate "$fake_home/.local/share/applications/mithrilzip.desktop"
+          test -f "$fake_home/.local/share/icons/hicolor/48x48/apps/mithrilzip.png"
+          test -f "$fake_home/.local/share/icons/hicolor/128x128/apps/mithrilzip.png"
+          test -f "$fake_home/.local/share/icons/hicolor/256x256/apps/mithrilzip.png"
+          test -f "$fake_home/.local/share/icons/hicolor/256x256/mimetypes/mithrilzip-rar.png"
+          test -f "$fake_home/.local/share/icons/hicolor/256x256/mimetypes/mithrilzip-zip.png"
+          test -f "$fake_home/.local/share/icons/hicolor/256x256/mimetypes/mithrilzip-7z.png"
+          test -f "$fake_home/.local/share/icons/hicolor/256x256/mimetypes/mithrilzip-tgz.png"
+          test -f "$fake_home/.local/share/mime/packages/mithrilzip.xml"
+          grep -q 'application/zip:mithrilzip-zip' "$fake_home/.local/share/mime/icons"
+          test -x "$fake_home/.local/share/kio/servicemenus/mithrilzip-dolphin.desktop"
+          test -x "$fake_home/.local/share/kio/servicemenus/mithrilzip-dolphin-compress.desktop"
+          HOME="$fake_home" XDG_DATA_HOME="$fake_home/.local/share" "$pkg_dir/uninstall.sh"
+          test ! -e "$fake_home/.local/bin/mithrilzip"
+          test ! -e "$fake_home/.local/lib/mithrilzip"
+          test ! -e "$fake_home/.local/share/applications/mithrilzip.desktop"
+          test ! -e "$fake_home/.local/share/icons/hicolor/256x256/apps/mithrilzip.png"
+          test ! -e "$fake_home/.local/share/icons/hicolor/256x256/mimetypes/mithrilzip-zip.png"
+          test ! -e "$fake_home/.local/share/mime/packages/mithrilzip.xml"
+          test ! -e "$fake_home/.local/share/kio/servicemenus/mithrilzip-dolphin.desktop"
+          test ! -e "$fake_home/.local/share/kio/servicemenus/mithrilzip-dolphin-compress.desktop"
+
+          # 3. AppImage smoke test without FUSE (--appimage-extract-and-run).
+          env -u MITHRILZIP_7ZIP "$appimage" --appimage-extract-and-run --batch-cli \
+            --dest "$smoke/out-appimage" --threads 2 -- \
+            "$smoke/Example Archive.zip" "$smoke/Example Archive.7z"
+          test -f "$smoke/out-appimage/Example Archive/notes.txt"
+          test -f "$smoke/out-appimage/Example Archive (2)/notes.txt"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: linux-x64-release
+          if-no-files-found: error
+          path: |
+            dist/MithrilZip-*-linux-x64.tar.gz
+            dist/MithrilZip-*-linux-x64.AppImage
+            dist/SHA256SUMS-linux.txt
+
   publish:
     if: github.ref_type == 'tag' || inputs.release_tag != ''
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, build-linux]
+    defaults:
+      run:
+        shell: bash
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: windows-x64-release
-      - name: Publish the verified installer
+          path: release-assets
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: linux-x64-release
+          path: release-assets
+      - name: Build unified SHA256SUMS and publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
+          cd release-assets
+          rm -f SHA256SUMS.txt SHA256SUMS-linux.txt
+          assets=(
+            MithrilZip-Setup-win-x64.exe
+            MithrilZip-*-linux-x64.tar.gz
+            MithrilZip-*-linux-x64.AppImage
+          )
+          sha256sum "${assets[@]}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --latest --generate-notes --title "MithrilZip $RELEASE_TAG" \
-            MithrilZip-Setup-win-x64.exe SHA256SUMS.txt
+            "${assets[@]}" SHA256SUMS.txt

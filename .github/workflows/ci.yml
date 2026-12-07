@@ -36,7 +36,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            7zip pkg-config libx11-dev libxi-dev libxcursor-dev libxrandr-dev \
+            7zip pkg-config libssl-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev \
             libxkbcommon-dev libwayland-dev libegl-dev libgl-dev libgl1-mesa-dri
           rustup update stable --no-self-update
           rustup default stable

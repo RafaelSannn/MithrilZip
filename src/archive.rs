@@ -146,7 +146,7 @@ impl Archive {
             .collect()
     }
 
-    #[cfg(all(windows, feature = "desktop"))]
+    #[cfg(feature = "desktop")]
     pub fn clipboard_entries<'a>(
         &'a self,
         roots: &[usize],
@@ -969,6 +969,34 @@ impl Engine {
                     },
             );
         }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::process::CommandExt;
+
+            unsafe extern "C" {
+                fn getpid() -> i32;
+                fn getppid() -> i32;
+                fn prctl(option: i32, arg2: usize, arg3: usize, arg4: usize, arg5: usize) -> i32;
+                fn _exit(status: i32) -> !;
+            }
+            const PR_SET_PDEATHSIG: i32 = 1;
+            const SIGKILL: usize = 9;
+
+            let parent_pid = unsafe { getpid() };
+            // SAFETY: Only async-signal-safe syscalls run between fork and exec;
+            // checking getppid() closes the race if the parent dies before prctl().
+            unsafe {
+                process.pre_exec(move || {
+                    if prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    if getppid() != parent_pid {
+                        _exit(128 + SIGKILL as i32);
+                    }
+                    Ok(())
+                });
+            }
+        }
         let mut child = process.spawn()?;
         #[cfg(windows)]
         let _job = ChildJob::attach(&child);
@@ -1049,23 +1077,7 @@ impl Engine {
             return Ok(stdout.into_owned());
         }
         let stderr = String::from_utf8_lossy(&stderr);
-        if password.is_none()
-            && stderr.lines().any(|line| line.trim() == "Break signaled")
-            && stdout
-                .lines()
-                .any(|line| line.trim() == "Enter password (will not be echoed):")
-        {
-            return Err(Error::password());
-        }
-        let details = format!("{stderr}\n{stdout}").to_ascii_lowercase();
-        if [
-            "wrong password",
-            "cannot open encrypted archive",
-            "password is incorrect",
-        ]
-        .iter()
-        .any(|phrase| details.contains(phrase))
-        {
+        if is_password_error(password.is_some(), &stdout, &stderr) {
             return Err(Error::password());
         }
         let log = if stderr.trim().is_empty() {
@@ -1075,6 +1087,25 @@ impl Engine {
         };
         Err(Error::new(log.chars().take(1100).collect::<String>()))
     }
+}
+
+fn is_password_error(password_provided: bool, stdout: &str, stderr: &str) -> bool {
+    let details = format!("{stderr}\n{stdout}").to_ascii_lowercase();
+    if !password_provided
+        && details
+            .lines()
+            .any(|line| line.trim().starts_with("enter password"))
+    {
+        return true;
+    }
+    [
+        "wrong password",
+        "cannot open encrypted archive",
+        "can not open encrypted archive",
+        "password is incorrect",
+    ]
+    .iter()
+    .any(|phrase| details.contains(phrase))
 }
 
 fn read_extract_progress(mut input: impl Read, percent: &AtomicU8) -> io::Result<Vec<u8>> {
@@ -1896,5 +1927,29 @@ mod tests {
         // Immediate deletion succeeds with zero open handles left behind.
         fs::remove_dir_all(&marked_out).unwrap();
         assert!(!marked_out.exists());
+    }
+
+    #[test]
+    fn detects_linux_and_windows_7zip_password_errors() {
+        assert!(is_password_error(
+            false,
+            "Enter password (will not be echoed):\n",
+            "ERROR: E_ABORT\n"
+        ));
+        assert!(is_password_error(
+            false,
+            "",
+            "ERROR: Can not open encrypted archive. Wrong password?"
+        ));
+        assert!(is_password_error(
+            true,
+            "",
+            "ERROR: Data Error in encrypted file. Wrong password?"
+        ));
+        assert!(!is_password_error(
+            false,
+            "Path = folder/enter password.txt\n",
+            "ERROR: Cannot open the file as archive"
+        ));
     }
 }

@@ -25,35 +25,48 @@ For unattended installation, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. Set
 
 | Path | Responsibility |
 | --- | --- |
-| `src/archive.rs` | Archive listing, creation, extraction, editing, integrity checks, and SHA-256 through the 7-Zip CLI. |
-| `src/desktop.rs` | The egui interface, dialogs, selection, navigation, and cancellable background work. |
-| `src/platform.rs` | Temporary storage and OS integration for opening items or settings. |
-| `src/clipboard.rs` | Windows OLE virtual files and extraction on content requests. |
-| `src/theme.rs` | Light and dark palettes, system theme detection, and saved appearance. |
-| `src/performance.rs` | CPU and memory sampling, engine resource budgets, and eligibility checks for parallel extraction. |
-| `src/update.rs` | Stable release detection, URL and checksum validation, and installation after automatic or manual close. |
+| `src/archive.rs` | Archive listing, creation, extraction, editing, integrity checks, and SHA-256 through the 7-Zip CLI (`7z.exe` / `7zz`). |
+| `src/desktop/` | The egui interface, CLI dispatch, dialogs, selection, navigation, and cancellable background work. |
+| `src/fs_browser/` | Built-in file browser, OS visibility rules, XDG/Windows standard places, Quick Access / KDE & GTK bookmarks, and drives. |
+| `src/associations.rs` | Per-user file associations (Windows HKCU/`UserChoice` and Linux `xdg-mime`/`mimeapps.list`), `.desktop` generation, and KDE Dolphin service menus. |
+| `src/platform.rs` | Temporary storage, safe publish, FreeDesktop Trash / Windows Recycle Bin, and OS integration helpers. |
+| `src/clipboard/` | Windows OLE virtual-file clipboard & drag-out, plus Linux Wayland/X11 clipboard (`wl-copy` / `xclip` / `xsel`). |
+| `src/theme.rs` | Light, dark, accessible, and glass palettes, Windows/XDG Portal system theme & accent detection, and saved appearance. |
+| `src/performance.rs` | CPU and memory sampling, Windows/Linux SSD/NVMe detection, engine resource budgets, and parallel extraction eligibility. |
+| `src/update.rs` | Stable release detection, URL and checksum validation, Windows auto-install, and Linux release notification. |
 | `src/i18n.rs` | Language resolution and the stored user preference. |
-| `scripts/Menu-Explorer.ps1` | Supported extensions, context-menu commands, and per-user file associations. Run with `-Action Plan` to preview the commands. |
-| `scripts/New-ArchiveIcons.ps1` | Generates Windows file-type icons from the original RAR artwork and the format list. |
-| `integration/windows/MithrilZip.iss` | The per-user installer, shortcuts, and uninstaller. |
-| `integration/linux/mithrilzip-dolphin.desktop` | KDE Dolphin service menu. |
+| `scripts/Menu-Explorer.ps1` | Windows supported extensions, context-menu commands, and per-user file associations. Run with `-Action Plan` to preview the commands. |
+| `scripts/New-ArchiveIcons.ps1` | Generates Windows `.ico` file-type icons from the original RAR artwork and the format list. |
+| `scripts/prepare-7zip-linux.sh` | Downloads and SHA-256-verifies the static Linux `7zzs` (`engine/7zz`) binary. |
+| `scripts/generate-archive-icons-linux.py` | Generates multi-size Linux app icons, 24 archive format MIME PNGs from `assets/mithrilzip-rar.ico`, and `mithrilzip-mime.xml`. |
+| `scripts/package-linux.sh` | Builds the Linux x64 portable tarball (`install.sh` / `uninstall.sh`), universal AppImage, and `SHA256SUMS-linux.txt`. |
+| `integration/windows/MithrilZip.iss` | The per-user Windows installer, shortcuts, and uninstaller. |
+| `integration/linux/mithrilzip-dolphin*.desktop` | KDE Dolphin service menus for archive actions (`open`, extract, batch, test, SHA-256) and compression (`--add`, `.zip`, `.7z`). |
 | `tests/archive.rs` | Integration tests using the real CLI and small archive fixtures. |
 
 The app passes separate arguments to 7-Zip and sends passwords through standard input. Selective extraction stages and checks files before copying them to their destination. The official Windows build also includes the 7-Zip licenses and corresponding source archive.
 
 ## Linux and Dolphin
 
-Install the complete `7zz` CLI and the platform development packages required by eframe, X11, and Wayland for your distribution. Use `cargo run --locked` for development or `cargo build --release --locked` to build the app. [eframe build notes](https://github.com/emilk/egui/tree/main/crates/eframe)
+Install stable Rust, the platform development packages required by eframe (`X11`, `Wayland`, `OpenGL`, `OpenSSL 3`), and for packaging also `python3`, `python3-pil` (Pillow), `fonts-dejavu-core`, `desktop-file-utils`, and `shared-mime-info`. [eframe build notes](https://github.com/emilk/egui/tree/main/crates/eframe)
 
-Once `mithrilzip` is on your `PATH`, install the Dolphin service menu as the current user.
+Run these commands from the repository root to fetch the static Linux 7-Zip engine, run tests, and build the portable tarball and AppImage in `dist/`:
 
-```sh
-menu_dir="${XDG_DATA_HOME:-$HOME/.local/share}/kio/servicemenus"
-install -d "$menu_dir"
-install -m 755 integration/linux/mithrilzip-dolphin.desktop "$menu_dir/mithrilzip-dolphin.desktop"
+```bash
+./scripts/prepare-7zip-linux.sh
+MITHRILZIP_7ZIP="$PWD/.tools/7zip-linux/engine/7zz" cargo test --locked
+./scripts/package-linux.sh
 ```
 
-Dolphin can require executable permissions on the service file. The selective paste workflow uses the Windows file clipboard. [Dolphin service menu guide](https://develop.kde.org/docs/apps/dolphin/service-menus/)
+Inside the extracted portable tarball, `./install.sh` installs for the current user without `sudo`:
+- Binary and bundled static `engine/7zz` in `~/.local/lib/mithrilzip` + symlink in `~/.local/bin/mithrilzip`.
+- Multi-size app icons (`48x48`, `128x128`, `256x256`) and 24 custom archive format MIME icons (`hicolor/{48x48,256x256}/mimetypes/mithrilzip-*.png`) plus `~/.local/share/mime/packages/mithrilzip.xml` (pass `--no-mime-icons` to keep your desktop theme's archive icons).
+- Desktop launcher (`mithrilzip.desktop`) and, automatically when KDE/Dolphin is detected (or with `--dolphin`), both executable (`0755`) KDE Dolphin service menus (`mithrilzip-dolphin.desktop` and `mithrilzip-dolphin-compress.desktop`).
+- Cache refresh (`update-mime-database`, `update-desktop-database`, `gtk-update-icon-cache`, `kbuildsycoca6`/`5`, and the `org.kde.KIconLoader.iconChanged` D-Bus signal).
+
+Run `./uninstall.sh` to remove all installed files and restore desktop/MIME caches.
+
+Linux builds support selective copy-paste (`Ctrl+C` → `Ctrl+V`) into file managers via `wl-copy` (Wayland) or `xclip`/`xsel` (X11), drag-in, FreeDesktop Trash, XDG Portal theme/accent detection, SSD/NVMe detection, Quick Access bookmarks from KDE (`user-places.xbel`) and GTK (`bookmarks`), and per-user `xdg-mime` associations (resolving `APPIMAGE` when run from an AppImage). External drag-out from the archive window remains Windows-only because `winit`/`egui` on Wayland does not expose `wl_data_device::start_drag`. [Dolphin service menu guide](https://develop.kde.org/docs/apps/dolphin/service-menus/)
 
 ## Language selection
 
@@ -70,9 +83,9 @@ Windows uses the file icon from the selected default association. If an upgrade 
 
 ## Validate and publish
 
-Open **Actions → Release Windows → Run workflow**. Leave the tag field blank to audit, test, and package the selected branch in a Windows VM. GitHub Actions keeps the resulting installer as a run artifact for testing.
+Open **Actions → Release → Run workflow**. Leave the tag field blank to run a dry-run across both the Windows VM (`build`) and the Ubuntu 22.04 container (`build-linux`: `GLIBC <= 2.35`, portable tarball, AppImage, icons, MIME XML, and `install.sh`/`uninstall.sh` smoke tests). GitHub Actions keeps the resulting packages as run artifacts for testing without creating a release.
 
-To publish, update `Cargo.toml` and `Cargo.lock` to the same stable version and push a matching tag such as `v0.3.4`. An existing release tag can also be supplied through **Run workflow**. The workflow audits Rust dependencies, runs the tests, installs the package in a test directory, checks Explorer associations and file icons, and starts the bundled 7-Zip. After those checks pass, the publish job uploads the installer and checksum. [GitHub release CLI](https://cli.github.com/manual/gh_release_create)
+To publish, update `Cargo.toml` and `Cargo.lock` to the same stable version and push a matching tag such as `v0.7.0`. An existing release tag can also be supplied through **Run workflow**. Once both `build` and `build-linux` pass, the `publish` job creates a unified `SHA256SUMS.txt` and uploads the Windows installer, Linux `.tar.gz`, and Linux `.AppImage` together to the GitHub Release. [GitHub release CLI](https://cli.github.com/manual/gh_release_create)
 
 The updater verifies HTTPS downloads using the digest in the official release metadata. It launches the installer before closing the app after 15 seconds of inactivity. Setup waits for the app process to exit before replacing the executable.
 
@@ -126,5 +139,5 @@ A future test release can use a version such as `0.4.0-beta.1`. The integrated u
 ## Roadmap
 
 - Integration with the first level of the Windows 11 context menu, using the same batch commands as the Send to shortcuts. [Windows Explorer package integration](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/integrate-packaged-app-with-file-explorer)
-- Sign public releases through a trusted signing identity in the release workflow.
-- Official Linux packages and automated testing for Linux desktop integration.
+- Sign public Windows releases through a trusted signing identity (SignPath Foundation) in the release workflow.
+- External drag-out from archive views on Linux once Wayland `wl_data_device` drag-source support is available in `winit`/`egui`.

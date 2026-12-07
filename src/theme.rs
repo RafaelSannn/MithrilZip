@@ -2,7 +2,7 @@ use crate::i18n::{Lang, settings_dir};
 use eframe::egui::{self, Color32, Stroke, Vec2};
 use std::{fs, sync::RwLock};
 
-/// Native OS appearance snapshot (Windows Registry/DWM today; XDG Desktop Portal in 0.7.0).
+/// Native OS appearance snapshot (Windows Registry/DWM and Linux XDG Desktop Portal / KDE / GTK).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SystemAppearance {
     pub is_dark: bool,
@@ -97,12 +97,312 @@ impl SystemAppearance {
 
     #[cfg(not(windows))]
     fn query() -> Self {
-        // Fallback until XDG Desktop Portal integration lands in 0.7.0.
-        Self::default()
+        query_linux_appearance()
+    }
+}
+
+#[cfg(any(not(windows), test))]
+fn parse_portal_color_scheme(output: &str) -> Option<bool> {
+    // Supports `busctl` ("v u 1"), `gdbus` ("(<<uint32 1>>,)"), and `dbus-send` ("uint32 1").
+    let mut prev_uint_marker = false;
+    for raw in
+        output.split(|ch: char| ch.is_whitespace() || matches!(ch, '(' | ')' | '<' | '>' | ','))
+    {
+        if raw.is_empty() {
+            continue;
+        }
+        if raw == "u" || raw == "uint32" {
+            prev_uint_marker = true;
+            continue;
+        }
+        if prev_uint_marker {
+            prev_uint_marker = false;
+            if let Ok(value) = raw.parse::<u32>() {
+                return match value {
+                    1 => Some(true),
+                    2 => Some(false),
+                    _ => None,
+                };
+            }
+        }
+    }
+    None
+}
+
+#[cfg(any(not(windows), test))]
+fn parse_portal_accent_color(output: &str) -> Option<[u8; 3]> {
+    // Supports `busctl` ("v (ddd) 0.24 0.68 0.91"), `gdbus` ("(<<(0.24, 0.68, 0.91)>>,)"),
+    // and `dbus-send` ("double 0.24\n double 0.68\n double 0.91").
+    let mut floats = Vec::with_capacity(3);
+    for raw in
+        output.split(|ch: char| ch.is_whitespace() || matches!(ch, '(' | ')' | '<' | '>' | ','))
+    {
+        if raw.is_empty() || !raw.bytes().any(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if !raw.contains('.')
+            && !raw.contains('e')
+            && !raw.contains('E')
+            && raw != "0"
+            && raw != "1"
+        {
+            continue;
+        }
+        if let Ok(val) = raw.parse::<f64>()
+            && val.is_finite()
+        {
+            floats.push(val);
+            if floats.len() == 3 {
+                break;
+            }
+        }
+    }
+    if floats.len() != 3 {
+        return None;
+    }
+    if floats.iter().any(|&v| !(0.0..=1.0).contains(&v)) {
+        return None;
+    }
+    Some([
+        (floats[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+        (floats[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+        (floats[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+    ])
+}
+
+#[cfg(any(not(windows), test))]
+fn parse_rgb_triplet(value: &str) -> Option<[u8; 3]> {
+    let mut parts = value.split(',').map(|part| part.trim().parse::<u8>().ok());
+    let r = parts.next()??;
+    let g = parts.next()??;
+    let b = parts.next()??;
+    Some([r, g, b])
+}
+
+#[cfg(any(not(windows), test))]
+fn parse_kdeglobals(contents: &str) -> (Option<bool>, Option<[u8; 3]>) {
+    let mut section = "";
+    let mut color_scheme_dark: Option<bool> = None;
+    let mut window_bg_dark: Option<bool> = None;
+    let mut general_accent: Option<[u8; 3]> = None;
+    let mut selection_accent: Option<[u8; 3]> = None;
+
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = &line[1..line.len() - 1];
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        match (section, key) {
+            ("General", "AccentColor") => {
+                if let Some(rgb_val) = parse_rgb_triplet(val) {
+                    general_accent = Some(rgb_val);
+                }
+            }
+            ("General", "ColorScheme") => {
+                let lower = val.to_ascii_lowercase();
+                if lower.contains("dark") {
+                    color_scheme_dark = Some(true);
+                } else if lower.contains("light") {
+                    color_scheme_dark = Some(false);
+                }
+            }
+            ("Colors:Selection", "BackgroundNormal") => {
+                if let Some(rgb_val) = parse_rgb_triplet(val) {
+                    selection_accent = Some(rgb_val);
+                }
+            }
+            ("Colors:Window", "BackgroundNormal") => {
+                if let Some([r, g, b]) = parse_rgb_triplet(val) {
+                    let lum = relative_luminance(Color32::from_rgb(r, g, b));
+                    window_bg_dark = Some(lum < 0.35);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let is_dark = color_scheme_dark.or(window_bg_dark);
+    let accent = general_accent.or(selection_accent);
+    (is_dark, accent)
+}
+
+#[cfg(any(not(windows), test))]
+fn parse_gtk_polarity(raw: &str) -> Option<bool> {
+    let lower = raw
+        .trim()
+        .trim_matches('\'')
+        .trim_matches('"')
+        .to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    if lower.contains("dark") {
+        Some(true)
+    } else if lower.contains("light") || lower == "default" {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(windows))]
+fn run_cmd_timeout(program: &str, args: &[&str], timeout_ms: u64) -> Option<String> {
+    use std::io::Read as _;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(8)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut stdout = child.stdout.take()?;
+    let mut out = String::new();
+    stdout.read_to_string(&mut out).ok()?;
+    Some(out)
+}
+
+#[cfg(not(windows))]
+fn query_portal_setting(key: &str) -> Option<String> {
+    // Try systemd busctl first, then gdbus, then dbus-send with a tight timeout.
+    run_cmd_timeout(
+        "busctl",
+        &[
+            "--user",
+            "--timeout=1",
+            "call",
+            "org.freedesktop.portal.Desktop",
+            "/org/freedesktop/portal/desktop",
+            "org.freedesktop.portal.Settings",
+            "Read",
+            "ss",
+            "org.freedesktop.appearance",
+            key,
+        ],
+        350,
+    )
+    .or_else(|| {
+        run_cmd_timeout(
+            "gdbus",
+            &[
+                "call",
+                "--session",
+                "--timeout=1",
+                "--dest",
+                "org.freedesktop.portal.Desktop",
+                "--object-path",
+                "/org/freedesktop/portal/desktop",
+                "--method",
+                "org.freedesktop.portal.Settings.Read",
+                "org.freedesktop.appearance",
+                key,
+            ],
+            350,
+        )
+    })
+    .or_else(|| {
+        run_cmd_timeout(
+            "dbus-send",
+            &[
+                "--session",
+                "--print-reply=literal",
+                "--reply-timeout=350",
+                "--dest=org.freedesktop.portal.Desktop",
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.Settings.Read",
+                "string:org.freedesktop.appearance",
+                &format!("string:{key}"),
+            ],
+            350,
+        )
+    })
+}
+
+#[cfg(not(windows))]
+fn query_linux_appearance() -> SystemAppearance {
+    let mut is_dark =
+        query_portal_setting("color-scheme").and_then(|out| parse_portal_color_scheme(&out));
+    let mut accent_rgb =
+        query_portal_setting("accent-color").and_then(|out| parse_portal_accent_color(&out));
+
+    // Lightweight fallback: read KDE kdeglobals if either value is missing.
+    if is_dark.is_none() || accent_rgb.is_none() {
+        let config_root = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|home| std::path::PathBuf::from(home).join(".config"))
+            });
+        if let Some(kde_path) = config_root.map(|root| root.join("kdeglobals"))
+            && let Ok(text) = fs::read_to_string(kde_path)
+        {
+            let (kde_dark, kde_accent) = parse_kdeglobals(&text);
+            if is_dark.is_none() {
+                is_dark = kde_dark;
+            }
+            if accent_rgb.is_none() {
+                accent_rgb = kde_accent;
+            }
+        }
+    }
+
+    // Lightweight GTK/GNOME fallback for polarity.
+    if is_dark.is_none() {
+        is_dark = run_cmd_timeout(
+            "gsettings",
+            &["get", "org.gnome.desktop.interface", "color-scheme"],
+            250,
+        )
+        .and_then(|out| parse_gtk_polarity(&out))
+        .or_else(|| {
+            std::env::var("GTK_THEME")
+                .ok()
+                .and_then(|val| parse_gtk_polarity(&val))
+        });
+    }
+
+    SystemAppearance {
+        is_dark: is_dark.unwrap_or(true),
+        accent_rgb,
+        transparency_enabled: true,
     }
 }
 
 /// Windows stores `HKCU\Software\Microsoft\Windows\DWM\AccentColor` in `AABBGGRR` (ABGR) order.
+#[cfg(any(windows, test))]
 pub(crate) fn abgr_dword_to_rgb(dword: u32) -> [u8; 3] {
     [
         (dword & 0xff) as u8,
@@ -338,23 +638,13 @@ impl Theme {
                         true,
                     ),
                 );
-                #[cfg(windows)]
-                {
-                    let (pref, sys) = if appearance.is_dark {
-                        (ThemePreference::Dark, egui::SystemTheme::Dark)
-                    } else {
-                        (ThemePreference::Light, egui::SystemTheme::Light)
-                    };
-                    ctx.set_theme(pref);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(sys));
-                }
-                #[cfg(not(windows))]
-                {
-                    ctx.set_theme(ThemePreference::System);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(
-                        egui::SystemTheme::SystemDefault,
-                    ));
-                }
+                let (pref, sys) = if appearance.is_dark {
+                    (ThemePreference::Dark, egui::SystemTheme::Dark)
+                } else {
+                    (ThemePreference::Light, egui::SystemTheme::Light)
+                };
+                ctx.set_theme(pref);
+                ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(sys));
             }
             other => {
                 ctx.set_visuals_of(EguiTheme::Light, visuals(other));
@@ -1399,5 +1689,60 @@ mod tests {
             Some(FontScale::ExtraLarge)
         );
         assert_eq!(FontScale::from_key("corrupt\0scale"), None);
+    }
+
+    #[test]
+    fn parses_linux_portal_and_kde_gtk_appearance_settings() {
+        // XDG Desktop Portal color-scheme across busctl, gdbus, and dbus-send formats.
+        assert_eq!(parse_portal_color_scheme("v u 1"), Some(true));
+        assert_eq!(parse_portal_color_scheme("(<<uint32 2>>,)"), Some(false));
+        assert_eq!(
+            parse_portal_color_scheme("   variant       uint32 1"),
+            Some(true)
+        );
+        assert_eq!(parse_portal_color_scheme("v u 0"), None);
+
+        // XDG Desktop Portal accent-color (ddd) floats 0.0..=1.0 + out-of-range rejection.
+        assert_eq!(
+            parse_portal_accent_color("v (ddd) 0.239216 0.682353 0.913725"),
+            Some([61, 174, 233])
+        );
+        assert_eq!(
+            parse_portal_accent_color("(<<(0.0, 0.470588, 0.831373)>>,)"),
+            Some([0, 120, 212])
+        );
+        assert_eq!(parse_portal_accent_color("v (ddd) -1.0 -1.0 -1.0"), None);
+
+        // KDE kdeglobals: explicit AccentColor + ColorScheme + dark window luminance fallback.
+        let kde = r#"
+[General]
+ColorScheme=BreezeDark
+AccentColor=61,174,233
+
+[Colors:Selection]
+BackgroundNormal=41,128,185
+
+[Colors:Window]
+BackgroundNormal=35,38,41
+"#;
+        assert_eq!(parse_kdeglobals(kde), (Some(true), Some([61, 174, 233])));
+
+        let kde_light = r#"
+[Colors:Selection]
+BackgroundNormal=0,120,212
+
+[Colors:Window]
+BackgroundNormal=239,240,241
+"#;
+        assert_eq!(
+            parse_kdeglobals(kde_light),
+            (Some(false), Some([0, 120, 212]))
+        );
+
+        // GTK / gsettings polarity fallback.
+        assert_eq!(parse_gtk_polarity("'prefer-dark'\n"), Some(true));
+        assert_eq!(parse_gtk_polarity("'prefer-light'"), Some(false));
+        assert_eq!(parse_gtk_polarity("'default'"), Some(false));
+        assert_eq!(parse_gtk_polarity("Adwaita:dark"), Some(true));
     }
 }

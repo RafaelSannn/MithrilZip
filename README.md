@@ -2,7 +2,7 @@
 
 # MithrilZip
 
-MithrilZip is a Rust archive manager for Windows. Open an archive, select the files you need, and paste them straight into File Explorer.
+MithrilZip is a Rust archive manager for Windows and Linux. Open an archive, select the files you need, and paste them straight into File Explorer or your Linux file manager.
 
 [Project website](https://rafaelsannn.github.io/MithrilZip/) · [User guide](docs/en.md) · [Português (Brasil)](docs/pt-br.md) · [Español](docs/es.md) · [Build and contribute](docs/dev.md)
 
@@ -35,7 +35,7 @@ MithrilZip starts extracting the selection when you paste. For longer extraction
 | Verify an archive | Choose **Test integrity** in the app or the Explorer submenu. Use **SHA-256** in Explorer to calculate a checksum. |
 | Change language | Choose English, Brazilian Portuguese, or Spanish in the top bar. |
 | Change appearance | Open **Settings → Theme** for Solarized Dark, the two Liquid Glass themes, Cyberpunk, Arcane, and Paul Tol – Muted (Protanopia Comfort). |
-| Default formats | Open **Settings → Default formats** to manage per-user Windows HKCU file associations and confirm `UserChoice` defaults. |
+| Default formats | Open **Settings → Default formats** to manage per-user file associations on Windows (`HKCU` / `UserChoice`) and Linux (`xdg-mime` / `mimeapps.list` + optional KDE Dolphin service menus). |
 | See credits | Open **About** in the top bar. |
 
 ## File Explorer integration
@@ -64,11 +64,29 @@ Select **Add the MithrilZip submenu to Explorer** in Setup. On Windows 11, right
 
 ## Languages and Linux
 
-Setup offers English, Brazilian Portuguese, and Spanish. Starting with 0.3.4, the app can follow the **System language** or use the language selected in its top bar. The installer includes icons for each Explorer format family. [Build and development guide](docs/dev.md)
+Setup offers English, Brazilian Portuguese, and Spanish. Starting with 0.3.4, the app can follow the **System language** or use the language selected in its top bar. Both the Windows installer and the Linux `install.sh` package include custom icons for each supported archive format family. [Build and development guide](docs/dev.md)
 
 ![Preview of the RAR, ZIP, 7Z, TAR, ISO, CAB, and VHDX file icons](docs/media/format-icons-preview.png)
 
-The Linux source build uses an installed 7-Zip CLI. The repository includes a KDE Dolphin service menu. The official installer and selective clipboard workflow target Windows x64. [Linux build and integration instructions](docs/dev.md#linux-and-dolphin)
+## Download for Linux (x64)
+
+Official Linux x64 builds bundle the static 7-Zip engine (`engine/7zz`), are built on Ubuntu 22.04 (`glibc >= 2.35`, `OpenSSL 3`), and support Wayland/X11 clipboard copy-paste (`wl-copy` / `xclip` / `xsel`), FreeDesktop Trash, XDG Portal theme and accent detection, SSD/NVMe detection, Quick Access pinned folders from KDE Dolphin (`user-places.xbel`) and GTK (`bookmarks`), custom archive format MIME icons, per-user file associations (`xdg-mime`, no `sudo` required), and KDE Dolphin context-menu integration. Download from [GitHub Releases](https://github.com/RafaelSannn/MithrilZip/releases) and verify against `SHA256SUMS.txt`:
+
+- **AppImage (universal):**
+  ```bash
+  chmod +x MithrilZip-*-linux-x64.AppImage
+  ./MithrilZip-*-linux-x64.AppImage
+  ```
+- **Portable tarball + per-user install (no `sudo`):**
+  ```bash
+  tar -xzf MithrilZip-*-linux-x64.tar.gz
+  cd MithrilZip-*-linux-x64
+  ./install.sh          # installs app + format icons, and auto-installs KDE Dolphin menus when KDE/Dolphin is detected
+                        # flags: --dolphin (force Dolphin menus), --no-mime-icons (keep system theme archive icons)
+  ```
+  Run `./uninstall.sh` from the extracted folder to remove MithrilZip, its icons, MIME overrides, and Dolphin menus from `~/.local` without deleting your preferences.
+
+[Linux build and integration instructions](docs/dev.md#linux-and-dolphin)
 
 ## Code signing policy
 

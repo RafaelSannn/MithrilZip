@@ -9,3 +9,6 @@
 /src/MithrilZip.Windows/
 /tests/MithrilZip.Smoke/
 *.user
+*.pdb
+Thumbs.db
+.DS_Store

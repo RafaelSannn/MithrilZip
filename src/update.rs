@@ -6,32 +6,47 @@ use crate::{
 use eframe::egui;
 use semver::Version;
 use serde::Deserialize;
+#[cfg(windows)]
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
 use std::{
     env,
-    fs::{self, File},
+    fs::File,
     io::{self, Read, Write},
     os::windows::{ffi::OsStrExt, process::CommandExt},
-    path::{Path, PathBuf},
     process::{self, Command},
+    time::Instant,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
+#[cfg(windows)]
 use tempfile::TempDir;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+#[cfg(windows)]
 use windows_sys::{Win32::System::Threading::CreateMutexW, w};
 
+#[cfg(windows)]
 const SETUP: &str = "MithrilZip-Setup-win-x64.exe";
+#[cfg(windows)]
 const MAX_SETUP: u64 = 64 * 1024 * 1024;
+#[cfg(windows)]
 const AUTO_CLOSE_DELAY: Duration = Duration::from_secs(15);
+#[cfg(not(windows))]
+const DEFAULT_REPOSITORY: &str = "RafaelSannn/MithrilZip";
 
+#[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AuthenticityPolicy {
     Disabled,
     Publisher(&'static str),
 }
 
+#[cfg(windows)]
 impl AuthenticityPolicy {
     fn configured() -> Self {
         Self::from_env_values(
@@ -54,17 +69,20 @@ impl AuthenticityPolicy {
     }
 }
 
+#[cfg(windows)]
 fn matches_publisher(subject: &str, expected: &str) -> bool {
     let subject = subject.trim();
     let expected = expected.trim();
     !expected.is_empty() && subject.eq_ignore_ascii_case(expected)
 }
 
+#[cfg(windows)]
 fn installation() -> Option<PathBuf> {
     let dir = env::current_exe().ok()?.parent()?.to_path_buf();
     dir.join("managed-install").is_file().then_some(dir)
 }
 
+#[cfg(windows)]
 pub fn lock_installation() {
     if installation().is_some() {
         // The kernel releases this handle at process exit, after the executable is no longer in use.
@@ -79,9 +97,11 @@ struct Release {
     tag_name: String,
     draft: bool,
     prerelease: bool,
+    #[cfg(windows)]
     assets: Vec<Asset>,
 }
 
+#[cfg(windows)]
 #[derive(Deserialize)]
 struct Asset {
     name: String,
@@ -91,6 +111,14 @@ struct Asset {
     browser_download_url: String,
 }
 
+#[cfg(any(not(windows), test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReleaseNotice {
+    pub(crate) version: Version,
+    pub(crate) page_url: String,
+}
+
+#[cfg(windows)]
 struct Candidate {
     version: Version,
     url: String,
@@ -111,22 +139,43 @@ fn valid_repo(repo: &str) -> bool {
     })
 }
 
-fn candidate(repo: &str, current: &Version, release: Release) -> Result<Option<Candidate>, String> {
-    let tag = &release.tag_name;
-    let Some(next) = tag
+fn parse_newer_stable_version(current: &Version, release: &Release) -> Option<Version> {
+    let next = release
+        .tag_name
         .strip_prefix('v')
-        .and_then(|tag| Version::parse(tag).ok())
-    else {
-        return Ok(None);
-    };
+        .and_then(|tag| Version::parse(tag).ok())?;
     if release.draft
         || release.prerelease
         || !next.pre.is_empty()
         || !next.build.is_empty()
         || next <= *current
     {
-        return Ok(None);
+        return None;
     }
+    Some(next)
+}
+
+#[cfg(any(not(windows), test))]
+fn release_notice(repo: &str, current: &Version, release: &Release) -> Option<ReleaseNotice> {
+    if !valid_repo(repo) {
+        return None;
+    }
+    let version = parse_newer_stable_version(current, release)?;
+    Some(ReleaseNotice {
+        version,
+        page_url: format!(
+            "https://github.com/{repo}/releases/tag/{}",
+            release.tag_name
+        ),
+    })
+}
+
+#[cfg(windows)]
+fn candidate(repo: &str, current: &Version, release: Release) -> Result<Option<Candidate>, String> {
+    let Some(next) = parse_newer_stable_version(current, &release) else {
+        return Ok(None);
+    };
+    let tag = &release.tag_name;
     let expected_url = format!("https://github.com/{repo}/releases/download/{tag}/{SETUP}");
     let asset = release
         .assets
@@ -154,16 +203,21 @@ fn candidate(repo: &str, current: &Version, release: Release) -> Result<Option<C
     }))
 }
 
+#[cfg(windows)]
 struct Pending {
     candidate: Candidate,
     files: TempDir,
 }
-type Check = Result<Option<Pending>, String>;
 
-fn fetch(repo: &str) -> Check {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+#[cfg(windows)]
+type Check = Result<Option<Pending>, String>;
+#[cfg(not(windows))]
+type Check = Result<Option<ReleaseNotice>, String>;
+
+fn build_agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
         .https_only(true)
-        .timeout_global(Some(Duration::from_secs(75)))
+        .timeout_global(Some(timeout))
         .tls_config(
             TlsConfig::builder()
                 .provider(TlsProvider::NativeTls)
@@ -171,7 +225,10 @@ fn fetch(repo: &str) -> Check {
                 .build(),
         )
         .build()
-        .into();
+        .into()
+}
+
+fn fetch_latest_release(agent: &ureq::Agent, repo: &str) -> Result<Option<Release>, String> {
     let mut response = match agent
         .get(format!(
             "https://api.github.com/repos/{repo}/releases/latest"
@@ -193,6 +250,15 @@ fn fetch(repo: &str) -> Check {
         .limit(1024 * 1024)
         .read_json()
         .map_err(|e| e.to_string())?;
+    Ok(Some(release))
+}
+
+#[cfg(windows)]
+fn fetch(repo: &str) -> Check {
+    let agent = build_agent(Duration::from_secs(75));
+    let Some(release) = fetch_latest_release(&agent, repo)? else {
+        return Ok(None);
+    };
     let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version");
     let Some(next) = candidate(repo, &current, release)? else {
         return Ok(None);
@@ -212,6 +278,17 @@ fn fetch(repo: &str) -> Check {
     }))
 }
 
+#[cfg(not(windows))]
+fn fetch(repo: &str) -> Check {
+    let agent = build_agent(Duration::from_secs(15));
+    let Some(release) = fetch_latest_release(&agent, repo)? else {
+        return Ok(None);
+    };
+    let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version");
+    Ok(release_notice(repo, &current, &release))
+}
+
+#[cfg(windows)]
 fn verify_stream(
     mut source: impl Read,
     mut destination: impl Write,
@@ -240,6 +317,7 @@ fn verify_stream(
     Ok(())
 }
 
+#[cfg(windows)]
 // Verifies trusted OS chain + signer publisher subject (never a pinned thumbprint, so renewals work).
 fn verify_authenticode(path: &Path, policy: AuthenticityPolicy) -> io::Result<()> {
     let AuthenticityPolicy::Publisher(expected_publisher) = policy else {
@@ -423,38 +501,78 @@ enum State {
     Idle,
     Checking(Receiver<Check>),
     Current,
+    #[cfg(windows)]
     Pending(Pending),
+    #[cfg(windows)]
     Installing,
+    #[cfg(not(windows))]
+    Available(ReleaseNotice),
     Failed(String),
 }
 
 pub struct Updater {
     repo: &'static str,
+    #[cfg(windows)]
     dir: PathBuf,
-    disabled: PathBuf,
+    disabled: Option<PathBuf>,
     state: State,
+    #[cfg(windows)]
     idle_since: Option<Instant>,
 }
 
 impl Updater {
     pub fn configured() -> Option<Self> {
-        let repo = option_env!("MITHRILZIP_RELEASE_REPOSITORY").filter(|repo| valid_repo(repo))?;
-        let dir = installation()?;
-        let disabled = dir.join("updates-disabled");
-        Some(Self {
-            repo,
-            dir,
-            disabled,
-            state: State::Idle,
-            idle_since: None,
-        })
+        #[cfg(windows)]
+        {
+            let repo =
+                option_env!("MITHRILZIP_RELEASE_REPOSITORY").filter(|repo| valid_repo(repo))?;
+            let dir = installation()?;
+            let disabled = Some(dir.join("updates-disabled"));
+            Some(Self {
+                repo,
+                dir,
+                disabled,
+                state: State::Idle,
+                idle_since: None,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            if cfg!(test) {
+                return None;
+            }
+            let repo = option_env!("MITHRILZIP_RELEASE_REPOSITORY")
+                .filter(|repo| valid_repo(repo))
+                .unwrap_or(DEFAULT_REPOSITORY);
+            let disabled = crate::i18n::settings_dir().map(|dir| dir.join("updates-disabled"));
+            Some(Self {
+                repo,
+                disabled,
+                state: State::Idle,
+            })
+        }
+    }
+
+    fn auto_enabled(&self) -> bool {
+        self.disabled.as_ref().is_none_or(|path| !path.exists())
+    }
+
+    #[cfg(not(windows))]
+    pub(crate) fn available_notice(&self) -> Option<&ReleaseNotice> {
+        match &self.state {
+            State::Available(notice) => Some(notice),
+            _ => None,
+        }
     }
 
     fn check(&mut self, ctx: &egui::Context) {
         let repo = self.repo;
         let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
-        self.idle_since = None;
+        #[cfg(windows)]
+        {
+            self.idle_since = None;
+        }
         self.state = State::Checking(rx);
         thread::spawn(move || {
             let _ = tx.send(fetch(repo));
@@ -470,13 +588,16 @@ impl Updater {
         style: ButtonStyle,
     ) -> egui::Response {
         let t = |pt, en, es| lang.text(pt, en, es);
-        let active = !self.disabled.exists();
+        let active = self.auto_enabled();
         if active && matches!(self.state, State::Idle) {
             self.check(ctx);
         }
         if let State::Checking(rx) = &self.state {
             match rx.try_recv() {
+                #[cfg(windows)]
                 Ok(Ok(Some(update))) => self.state = State::Pending(update),
+                #[cfg(not(windows))]
+                Ok(Ok(Some(notice))) => self.state = State::Available(notice),
                 Ok(Ok(None)) => self.state = State::Current,
                 Ok(Err(err)) => self.state = State::Failed(err),
                 Err(TryRecvError::Disconnected) => {
@@ -485,16 +606,24 @@ impl Updater {
                 Err(TryRecvError::Empty) => {}
             }
         }
-        let label = if active && matches!(self.state, State::Pending(_)) {
-            t("Atualização pronta", "Update ready", "Actualización lista")
+        #[cfg(windows)]
+        let has_notice = active && matches!(self.state, State::Pending(_));
+        #[cfg(not(windows))]
+        let has_notice = matches!(self.state, State::Available(_));
+        let label = if has_notice {
+            #[cfg(windows)]
+            {
+                t("Atualização pronta", "Update ready", "Actualización lista")
+            }
+            #[cfg(not(windows))]
+            {
+                lang.update_available_short()
+            }
         } else {
             t("Atualizações", "Updates", "Actualizaciones")
         };
         let button = chrome::action(ui, Icon::Update, label, true, style);
-        if matches!(style, ButtonStyle::Compact)
-            && active
-            && matches!(self.state, State::Pending(_))
-        {
+        if matches!(style, ButtonStyle::Compact) && has_notice {
             ui.painter().circle_filled(
                 button.rect.right_top() + egui::vec2(-5.0, 5.0),
                 2.5,
@@ -503,30 +632,47 @@ impl Updater {
         }
         chrome::popup(ui, &button, |ui| {
             ui.label(format!("MithrilZip {}", env!("CARGO_PKG_VERSION")));
-            let mut enable = active;
-            if ui
-                .checkbox(
-                    &mut enable,
-                    t(
-                        "Fechar e atualizar automaticamente",
-                        "Close and update automatically",
-                        "Cerrar y actualizar automáticamente",
-                    ),
-                )
-                .changed()
-            {
-                let result = if enable {
-                    fs::remove_file(&self.disabled)
-                } else {
-                    fs::write(&self.disabled, b"")
+            if let Some(disabled_path) = self.disabled.clone() {
+                let mut enable = active;
+                let toggle_label = {
+                    #[cfg(windows)]
+                    {
+                        t(
+                            "Fechar e atualizar automaticamente",
+                            "Close and update automatically",
+                            "Cerrar y actualizar automáticamente",
+                        )
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        lang.update_check_auto()
+                    }
                 };
-                self.state = result
-                    .err()
-                    .map_or(State::Idle, |e| State::Failed(e.to_string()));
+                if ui.checkbox(&mut enable, toggle_label).changed() {
+                    let result = if enable {
+                        match fs::remove_file(&disabled_path) {
+                            Ok(()) => Ok(()),
+                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                            Err(err) => Err(err),
+                        }
+                    } else {
+                        if let Some(parent) = disabled_path.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        fs::write(&disabled_path, b"")
+                    };
+                    self.state = result
+                        .err()
+                        .map_or(State::Idle, |e| State::Failed(e.to_string()));
+                }
             }
+            #[cfg(windows)]
+            let can_check = active && !matches!(self.state, State::Checking(_) | State::Installing);
+            #[cfg(not(windows))]
+            let can_check = !matches!(self.state, State::Checking(_));
             if ui
                 .add_enabled(
-                    active && !matches!(self.state, State::Checking(_) | State::Installing),
+                    can_check,
                     egui::Button::new(t("Verificar agora", "Check now", "Buscar ahora")),
                 )
                 .clicked()
@@ -548,6 +694,7 @@ impl Updater {
                         "No hay actualizaciones",
                     ));
                 }
+                #[cfg(windows)]
                 State::Pending(pending) => {
                     ui.label(format!(
                         "{} {}",
@@ -558,6 +705,18 @@ impl Updater {
                         ),
                         pending.candidate.version
                     ));
+                }
+                #[cfg(not(windows))]
+                State::Available(notice) => {
+                    ui.label(format!(
+                        "{} v{}",
+                        lang.update_available_label(),
+                        notice.version
+                    ));
+                    if chrome::primary_text(ui, lang.update_open_release_page()).clicked() {
+                        let _ = platform::open(Path::new(&notice.page_url));
+                        ui.close();
+                    }
                 }
                 State::Failed(err) => {
                     ui.label(t(
@@ -573,6 +732,7 @@ impl Updater {
         button
     }
 
+    #[cfg(windows)]
     pub(crate) fn close_to_update(&mut self, ctx: &egui::Context, idle: bool) {
         let ready = idle && !egui::Popup::is_any_open(ctx);
         let input_active = ctx.input(|input| !input.events.is_empty() || input.pointer.any_down());
@@ -589,13 +749,14 @@ impl Updater {
         }
     }
 
+    #[cfg(windows)]
     fn time_until_update(
         &mut self,
         ready: bool,
         input_active: bool,
         now: Instant,
     ) -> Option<Duration> {
-        if !ready || !matches!(self.state, State::Pending(_)) || self.disabled.exists() {
+        if !ready || !matches!(self.state, State::Pending(_)) || !self.auto_enabled() {
             self.idle_since = None;
             return None;
         }
@@ -606,8 +767,9 @@ impl Updater {
         Some(AUTO_CLOSE_DELAY.saturating_sub(now.saturating_duration_since(since)))
     }
 
+    #[cfg(windows)]
     pub(crate) fn start_install(&mut self) -> bool {
-        if self.disabled.exists() || !matches!(self.state, State::Pending(_)) {
+        if !self.auto_enabled() || !matches!(self.state, State::Pending(_)) {
             return false;
         }
         let State::Pending(pending) = std::mem::take(&mut self.state) else {
@@ -648,6 +810,85 @@ mod tests {
     use super::*;
 
     #[test]
+    fn validates_repo_and_detects_only_newer_stable_releases() {
+        assert!(valid_repo("RafaelSannn/MithrilZip"));
+        assert!(!valid_repo("../evil"));
+        assert!(!valid_repo("owner/"));
+        assert!(!valid_repo("owner/name/extra"));
+
+        let mk = |tag: &str, draft: bool, prerelease: bool| Release {
+            tag_name: tag.into(),
+            draft,
+            prerelease,
+            #[cfg(windows)]
+            assets: Vec::new(),
+        };
+        let current = Version::new(0, 7, 0);
+
+        let newer = release_notice(
+            "RafaelSannn/MithrilZip",
+            &current,
+            &mk("v0.7.1", false, false),
+        )
+        .expect("newer stable release should be reported");
+        assert_eq!(newer.version, Version::new(0, 7, 1));
+        assert_eq!(
+            newer.page_url,
+            "https://github.com/RafaelSannn/MithrilZip/releases/tag/v0.7.1"
+        );
+
+        assert!(
+            release_notice(
+                "RafaelSannn/MithrilZip",
+                &current,
+                &mk("v0.7.0", false, false)
+            )
+            .is_none()
+        );
+        assert!(
+            release_notice(
+                "RafaelSannn/MithrilZip",
+                &current,
+                &mk("v0.6.5", false, false)
+            )
+            .is_none()
+        );
+        assert!(
+            release_notice(
+                "RafaelSannn/MithrilZip",
+                &current,
+                &mk("v0.8.0-rc.1", false, false)
+            )
+            .is_none()
+        );
+        assert!(
+            release_notice(
+                "RafaelSannn/MithrilZip",
+                &current,
+                &mk("v0.8.0", true, false)
+            )
+            .is_none()
+        );
+        assert!(
+            release_notice(
+                "RafaelSannn/MithrilZip",
+                &current,
+                &mk("v0.8.0", false, true)
+            )
+            .is_none()
+        );
+        assert!(
+            release_notice(
+                "RafaelSannn/MithrilZip",
+                &current,
+                &mk("0.8.0", false, false)
+            )
+            .is_none()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn automatic_close_waits_for_continuous_idle_after_a_verified_download() {
         let dir = tempfile::tempdir().unwrap();
         let files = tempfile::tempdir().unwrap();
@@ -655,7 +896,7 @@ mod tests {
         let mut updater = Updater {
             repo: "publisher/product",
             dir: dir.path().to_owned(),
-            disabled: dir.path().join("updates-disabled"),
+            disabled: Some(dir.path().join("updates-disabled")),
             state: State::Idle,
             idle_since: None,
         };
@@ -685,18 +926,20 @@ mod tests {
             updater.time_until_update(true, false, now + delay * 3),
             Some(Duration::ZERO)
         );
-        fs::write(&updater.disabled, b"").unwrap();
+        let disabled = updater.disabled.clone().unwrap();
+        fs::write(&disabled, b"").unwrap();
         assert_eq!(
             updater.time_until_update(true, false, now + delay * 4),
             None
         );
         assert!(!updater.start_install());
-        fs::remove_file(&updater.disabled).unwrap();
+        fs::remove_file(&disabled).unwrap();
         // A verified file that cannot be launched must leave the app open.
         assert!(!updater.start_install());
         assert!(matches!(updater.state, State::Failed(_)));
     }
 
+    #[cfg(windows)]
     #[test]
     fn verifies_size_and_sha256() {
         let mut archive = Candidate {
@@ -712,6 +955,7 @@ mod tests {
         assert!(verify_stream(&b"abc"[..], io::sink(), &archive).is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn authenticity_policy_requires_opt_in_and_validates_publisher_subject() {
         assert_eq!(
@@ -740,6 +984,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn rejects_foreign_installers_and_downgrades() {
         let release = |url: String| Release {
