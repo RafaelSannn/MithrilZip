@@ -444,7 +444,6 @@ pub(super) fn build_sidebar_places(lang: Lang) -> Vec<SidebarPlace> {
     dedupe_sidebar_places(standard, Vec::new())
 }
 
-#[cfg(any(not(windows), test))]
 fn drive_label(path: &Path) -> String {
     if path == Path::new("/") {
         return "/".to_owned();
