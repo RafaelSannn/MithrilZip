@@ -86,6 +86,15 @@ impl Desktop {
                                     .color(ui.visuals().weak_text_color()),
                                 );
                                 ui.hyperlink_to("RafaelSannn", "https://github.com/RafaelSannn");
+                                ui.label(RichText::new("·").color(ui.visuals().weak_text_color()));
+                                ui.hyperlink_to(
+                                    lang.text(
+                                        "Apoiar no Ko-fi",
+                                        "Support on Ko-fi",
+                                        "Apoyar en Ko-fi",
+                                    ),
+                                    "https://ko-fi.com/rafaelsannn",
+                                );
                             });
                         });
                     });

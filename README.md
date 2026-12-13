@@ -4,7 +4,7 @@
 
 MithrilZip is a Rust archive manager for Windows and Linux. Open an archive, select the files you need, and paste them straight into File Explorer or your Linux file manager.
 
-[Project website](https://rafaelsannn.github.io/MithrilZip/) · [User guide](docs/en.md) · [Português (Brasil)](docs/pt-br.md) · [Español](docs/es.md) · [Build and contribute](docs/dev.md)
+[Project website](https://rafaelsannn.github.io/MithrilZip/) · [User guide](docs/en.md) · [Português (Brasil)](docs/pt-br.md) · [Español](docs/es.md) · [Build and contribute](docs/dev.md) · [Support on Ko-fi](https://ko-fi.com/rafaelsannn)
 
 ## Download for Windows
 
@@ -29,6 +29,7 @@ MithrilZip starts extracting the selection when you paste. For longer extraction
 | Task | Where to find it |
 | --- | --- |
 | Browse an archive | Double-click a folder. Use the up arrow or `Alt+↑` to go up. Type into the filter above the list. |
+| Quick Preview / Peek | Select a file inside an open archive and press `Space` (or click **Preview**) to inspect text, code, logs, images (`.png`, `.jpg`, `.bmp`, `.ico`), or file metadata without extracting to disk. Navigate with `↑` / `↓` and close with `Space` or `Esc`. |
 | Extract | Choose **Extract all** or **Extract selection** (`Ctrl+E`). **Open folder** becomes available after extraction. |
 | Compress | Choose **Create archive** or press `Ctrl+N`. Select files, folders, a format, and a destination. |
 | Edit a ZIP, 7z, or TAR | Use **Add to root** or **Delete**. |
@@ -72,11 +73,12 @@ Setup offers English, Brazilian Portuguese, and Spanish. Starting with 0.3.4, th
 
 Official Linux x64 builds bundle the static 7-Zip engine (`engine/7zz`), are built on Ubuntu 22.04 (`glibc >= 2.35`, `OpenSSL 3`), and support Wayland/X11 clipboard copy-paste (`wl-copy` / `xclip` / `xsel`), FreeDesktop Trash, XDG Portal theme and accent detection, SSD/NVMe detection, Quick Access pinned folders from KDE Dolphin (`user-places.xbel`) and GTK (`bookmarks`), custom archive format MIME icons, per-user file associations (`xdg-mime`, no `sudo` required), and KDE Dolphin context-menu integration. Download from [GitHub Releases](https://github.com/RafaelSannn/MithrilZip/releases) and verify against `SHA256SUMS.txt`:
 
-- **AppImage (universal):**
+- **AppImage (universal, `zstd`-compressed, atomic auto-update):**
   ```bash
   chmod +x MithrilZip-*-linux-x64.AppImage
   ./MithrilZip-*-linux-x64.AppImage
   ```
+  When run from a writable `.AppImage`, the optional built-in updater verifies SHA-256 checksums, writes to a temporary file in the same directory, swaps the AppImage atomically, and offers **Restart now**. Non-AppImage or read-only installs fall back cleanly to a release-page notice.
 - **Portable tarball + per-user install (no `sudo`):**
   ```bash
   tar -xzf MithrilZip-*-linux-x64.tar.gz

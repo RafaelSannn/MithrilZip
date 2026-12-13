@@ -4,6 +4,15 @@
 #ifndef Payload
   #error Payload is required
 #endif
+#ifndef AppDisplayName
+  #define AppDisplayName "MithrilZip"
+#endif
+#ifndef SetupBaseName
+  #define SetupBaseName "MithrilZip-Setup-win-x64"
+#endif
+#ifndef SetupIcon
+  #define SetupIcon "..\..\assets\mithrilzip.ico"
+#endif
 
 [CustomMessages]
 ptbr.ExplorerMenu=Adicionar o submenu MithrilZip ao Explorer
@@ -21,20 +30,20 @@ es.Quick7zSendTo=MithrilZip - Comprimir en 7z
 
 [Setup]
 AppId={{D8CA96F3-C5FD-4482-96D8-A050B4DE7FCD}
-AppName=MithrilZip
+AppName={#AppDisplayName}
 AppVersion={#AppVersion}
 AppPublisher=RafaelSannn
 AppPublisherURL=https://github.com/RafaelSannn
 VersionInfoVersion={#AppVersion}
-VersionInfoProductName=MithrilZip
+VersionInfoProductName={#AppDisplayName}
 DefaultDirName={localappdata}\Programs\MithrilZip
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-OutputBaseFilename=MithrilZip-Setup-win-x64
-SetupIconFile=..\..\assets\mithrilzip.ico
+OutputBaseFilename={#SetupBaseName}
+SetupIconFile={#SetupIcon}
 UninstallDisplayIcon={app}\MithrilZip.exe
 Compression=lzma2
 SolidCompression=yes

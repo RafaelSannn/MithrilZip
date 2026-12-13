@@ -25,21 +25,22 @@ For unattended installation, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. Set
 
 | Path | Responsibility |
 | --- | --- |
-| `src/archive.rs` | Archive listing, creation, extraction, editing, integrity checks, and SHA-256 through the 7-Zip CLI (`7z.exe` / `7zz`). |
-| `src/desktop/` | The egui interface, CLI dispatch, dialogs, selection, navigation, and cancellable background work. |
+| `src/archive/` | Modular 7-Zip CLI backend (`mod.rs`, `exec.rs` child hardening/progress, `listing.rs` parser/verification, `preview.rs` bounded `-so` streaming). |
+| `src/desktop/` | The egui interface, CLI dispatch, compact extract/compress window, Quick Preview (`preview.rs`), dialogs, selection, navigation, and cancellable background work. |
 | `src/fs_browser/` | Built-in file browser, OS visibility rules, XDG/Windows standard places, Quick Access / KDE & GTK bookmarks, and drives. |
-| `src/associations.rs` | Per-user file associations (Windows HKCU/`UserChoice` and Linux `xdg-mime`/`mimeapps.list`), `.desktop` generation, and KDE Dolphin service menus. |
+| `src/associations/` | Per-user file associations split into `mod.rs` (specs/API), `win.rs` (Windows HKCU/`UserChoice`), and `linux.rs` (`xdg-mime`/`mimeapps.list` + KDE Dolphin menus). |
 | `src/platform.rs` | Temporary storage, safe publish, FreeDesktop Trash / Windows Recycle Bin, and OS integration helpers. |
 | `src/clipboard/` | Windows OLE virtual-file clipboard & drag-out, plus Linux Wayland/X11 clipboard (`wl-copy` / `xclip` / `xsel`). |
-| `src/theme.rs` | Light, dark, accessible, and glass palettes, Windows/XDG Portal system theme & accent detection, and saved appearance. |
+| `src/theme.rs` | Light, dark, accessible, glass, and optional overlay palettes, Windows/XDG Portal system theme & accent detection, and saved appearance. |
 | `src/performance.rs` | CPU and memory sampling, Windows/Linux SSD/NVMe detection, engine resource budgets, and parallel extraction eligibility. |
-| `src/update.rs` | Stable release detection, URL and checksum validation, Windows auto-install, and Linux release notification. |
+| `src/update.rs` | Stable release detection, URL and SHA-256 verification, Windows auto-install, atomic Linux AppImage self-update, and overlay redirect support. |
+| `src/overlay_spec.rs` | Zero-dependency parser for optional build-time `MITHRILZIP_OVERLAY_DIR/edition.toml`. |
 | `src/i18n.rs` | Language resolution and the stored user preference. |
 | `scripts/Menu-Explorer.ps1` | Windows supported extensions, context-menu commands, and per-user file associations. Run with `-Action Plan` to preview the commands. |
 | `scripts/New-ArchiveIcons.ps1` | Generates Windows `.ico` file-type icons from the original RAR artwork and the format list. |
 | `scripts/prepare-7zip-linux.sh` | Downloads and SHA-256-verifies the static Linux `7zzs` (`engine/7zz`) binary. |
 | `scripts/generate-archive-icons-linux.py` | Generates multi-size Linux app icons, 24 archive format MIME PNGs from `assets/mithrilzip-rar.ico`, and `mithrilzip-mime.xml`. |
-| `scripts/package-linux.sh` | Builds the Linux x64 portable tarball (`install.sh` / `uninstall.sh`), universal AppImage, and `SHA256SUMS-linux.txt`. |
+| `scripts/package-linux.sh` | Builds the Linux x64 portable tarball (`install.sh` / `uninstall.sh`), `zstd`-compressed universal AppImage, and `SHA256SUMS-linux.txt` (with optional `MITHRILZIP_OVERLAY_DIR` support). |
 | `integration/windows/MithrilZip.iss` | The per-user Windows installer, shortcuts, and uninstaller. |
 | `integration/linux/mithrilzip-dolphin*.desktop` | KDE Dolphin service menus for archive actions (`open`, extract, batch, test, SHA-256) and compression (`--add`, `.zip`, `.7z`). |
 | `tests/archive.rs` | Integration tests using the real CLI and small archive fixtures. |
@@ -87,7 +88,49 @@ Open **Actions → Release → Run workflow**. Leave the tag field blank to run 
 
 To publish, update `Cargo.toml` and `Cargo.lock` to the same stable version and push a matching tag such as `v0.7.0`. An existing release tag can also be supplied through **Run workflow**. Once both `build` and `build-linux` pass, the `publish` job creates a unified `SHA256SUMS.txt` and uploads the Windows installer, Linux `.tar.gz`, and Linux `.AppImage` together to the GitHub Release. [GitHub release CLI](https://cli.github.com/manual/gh_release_create)
 
-The updater verifies HTTPS downloads using the digest in the official release metadata. It launches the installer before closing the app after 15 seconds of inactivity. Setup waits for the app process to exit before replacing the executable.
+The updater verifies HTTPS downloads using the digest in the official release metadata (or `SHA256SUMS.txt` on Linux). On Windows it launches the installer before closing after 15 seconds of inactivity; on Linux, when running from a writable `$APPIMAGE`, it downloads into a temporary file in the same directory, verifies SHA-256, applies `0755` + `sync_all()`, atomically replaces `$APPIMAGE` via `rename`, and shows **Restart now**. Non-AppImage or read-only installs fall back to a release-page link.
+
+## Build-time overlay hook (`MITHRILZIP_OVERLAY_DIR`)
+
+MithrilZip supports an optional, strictly build-time overlay directory via `MITHRILZIP_OVERLAY_DIR` so downstream editions can inject custom branding or a custom theme without storing private assets in the public repository.
+
+When `MITHRILZIP_OVERLAY_DIR` is **unset**, the build is 100% identical to the standard public build.
+
+When `MITHRILZIP_OVERLAY_DIR=/path/to/overlay` is **set**, `build.rs`, `scripts/package-linux.sh`, and `scripts/Empacotar-Windows.ps1` read the following optional inputs:
+
+- `edition.toml`:
+  ```toml
+  product_name = "My Edition"           # optional display & artifact base name
+  theme_id = "custom-theme"             # optional lowercase ASCII slug (a-z0-9-)
+  theme_label = "Custom Theme"          # optional Theme menu label
+  theme_light = false                   # optional light/dark flag (default: false)
+  default_theme = "custom-theme"        # optional fallback theme when none is saved
+  update_redirect_url = "https://..."   # optional HTTPS URL; checks versions but skips auto-download and opens this URL
+
+  [palette]                             # optional hex colors (#RRGGBB or 0xRRGGBB)
+  base = "#10191c"
+  top = "#18272b"
+  depth = "#0b1214"
+  card = "#162428"
+  list = "#121d20"
+  control = "#1d2e33"
+  hover = "#263c42"
+  line = "#324c54"
+  text = "#e8f3f1"
+  muted = "#9eb5b0"
+  accent = "#2ea884"
+  accent_end = "#1b8a6b"
+  accent_ink = "#ffffff"
+  selection = "#1f473c"
+  selected_line = "#3ec89e"
+  success = "#2ea884"
+  error = "#e05a6d"
+  warning = "#e0a94c"
+  ```
+- `assets/mithrilzip.ico` (optional): overrides the Windows executable and installer icon.
+- `assets/mithrilzip.png` (optional): overrides the embedded window icon and Linux hicolor/AppImage icon.
+
+`build.rs` emits `cargo:rerun-if-env-changed=MITHRILZIP_OVERLAY_DIR` and `cargo:rerun-if-changed` directives for every overlay input, generates `$OUT_DIR/overlay_config.rs`, and enables `cfg(mithrilzip_overlay_theme)` only when both `theme_id` and `theme_label` are defined. When `update_redirect_url` is set, `src/update.rs` continues querying GitHub Releases for newer stable versions but never downloads or replaces the binary with the free release, opening `update_redirect_url` on click instead.
 
 ### Authenticode signing
 

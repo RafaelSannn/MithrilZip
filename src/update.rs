@@ -110,7 +110,6 @@ struct Asset {
     browser_download_url: String,
 }
 
-#[cfg(any(not(windows), test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReleaseNotice {
     pub(crate) version: Version,
@@ -156,6 +155,19 @@ fn parse_newer_stable_version(current: &Version, release: &Release) -> Option<Ve
         return None;
     }
     Some(next)
+}
+
+fn redirect_notice(
+    redirect_url: Option<&str>,
+    current: &Version,
+    release: &Release,
+) -> Option<ReleaseNotice> {
+    let url = redirect_url.filter(|u| u.starts_with("https://"))?;
+    let version = parse_newer_stable_version(current, release)?;
+    Some(ReleaseNotice {
+        version,
+        page_url: url.to_owned(),
+    })
 }
 
 #[cfg(any(not(windows), test))]
@@ -219,7 +231,13 @@ enum LinuxUpdate {
 }
 
 #[cfg(windows)]
-type Check = Result<Option<Pending>, String>;
+enum WindowsUpdate {
+    Pending(Pending),
+    Redirect(ReleaseNotice),
+}
+
+#[cfg(windows)]
+type Check = Result<Option<WindowsUpdate>, String>;
 #[cfg(not(windows))]
 type Check = Result<Option<LinuxUpdate>, String>;
 
@@ -269,6 +287,9 @@ fn fetch(repo: &str) -> Check {
         return Ok(None);
     };
     let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version");
+    if let Some(redirect) = crate::theme::overlay::UPDATE_REDIRECT_URL {
+        return Ok(redirect_notice(Some(redirect), &current, &release).map(WindowsUpdate::Redirect));
+    }
     let Some(next) = candidate(repo, &current, release)? else {
         return Ok(None);
     };
@@ -281,10 +302,10 @@ fn fetch(repo: &str) -> Check {
     output.sync_all().map_err(|e| e.to_string())?;
     verify_authenticode(&staged_path, AuthenticityPolicy::configured())
         .map_err(|e| e.to_string())?;
-    Ok(Some(Pending {
+    Ok(Some(WindowsUpdate::Pending(Pending {
         candidate: next,
         files: stage,
-    }))
+    })))
 }
 
 #[cfg(not(windows))]
@@ -459,6 +480,9 @@ fn fetch(repo: &str) -> Check {
         return Ok(None);
     };
     let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version");
+    if let Some(redirect) = crate::theme::overlay::UPDATE_REDIRECT_URL {
+        return Ok(redirect_notice(Some(redirect), &current, &release).map(LinuxUpdate::Notice));
+    }
     let Some(notice) = release_notice(repo, &current, &release) else {
         return Ok(None);
     };
@@ -706,7 +730,6 @@ enum State {
     Pending(Pending),
     #[cfg(windows)]
     Installing,
-    #[cfg(not(windows))]
     Available(ReleaseNotice),
     #[cfg(not(windows))]
     ReadyToRestart {
@@ -801,7 +824,11 @@ impl Updater {
         if let State::Checking(rx) = &self.state {
             match rx.try_recv() {
                 #[cfg(windows)]
-                Ok(Ok(Some(update))) => self.state = State::Pending(update),
+                Ok(Ok(Some(WindowsUpdate::Pending(update)))) => self.state = State::Pending(update),
+                #[cfg(windows)]
+                Ok(Ok(Some(WindowsUpdate::Redirect(notice)))) => {
+                    self.state = State::Available(notice);
+                }
                 #[cfg(not(windows))]
                 Ok(Ok(Some(LinuxUpdate::Notice(notice)))) => self.state = State::Available(notice),
                 #[cfg(not(windows))]
@@ -817,7 +844,7 @@ impl Updater {
             }
         }
         #[cfg(windows)]
-        let has_notice = active && matches!(self.state, State::Pending(_));
+        let has_notice = active && matches!(self.state, State::Pending(_) | State::Available(_));
         #[cfg(not(windows))]
         let has_notice = matches!(
             self.state,
@@ -826,7 +853,11 @@ impl Updater {
         let label = if has_notice {
             #[cfg(windows)]
             {
-                t("Atualização pronta", "Update ready", "Actualización lista")
+                if matches!(self.state, State::Available(_)) {
+                    lang.update_available_short()
+                } else {
+                    t("Atualização pronta", "Update ready", "Actualización lista")
+                }
             }
             #[cfg(not(windows))]
             {
@@ -923,7 +954,6 @@ impl Updater {
                         pending.candidate.version
                     ));
                 }
-                #[cfg(not(windows))]
                 State::Available(notice) => {
                     ui.label(format!(
                         "{} v{}",
@@ -1412,5 +1442,34 @@ mod tests {
         if !is_root {
             assert!(!writable);
         }
+    }
+
+    #[test]
+    fn overlay_update_redirect_checks_version_without_auto_download() {
+        let current = Version::new(0, 8, 0);
+        let newer = Release {
+            tag_name: "v0.9.0".into(),
+            draft: false,
+            prerelease: false,
+            assets: Vec::new(),
+        };
+        let same = Release {
+            tag_name: "v0.8.0".into(),
+            draft: false,
+            prerelease: false,
+            assets: Vec::new(),
+        };
+        let redirect = "https://ko-fi.com/rafaelsannn";
+
+        // Newer stable version returns redirect notice pointing to overlay URL (never GitHub download).
+        let notice = redirect_notice(Some(redirect), &current, &newer)
+            .expect("should alert on newer version with redirect URL");
+        assert_eq!(notice.version, Version::new(0, 9, 0));
+        assert_eq!(notice.page_url, redirect);
+
+        // Same/older version produces no alert; non-HTTPS or absent redirect produces None.
+        assert!(redirect_notice(Some(redirect), &current, &same).is_none());
+        assert!(redirect_notice(None, &current, &newer).is_none());
+        assert!(redirect_notice(Some("http://insecure.example"), &current, &newer).is_none());
     }
 }

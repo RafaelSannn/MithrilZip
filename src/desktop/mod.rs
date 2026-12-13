@@ -42,7 +42,7 @@ pub fn run(launch: Launch) -> eframe::Result {
         viewport = viewport.with_decorations(false).with_transparent(true);
     }
     if let Ok(icon) =
-        eframe::icon_data::from_png_bytes(include_bytes!("../../assets/mithrilzip.png"))
+        eframe::icon_data::from_png_bytes(include_bytes!(env!("MITHRILZIP_APP_ICON_PNG")))
     {
         viewport = viewport.with_icon(icon);
     }

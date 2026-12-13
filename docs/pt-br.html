@@ -53,8 +53,8 @@
       <p>As builds oficiais para Linux x64 trazem o motor 7-Zip estático (<code>engine/7zz</code>), são compiladas em Ubuntu 22.04 (<code>glibc &gt;= 2.35</code>, OpenSSL 3) e oferecem cópia via Wayland/X11, tema claro/escuro e cor de destaque via XDG Portal, Lixeira FreeDesktop, detecção de SSD/NVMe, favoritos do KDE Dolphin e GTK no Acesso rápido, 24 ícones customizados de formato e associações <code>xdg-mime</code> sem <code>sudo</code>.</p>
       <div class="cards-2">
         <div class="card">
-          <h3>AppImage universal</h3>
-          <p>Rode direto em quase qualquer distro x64 com FUSE ou <code>--appimage-extract-and-run</code>. Associações de arquivo e menus do Dolphin configurados pelo AppImage gravam automaticamente o caminho real do arquivo <code>.AppImage</code>.</p>
+          <h3>AppImage universal (<code>zstd</code> + auto-update atômico)</h3>
+          <p>Rode direto em quase qualquer distro x64 com FUSE ou <code>--appimage-extract-and-run</code>. Associações e menus do Dolphin gravam o caminho real do <code>.AppImage</code>, e instalações graváveis se atualizam de forma atômica com verificação SHA-256.</p>
           <pre><code>chmod +x MithrilZip-*-linux-x64.AppImage
 ./MithrilZip-*-linux-x64.AppImage</code></pre>
           <div class="actions">
@@ -84,7 +84,7 @@ cd MithrilZip-*-linux-x64
         <dl class="detail">
           <dt>Extração silenciosa</dt><dd>Progresso em tempo real, estimativa de tempo e botão Cancelar sem abrir a janela completa do aplicativo.</dd>
           <dt>Compactar e lote</dt><dd>Crie arquivos ZIP/7z ou abra as opções de compactação e extração em lote direto pelo botão direito.</dd>
-          <dt>Verificar</dt><dd>Teste a integridade de pacotes e calcule ou compare o SHA-256.</dd>
+          <dt>Quick Preview e verificação</dt><dd>Aperte <code>Space</code> dentro de qualquer pacote para espiar texto, código, logs ou imagens sem extrair para o disco, testar integridade ou conferir SHA-256.</dd>
         </dl>
       </div>
     </section>
@@ -104,6 +104,7 @@ cd MithrilZip-*-linux-x64
     <a href="https://github.com/RafaelSannn/MithrilZip/releases">Releases e checksums</a>
     <a href="https://www.7-zip.org/">Motor 7-Zip</a>
     <a href="https://github.com/M2Team/NanaZip#features">Referência NanaZip</a>
+    <a href="https://ko-fi.com/rafaelsannn">Apoiar no Ko-fi</a>
   </footer>
 </body>
 </html>

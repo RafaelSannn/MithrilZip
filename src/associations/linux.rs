@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/mithrilzip.png");
+const APP_ICON_PNG: &[u8] = include_bytes!(env!("MITHRILZIP_APP_ICON_PNG"));
 const DOLPHIN_ARCHIVE_MENU: &str = "mithrilzip-dolphin.desktop";
 const DOLPHIN_COMPRESS_MENU: &str = "mithrilzip-dolphin-compress.desktop";
 

@@ -4,7 +4,7 @@
 
 ## Install and open an archive
 
-On Windows, download and run the Windows x64 Setup, then open **MithrilZip** from Start (select the Explorer submenu during Setup for right-click integration). On Linux x64, run the universal **AppImage** directly or extract the portable tarball and run `./install.sh` (per-user, no `sudo`, with custom archive format icons and automatic KDE Dolphin menu setup). Double-click a folder inside an archive to browse it. Press `Alt+↑` or use the up arrow to return to the parent folder. [Download for Windows](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe) · [All releases (Windows & Linux)](https://github.com/RafaelSannn/MithrilZip/releases)
+On Windows, download and run the Windows x64 Setup, then open **MithrilZip** from Start (select the Explorer submenu during Setup for right-click integration). On Linux x64, run the universal `zstd`-compressed **AppImage** directly (with SHA-256-verified atomic self-update when writable) or extract the portable tarball and run `./install.sh` (per-user, no `sudo`, with custom archive format icons and automatic KDE Dolphin menu setup). Double-click a folder inside an archive to browse it. Press `Alt+↑` or use the up arrow to return to the parent folder. [Download for Windows](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe) · [All releases (Windows & Linux)](https://github.com/RafaelSannn/MithrilZip/releases)
 
 ### Keyboard shortcuts
 
@@ -14,6 +14,9 @@ On Windows, download and run the Windows x64 Setup, then open **MithrilZip** fro
 | `Ctrl+N` | Create an archive. |
 | `Ctrl+C` | Copy the selection. Keep MithrilZip open and press `Ctrl+V` in File Explorer or your Linux file manager (`wl-copy` / `xclip` / `xsel`) to paste. On Windows, a progress window offers **Cancel** during longer extractions. |
 | `Ctrl+E` | Extract the selection to a folder you choose. |
+| `Space` | Toggle the **Quick Preview** side panel for the selected archive entry (text, code, logs, `.png`/`.jpg`/`.bmp`/`.ico` images, or metadata card without writing temp files). |
+| `↑` / `↓` | Move selection across entries (live-updates Quick Preview with debounce). |
+| `Esc` | Close the Quick Preview panel (or cancel an active task). |
 | `Alt+↑` | Browse to the parent folder in the archive. |
 | `Delete` | Remove selected entries from an editable archive after confirmation. |
 

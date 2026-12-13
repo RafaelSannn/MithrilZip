@@ -504,6 +504,10 @@ impl FontScale {
     }
 }
 
+pub(crate) mod overlay {
+    include!(concat!(env!("OUT_DIR"), "/overlay_config.rs"));
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Theme {
     #[default]
@@ -519,6 +523,8 @@ pub enum Theme {
     PaulTolMuted,
     LiquidGlass,
     LiquidGlassDark,
+    #[cfg(mithrilzip_overlay_theme)]
+    Overlay,
 }
 
 #[derive(Clone, Copy)]
@@ -544,6 +550,7 @@ pub(crate) struct Palette {
 }
 
 impl Theme {
+    #[cfg(not(mithrilzip_overlay_theme))]
     pub const ALL: [Self; 12] = [
         Self::System,
         Self::Light,
@@ -557,6 +564,23 @@ impl Theme {
         Self::PaulTolMuted,
         Self::LiquidGlass,
         Self::LiquidGlassDark,
+    ];
+
+    #[cfg(mithrilzip_overlay_theme)]
+    pub const ALL: [Self; 13] = [
+        Self::System,
+        Self::Light,
+        Self::Dark,
+        Self::Dracula,
+        Self::NordFrost,
+        Self::Mocha,
+        Self::SolarizedDark,
+        Self::CyberpunkProtanopia,
+        Self::ArcaneProtanopia,
+        Self::PaulTolMuted,
+        Self::LiquidGlass,
+        Self::LiquidGlassDark,
+        Self::Overlay,
     ];
 
     pub fn label(self, lang: Lang) -> &'static str {
@@ -573,6 +597,8 @@ impl Theme {
             Self::PaulTolMuted => lang.paul_tol_muted(),
             Self::LiquidGlass => lang.liquid_glass(),
             Self::LiquidGlassDark => lang.liquid_glass_dark(),
+            #[cfg(mithrilzip_overlay_theme)]
+            Self::Overlay => overlay::THEME_LABEL,
         }
     }
 
@@ -590,6 +616,8 @@ impl Theme {
             Self::PaulTolMuted => "paul-tol-muted",
             Self::LiquidGlass => "liquid-glass",
             Self::LiquidGlassDark => "liquid-glass-dark",
+            #[cfg(mithrilzip_overlay_theme)]
+            Self::Overlay => overlay::THEME_ID,
         }
     }
 
@@ -597,7 +625,7 @@ impl Theme {
         match key.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}') {
             "nord" => Some(Self::NordFrost),
             "okabe-ito-protanopia" => Some(Self::CyberpunkProtanopia),
-            key => Self::ALL.into_iter().find(|theme| theme.key() == key),
+            key => Self::ALL.iter().copied().find(|theme| theme.key() == key),
         }
     }
 
@@ -605,6 +633,7 @@ impl Theme {
         settings_dir()
             .and_then(|root| fs::read_to_string(root.join("theme")).ok())
             .and_then(|value| Self::from_key(&value))
+            .or_else(|| overlay::DEFAULT_THEME.and_then(Self::from_key))
             .unwrap_or_default()
     }
 
@@ -649,7 +678,7 @@ impl Theme {
             other => {
                 ctx.set_visuals_of(EguiTheme::Light, visuals(other));
                 ctx.set_visuals_of(EguiTheme::Dark, visuals(other));
-                let is_light = matches!(other, Self::Light | Self::LiquidGlass);
+                let is_light = other.is_light_mode();
                 ctx.set_theme(if is_light {
                     ThemePreference::Light
                 } else {
@@ -678,6 +707,8 @@ impl Theme {
         match self {
             Self::Light | Self::LiquidGlass => true,
             Self::System => !SystemAppearance::current().is_dark,
+            #[cfg(mithrilzip_overlay_theme)]
+            Self::Overlay => overlay::THEME_LIGHT,
             _ => false,
         }
     }
@@ -957,6 +988,8 @@ impl Theme {
                 error: 0xf87171,
                 warning: 0xfbbf24,
             },
+            #[cfg(mithrilzip_overlay_theme)]
+            Self::Overlay => overlay::THEME_PALETTE,
         }
     }
 }

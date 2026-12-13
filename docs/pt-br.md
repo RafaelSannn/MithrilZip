@@ -30,6 +30,7 @@ Na 0.4.0, arraste vários arquivos compactados ou clique em **Extrair em lote**.
 | --- | --- |
 | Abrir um arquivo compactado | **Abrir arquivo** no topo, `Ctrl+O` ou arraste um pacote para a janela. |
 | Navegar | Clique duas vezes em uma pasta. Use a seta ou `Alt+↑` para subir. Filtre na caixa acima da lista. |
+| Quick Preview / Espiar | Selecione um arquivo dentro do pacote e aperte `Space` (ou clique em **Espiar**) para visualizar texto, código, logs, imagens (`.png`, `.jpg`, `.bmp`, `.ico`) ou metadados sem extrair para o disco. Navegue com `↑` / `↓` e feche com `Space` ou `Esc`. |
 | Colar no Explorer | Selecione um arquivo ou pasta na lista. Use **Copiar** ou `Ctrl+C`. Mantenha o MithrilZip aberto e pressione `Ctrl+V` na pasta de destino. |
 | Extrair | Use **Extrair tudo** ou **Extrair seleção** (`Ctrl+E`) na barra de ações. **Abrir pasta** aparece depois da extração. |
 | Compactar | **Criar arquivo** ou `Ctrl+N`. Escolha arquivos e pastas, formato, nível de compressão e destino. |
@@ -69,7 +70,7 @@ A desinstalação remove o submenu. Os rótulos seguem o idioma selecionado no i
 
 ## Linux (x64)
 
-As builds oficiais para Linux x64 trazem o motor `engine/7zz` estático embutido (compiladas em Ubuntu 22.04, `glibc >= 2.35`, `OpenSSL 3`) em **AppImage** universal e **tarball portátil** com `install.sh` / `uninstall.sh` por usuário (sem `sudo`).
+As builds oficiais para Linux x64 trazem o motor `engine/7zz` estático embutido (compiladas em Ubuntu 22.04, `glibc >= 2.35`, `OpenSSL 3`) em **AppImage** universal (comprimido em `zstd` e com **auto-update atômico** verificado por SHA-256 quando gravável) e **tarball portátil** com `install.sh` / `uninstall.sh` por usuário (sem `sudo`).
 
 No Linux, o MithrilZip oferece:
 - **Copiar e colar (`Ctrl+C` → `Ctrl+V`)** no gerenciador de arquivos via Wayland (`wl-copy`) e X11 (`xclip` / `xsel`), além de arrastar arquivos **para dentro** da janela.
