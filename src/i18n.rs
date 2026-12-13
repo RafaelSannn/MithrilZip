@@ -524,12 +524,10 @@ impl Lang {
         }
     }
 
-    #[cfg(any(not(windows), test))]
     pub fn update_available_short(self) -> &'static str {
         self.text("Nova versão", "New version", "Nueva versión")
     }
 
-    #[cfg(any(not(windows), test))]
     pub fn update_available_label(self) -> &'static str {
         self.text(
             "Nova versão disponível:",
@@ -538,7 +536,6 @@ impl Lang {
         )
     }
 
-    #[cfg(any(not(windows), test))]
     pub fn update_open_release_page(self) -> &'static str {
         self.text(
             "Abrir página da release",
@@ -556,6 +553,7 @@ impl Lang {
         )
     }
 
+    #[cfg(any(not(windows), test))]
     pub fn update_ready_restart(self) -> &'static str {
         self.text(
             "Atualização aplicada — reinicie para usar a versão",
@@ -564,6 +562,7 @@ impl Lang {
         )
     }
 
+    #[cfg(any(not(windows), test))]
     pub fn update_restart_now(self) -> &'static str {
         self.text("Reiniciar agora", "Restart now", "Reiniciar ahora")
     }

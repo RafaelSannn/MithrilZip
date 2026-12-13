@@ -5,12 +5,13 @@ use super::{
     exec::{configure_child_process, is_password_error, validate_password},
     listing::stream,
 };
+#[cfg(not(windows))]
+use std::time::Duration;
 use std::{
     io::{self, Read, Write},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
-    time::Duration,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
