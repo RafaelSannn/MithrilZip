@@ -6,23 +6,22 @@ use crate::{
 use eframe::egui;
 use semver::Version;
 use serde::Deserialize;
-#[cfg(windows)]
 use sha2::{Digest, Sha256};
-#[cfg(windows)]
 use std::{
-    env,
-    fs::File,
+    env, fs,
     io::{self, Read, Write},
-    os::windows::{ffi::OsStrExt, process::CommandExt},
-    process::{self, Command},
-    time::Instant,
-};
-use std::{
-    fs,
     path::{Path, PathBuf},
+    process::Command,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::Duration,
+};
+#[cfg(windows)]
+use std::{
+    fs::File,
+    os::windows::{ffi::OsStrExt, process::CommandExt},
+    process,
+    time::Instant,
 };
 #[cfg(windows)]
 use tempfile::TempDir;
@@ -32,12 +31,13 @@ use windows_sys::{Win32::System::Threading::CreateMutexW, w};
 
 #[cfg(windows)]
 const SETUP: &str = "MithrilZip-Setup-win-x64.exe";
-#[cfg(windows)]
 const MAX_SETUP: u64 = 64 * 1024 * 1024;
 #[cfg(windows)]
 const AUTO_CLOSE_DELAY: Duration = Duration::from_secs(15);
 #[cfg(not(windows))]
 const DEFAULT_REPOSITORY: &str = "RafaelSannn/MithrilZip";
+#[cfg(not(windows))]
+const MAX_SHA256SUMS: u64 = 64 * 1024;
 
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,11 +97,10 @@ struct Release {
     tag_name: String,
     draft: bool,
     prerelease: bool,
-    #[cfg(windows)]
+    #[serde(default)]
     assets: Vec<Asset>,
 }
 
-#[cfg(windows)]
 #[derive(Deserialize)]
 struct Asset {
     name: String,
@@ -118,12 +117,16 @@ pub(crate) struct ReleaseNotice {
     pub(crate) page_url: String,
 }
 
-#[cfg(windows)]
+#[derive(Debug, PartialEq, Eq)]
 struct Candidate {
     version: Version,
     url: String,
     sha: String,
     size: u64,
+}
+
+fn valid_sha256_hex(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn valid_repo(repo: &str) -> bool {
@@ -186,7 +189,7 @@ fn candidate(repo: &str, current: &Version, release: Release) -> Result<Option<C
         .digest
         .as_deref()
         .and_then(|digest| digest.strip_prefix("sha256:"))
-        .filter(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .filter(|hash| valid_sha256_hex(hash))
         .ok_or("Missing SHA-256 digest")?;
     if !asset
         .browser_download_url
@@ -209,10 +212,16 @@ struct Pending {
     files: TempDir,
 }
 
+#[cfg(not(windows))]
+enum LinuxUpdate {
+    Notice(ReleaseNotice),
+    ReadyToRestart { version: Version, appimage: PathBuf },
+}
+
 #[cfg(windows)]
 type Check = Result<Option<Pending>, String>;
 #[cfg(not(windows))]
-type Check = Result<Option<ReleaseNotice>, String>;
+type Check = Result<Option<LinuxUpdate>, String>;
 
 fn build_agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
@@ -279,16 +288,208 @@ fn fetch(repo: &str) -> Check {
 }
 
 #[cfg(not(windows))]
+fn parse_sha256sums(contents: &str, asset_name: &str) -> Option<String> {
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        if name == asset_name && valid_sha256_hex(hash) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn linux_appimage_asset_name(version: &Version) -> String {
+    format!("MithrilZip-{version}-linux-x64.AppImage")
+}
+
+#[cfg(not(windows))]
+fn linux_appimage_candidate<F>(
+    repo: &str,
+    current: &Version,
+    release: &Release,
+    fetch_sums: F,
+) -> Result<Option<Candidate>, String>
+where
+    F: FnOnce(&str) -> Result<String, String>,
+{
+    if !valid_repo(repo) {
+        return Ok(None);
+    }
+    let Some(next) = parse_newer_stable_version(current, release) else {
+        return Ok(None);
+    };
+    let tag = &release.tag_name;
+    let asset_name = linux_appimage_asset_name(&next);
+    let expected_url = format!("https://github.com/{repo}/releases/download/{tag}/{asset_name}");
+    let Some(asset) = release
+        .assets
+        .iter()
+        .find(|asset| asset.name == asset_name && asset.state == "uploaded")
+    else {
+        return Ok(None);
+    };
+    if !asset
+        .browser_download_url
+        .eq_ignore_ascii_case(&expected_url)
+        || !(1..=MAX_SETUP).contains(&asset.size)
+    {
+        return Err("Unexpected AppImage URL or size".into());
+    }
+    let sha = if let Some(hash) = asset
+        .digest
+        .as_deref()
+        .and_then(|digest| digest.strip_prefix("sha256:"))
+        .filter(|hash| valid_sha256_hex(hash))
+    {
+        hash.to_ascii_lowercase()
+    } else {
+        let sums_url = format!("https://github.com/{repo}/releases/download/{tag}/SHA256SUMS.txt");
+        let Some(sums_asset) = release.assets.iter().find(|item| {
+            item.name == "SHA256SUMS.txt"
+                && item.state == "uploaded"
+                && (1..=MAX_SHA256SUMS).contains(&item.size)
+                && item.browser_download_url.eq_ignore_ascii_case(&sums_url)
+        }) else {
+            return Ok(None);
+        };
+        let sums_text = fetch_sums(&sums_asset.browser_download_url)?;
+        let Some(hash) = parse_sha256sums(&sums_text, &asset_name) else {
+            return Err("AppImage SHA-256 missing from SHA256SUMS.txt".into());
+        };
+        hash
+    };
+    Ok(Some(Candidate {
+        version: next,
+        url: expected_url,
+        sha,
+        size: asset.size,
+    }))
+}
+
+#[cfg(not(windows))]
+fn can_write_appimage_dir(target: &Path) -> bool {
+    let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return false;
+    };
+    if !target.is_file() || !parent.is_dir() {
+        return false;
+    }
+    tempfile::Builder::new()
+        .prefix(".mithrilzip-probe-")
+        .tempfile_in(parent)
+        .is_ok()
+}
+
+#[cfg(not(windows))]
+fn detect_writable_appimage() -> Option<PathBuf> {
+    let raw = env::var_os("APPIMAGE").filter(|v| !v.is_empty())?;
+    let path = PathBuf::from(raw);
+    can_write_appimage_dir(&path).then_some(path)
+}
+
+#[cfg(not(windows))]
+fn atomic_replace_appimage(
+    target: &Path,
+    candidate: &Candidate,
+    reader: impl Read,
+) -> io::Result<()> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| io::Error::other("AppImage path has no parent directory"))?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".mithrilzip-update-")
+        .tempfile_in(parent)?;
+    verify_stream(reader, temp.as_file_mut(), candidate)?;
+    temp.as_file().sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o755))?;
+    }
+    temp.persist(target).map_err(|err| err.error)?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn is_permission_or_readonly(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+    ) || matches!(err.raw_os_error(), Some(13 | 30)) // EACCES / EROFS
+}
+
+#[cfg(not(windows))]
+fn spawn_detached_appimage(appimage: &Path) -> io::Result<()> {
+    use std::process::Stdio;
+    let mut cmd = Command::new(appimage);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe extern "C" {
+            fn setsid() -> i32;
+        }
+        // SAFETY: setsid() is async-signal-safe and detaches the relaunched AppImage from
+        // the exiting process group/session.
+        unsafe {
+            cmd.pre_exec(|| {
+                let _ = setsid();
+                Ok(())
+            });
+        }
+    }
+    cmd.spawn()?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
 fn fetch(repo: &str) -> Check {
-    let agent = build_agent(Duration::from_secs(15));
+    let agent = build_agent(Duration::from_secs(75));
     let Some(release) = fetch_latest_release(&agent, repo)? else {
         return Ok(None);
     };
     let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version");
-    Ok(release_notice(repo, &current, &release))
+    let Some(notice) = release_notice(repo, &current, &release) else {
+        return Ok(None);
+    };
+    let Some(appimage_path) = detect_writable_appimage() else {
+        return Ok(Some(LinuxUpdate::Notice(notice)));
+    };
+    let candidate = linux_appimage_candidate(repo, &current, &release, |sums_url| {
+        let mut resp = agent.get(sums_url).call().map_err(|e| e.to_string())?;
+        resp.body_mut()
+            .with_config()
+            .limit(MAX_SHA256SUMS)
+            .read_to_string()
+            .map_err(|e| e.to_string())
+    })?;
+    let Some(candidate) = candidate else {
+        return Ok(Some(LinuxUpdate::Notice(notice)));
+    };
+    let mut download = agent
+        .get(&candidate.url)
+        .call()
+        .map_err(|e| e.to_string())?;
+    match atomic_replace_appimage(&appimage_path, &candidate, download.body_mut().as_reader()) {
+        Ok(()) => Ok(Some(LinuxUpdate::ReadyToRestart {
+            version: candidate.version,
+            appimage: appimage_path,
+        })),
+        Err(err) if is_permission_or_readonly(&err) => Ok(Some(LinuxUpdate::Notice(notice))),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
-#[cfg(windows)]
 fn verify_stream(
     mut source: impl Read,
     mut destination: impl Write,
@@ -507,6 +708,11 @@ enum State {
     Installing,
     #[cfg(not(windows))]
     Available(ReleaseNotice),
+    #[cfg(not(windows))]
+    ReadyToRestart {
+        version: Version,
+        appimage: PathBuf,
+    },
     Failed(String),
 }
 
@@ -597,7 +803,11 @@ impl Updater {
                 #[cfg(windows)]
                 Ok(Ok(Some(update))) => self.state = State::Pending(update),
                 #[cfg(not(windows))]
-                Ok(Ok(Some(notice))) => self.state = State::Available(notice),
+                Ok(Ok(Some(LinuxUpdate::Notice(notice)))) => self.state = State::Available(notice),
+                #[cfg(not(windows))]
+                Ok(Ok(Some(LinuxUpdate::ReadyToRestart { version, appimage }))) => {
+                    self.state = State::ReadyToRestart { version, appimage };
+                }
                 Ok(Ok(None)) => self.state = State::Current,
                 Ok(Err(err)) => self.state = State::Failed(err),
                 Err(TryRecvError::Disconnected) => {
@@ -609,7 +819,10 @@ impl Updater {
         #[cfg(windows)]
         let has_notice = active && matches!(self.state, State::Pending(_));
         #[cfg(not(windows))]
-        let has_notice = matches!(self.state, State::Available(_));
+        let has_notice = matches!(
+            self.state,
+            State::Available(_) | State::ReadyToRestart { .. }
+        );
         let label = if has_notice {
             #[cfg(windows)]
             {
@@ -617,7 +830,11 @@ impl Updater {
             }
             #[cfg(not(windows))]
             {
-                lang.update_available_short()
+                if matches!(self.state, State::ReadyToRestart { .. }) {
+                    t("Atualização pronta", "Update ready", "Actualización lista")
+                } else {
+                    lang.update_available_short()
+                }
             }
         } else {
             t("Atualizações", "Updates", "Actualizaciones")
@@ -716,6 +933,23 @@ impl Updater {
                     if chrome::primary_text(ui, lang.update_open_release_page()).clicked() {
                         let _ = platform::open(Path::new(&notice.page_url));
                         ui.close();
+                    }
+                }
+                #[cfg(not(windows))]
+                State::ReadyToRestart { version, appimage } => {
+                    let version = version.clone();
+                    let appimage = appimage.clone();
+                    ui.label(format!("{} v{version}", lang.update_ready_restart()));
+                    if chrome::primary_text(ui, lang.update_restart_now()).clicked() {
+                        match spawn_detached_appimage(&appimage) {
+                            Ok(()) => {
+                                ui.close();
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            Err(err) => {
+                                self.state = State::Failed(err.to_string());
+                            }
+                        }
                     }
                 }
                 State::Failed(err) => {
@@ -820,7 +1054,6 @@ mod tests {
             tag_name: tag.into(),
             draft,
             prerelease,
-            #[cfg(windows)]
             assets: Vec::new(),
         };
         let current = Version::new(0, 7, 0);
@@ -1027,5 +1260,157 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn selects_linux_appimage_asset_from_digest_or_sha256sums() {
+        let repo = "RafaelSannn/MithrilZip";
+        let current = Version::new(0, 7, 1);
+        let asset_name = "MithrilZip-0.8.0-linux-x64.AppImage";
+        let asset_url = format!("https://github.com/{repo}/releases/download/v0.8.0/{asset_name}");
+        let sums_url = format!("https://github.com/{repo}/releases/download/v0.8.0/SHA256SUMS.txt");
+        let sha = "cd".repeat(32);
+
+        // 1. Uses GitHub API asset.digest directly when present.
+        let with_digest = Release {
+            tag_name: "v0.8.0".into(),
+            draft: false,
+            prerelease: false,
+            assets: vec![Asset {
+                name: asset_name.into(),
+                state: "uploaded".into(),
+                size: 4096,
+                digest: Some(format!("sha256:{}", sha.to_uppercase())),
+                browser_download_url: asset_url.clone(),
+            }],
+        };
+        let picked = linux_appimage_candidate(repo, &current, &with_digest, |_| {
+            panic!("should not fetch SHA256SUMS.txt when asset.digest is present")
+        })
+        .unwrap()
+        .expect("should select AppImage candidate");
+        assert_eq!(picked.version, Version::new(0, 8, 0));
+        assert_eq!(picked.sha, sha);
+        assert_eq!(picked.size, 4096);
+
+        // 2. Falls back to SHA256SUMS.txt when asset.digest is absent.
+        let without_digest = Release {
+            tag_name: "v0.8.0".into(),
+            draft: false,
+            prerelease: false,
+            assets: vec![
+                Asset {
+                    name: asset_name.into(),
+                    state: "uploaded".into(),
+                    size: 4096,
+                    digest: None,
+                    browser_download_url: asset_url.clone(),
+                },
+                Asset {
+                    name: "SHA256SUMS.txt".into(),
+                    state: "uploaded".into(),
+                    size: 256,
+                    digest: None,
+                    browser_download_url: sums_url,
+                },
+            ],
+        };
+        let picked2 = linux_appimage_candidate(repo, &current, &without_digest, |_| {
+            Ok(format!(
+                "{}  MithrilZip-Setup-win-x64.exe\n{sha}  {asset_name}\n",
+                "11".repeat(32)
+            ))
+        })
+        .unwrap()
+        .expect("should select AppImage via SHA256SUMS.txt");
+        assert_eq!(picked2.sha, sha);
+
+        // 3. Rejects foreign download URLs.
+        let spoofed = Release {
+            tag_name: "v0.8.0".into(),
+            draft: false,
+            prerelease: false,
+            assets: vec![Asset {
+                name: asset_name.into(),
+                state: "uploaded".into(),
+                size: 4096,
+                digest: Some(format!("sha256:{sha}")),
+                browser_download_url: "https://evil.example/MithrilZip.AppImage".into(),
+            }],
+        };
+        assert!(linux_appimage_candidate(repo, &current, &spoofed, |_| Ok(String::new())).is_err());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn atomic_appimage_replace_verifies_hash_and_preserves_target_on_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("MithrilZip-0.7.1-linux-x64.AppImage");
+        let original = b"ORIGINAL-APPIMAGE-BYTES";
+        fs::write(&target, original).unwrap();
+
+        let new_bytes = b"NEW-0.8.0-APPIMAGE-PAYLOAD";
+        let good_sha = format!("{:x}", Sha256::digest(new_bytes));
+        let bad_candidate = Candidate {
+            version: Version::new(0, 8, 0),
+            url: String::new(),
+            sha: "00".repeat(32),
+            size: new_bytes.len() as u64,
+        };
+
+        // Bad SHA-256 must fail, leave original target untouched, and clean up temp files.
+        assert!(atomic_replace_appimage(&target, &bad_candidate, &new_bytes[..]).is_err());
+        assert_eq!(fs::read(&target).unwrap(), original);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        // Matching SHA-256 atomically replaces target in same dir and sets 0o755.
+        let good_candidate = Candidate {
+            version: Version::new(0, 8, 0),
+            url: String::new(),
+            sha: good_sha,
+            size: new_bytes.len() as u64,
+        };
+        atomic_replace_appimage(&target, &good_candidate, &new_bytes[..]).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), new_bytes);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readonly_appimage_directory_triggers_fallback_cleanly() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ro_dir = dir.path().join("readonly");
+        fs::create_dir_all(&ro_dir).unwrap();
+        let target = ro_dir.join("MithrilZip.AppImage");
+        fs::write(&target, b"appimage").unwrap();
+        assert!(can_write_appimage_dir(&target));
+
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let writable = can_write_appimage_dir(&target);
+        // Restore permissions so TempDir cleans up cleanly.
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Only assert non-writable when not running as root (UID 0 bypasses DAC permissions).
+        let is_root = fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find_map(|l| l.strip_prefix("Uid:"))
+                    .and_then(|rest| rest.split_whitespace().nth(1))
+                    .map(|euid| euid == "0")
+            })
+            .unwrap_or(false);
+        if !is_root {
+            assert!(!writable);
+        }
     }
 }

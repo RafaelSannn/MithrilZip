@@ -556,6 +556,18 @@ impl Lang {
         )
     }
 
+    pub fn update_ready_restart(self) -> &'static str {
+        self.text(
+            "Atualização aplicada — reinicie para usar a versão",
+            "Update applied — restart to use version",
+            "Actualización aplicada — reinicia para usar la versión",
+        )
+    }
+
+    pub fn update_restart_now(self) -> &'static str {
+        self.text("Reiniciar agora", "Restart now", "Reiniciar ahora")
+    }
+
     pub fn conflict_title(self) -> &'static str {
         self.text(
             "O destino já contém este item",
@@ -955,6 +967,8 @@ mod tests {
                 lang.update_available_label(),
                 lang.update_open_release_page(),
                 lang.update_check_auto(),
+                lang.update_ready_restart(),
+                lang.update_restart_now(),
                 lang.preview_button(),
                 lang.preview_tooltip(),
                 lang.preview_close_tooltip(),
