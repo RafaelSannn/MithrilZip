@@ -737,6 +737,11 @@ impl Desktop {
                     "{} — MithrilZip",
                     file_name(&archive.path)
                 )));
+                if same {
+                    self.preview.reset_contents();
+                } else {
+                    self.preview.close();
+                }
                 self.archive = Some(Arc::new(archive));
                 self.password = password;
                 self.navigate(folder);

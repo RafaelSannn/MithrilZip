@@ -150,7 +150,9 @@ impl Desktop {
                 self.rows.clear();
                 self.selected.clear();
                 self.anchor = None;
+                self.scroll_to_row = None;
                 self.filter.clear();
+                self.preview.close();
                 self.fs_browser.return_from_archive(&archive.path);
                 self.status = self.text("Pronto", "Ready", "Listo").into();
             }
@@ -241,9 +243,29 @@ impl Desktop {
                 ButtonStyle::Plain,
             )
             .clicked()
-                && let Some(archive) = archive
+                && let Some(archive) = archive.clone()
             {
                 self.start(ctx, Task::Test(archive), self.password.clone());
+            }
+            let preview_style = if self.preview.is_open() {
+                ButtonStyle::Primary
+            } else {
+                ButtonStyle::Plain
+            };
+            if chrome::action(
+                ui,
+                Icon::Eye,
+                self.lang.preview_button(),
+                archive.is_some(),
+                preview_style,
+            )
+            .on_hover_text(self.lang.preview_tooltip())
+            .clicked()
+                && let Some(archive) = archive
+            {
+                let entry_id = self.primary_selected_entry();
+                self.preview
+                    .toggle(&archive, entry_id, self.password.as_deref());
             }
         });
     }
@@ -403,150 +425,172 @@ impl Desktop {
             });
             return;
         }
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show_rows(
-                ui,
-                (34.0 * row_scale).round(),
-                self.rows.len(),
-                |ui, range| {
-                    for row in range {
-                        let id = self.rows[row];
-                        let entry = &archive.entries[id];
-                        let (rect, response) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), (30.0 * row_scale).round()),
-                            egui::Sense::click_and_drag(),
-                        );
-                        let selected = self.selected.contains(&id);
-                        if selected {
-                            if self.theme.is_glass() {
-                                ui.painter().add(chrome::glass_surface(
-                                    ui.painter(),
-                                    rect,
-                                    8,
-                                    self.theme,
-                                    Surface::List,
-                                    32,
-                                ));
-                            } else {
-                                ui.painter()
-                                    .rect_filled(rect, 6.0, ui.visuals().selection.bg_fill);
-                            }
-                            ui.painter().rect_filled(
-                                egui::Rect::from_min_size(
-                                    rect.left_top() + egui::vec2(0.0, 6.0),
-                                    egui::vec2(2.0, rect.height() - 12.0),
-                                ),
-                                1.0,
-                                ui.visuals().hyperlink_color,
-                            );
-                        } else if response.hovered() {
-                            if self.theme.is_glass() {
-                                ui.painter().add(chrome::glass_surface(
-                                    ui.painter(),
-                                    rect,
-                                    8,
-                                    self.theme,
-                                    Surface::List,
-                                    10,
-                                ));
-                            } else {
-                                ui.painter()
-                                    .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
-                            }
-                        }
-                        let color = if entry.directory {
-                            ui.visuals().hyperlink_color
-                        } else {
-                            ui.visuals().weak_text_color()
-                        };
-                        let center = rect.left_center() + Vec2::new(15.0, 0.0);
-                        let icon = if entry.directory {
-                            Icon::Folder
-                        } else {
-                            Icon::File
-                        };
-                        icon.paint(
+        let row_pitch = (34.0 * row_scale).round();
+        let scroll_id = ui.make_persistent_id("archive-list-scroll");
+        let mut scroll_area = egui::ScrollArea::vertical()
+            .id_salt("archive-list-scroll")
+            .auto_shrink([false, false]);
+        if let Some(target) = self.scroll_to_row.take() {
+            let target_top = target as f32 * row_pitch;
+            let target_bottom = target_top + row_pitch;
+            let viewport_h = ui.available_height().max(row_pitch);
+            let current_y =
+                egui::scroll_area::State::load(ctx, scroll_id).map_or(0.0, |state| state.offset.y);
+            if target_top < current_y {
+                scroll_area = scroll_area.vertical_scroll_offset(target_top);
+            } else if target_bottom > current_y + viewport_h {
+                scroll_area =
+                    scroll_area.vertical_scroll_offset((target_bottom - viewport_h).max(0.0));
+            }
+        }
+        scroll_area.show_rows(ui, row_pitch, self.rows.len(), |ui, range| {
+            for row in range {
+                let id = self.rows[row];
+                let entry = &archive.entries[id];
+                let (rect, response) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), (30.0 * row_scale).round()),
+                    egui::Sense::click_and_drag(),
+                );
+                let selected = self.selected.contains(&id);
+                if selected {
+                    if self.theme.is_glass() {
+                        ui.painter().add(chrome::glass_surface(
                             ui.painter(),
-                            egui::Rect::from_center_size(center, Vec2::splat(17.0)),
-                            color,
-                        );
-                        let size = if entry.directory {
-                            "—".into()
-                        } else {
-                            entry.size.map(size_text).unwrap_or_else(|| "—".into())
-                        };
-                        let modified = entry.modified.get(..16).unwrap_or("—");
-                        let text_color = ui.visuals().text_color();
-                        let display_name = if filtering {
-                            entry.path.as_str()
-                        } else {
-                            entry.name()
-                        };
-                        columns(
-                            ui,
                             rect,
-                            [display_name, &size, modified],
-                            text_color,
-                            entry.encrypted,
-                        );
-                        let response = response.on_hover_text(display_name);
-                        if response.is_pointer_button_down_on()
-                            && ctx.input(|input| input.pointer.primary_down())
-                            && self.archive_drag.is_none()
-                        {
-                            self.archive_drag = ctx
-                                .input(|input| input.pointer.press_origin())
-                                .map(|p| (row, p));
-                        }
-                        if response.clicked() {
-                            self.select(row, ctx.input(|input| input.modifiers));
-                        }
-                        if response.double_clicked() {
-                            action = Some(RowAction::Open(id));
-                        }
-                        if response.secondary_clicked() && !self.selected.contains(&id) {
-                            self.select(row, egui::Modifiers::NONE);
-                        }
-                        response.context_menu(|ui| {
-                            if ui
-                                .button(self.text("Abrir item", "Open item", "Abrir elemento"))
-                                .clicked()
-                            {
-                                action = Some(RowAction::Open(id));
-                                ui.close();
-                            }
-                            if ui.button(self.lang.copy_to_file_manager()).clicked() {
-                                action = Some(RowAction::Copy);
-                                ui.close();
-                            }
-                            if ui
-                                .button(self.text(
-                                    "Extrair seleção",
-                                    "Extract selection",
-                                    "Extraer selección",
-                                ))
-                                .clicked()
-                            {
-                                action = Some(RowAction::Extract);
-                                ui.close();
-                            }
-                            if archive.editable
-                                && ui
-                                    .button(self.text(
-                                        "Excluir do arquivo",
-                                        "Delete from archive",
-                                        "Eliminar del archivo",
-                                    ))
-                                    .clicked()
-                            {
-                                action = Some(RowAction::Delete);
-                                ui.close();
-                            }
-                        });
+                            8,
+                            self.theme,
+                            Surface::List,
+                            32,
+                        ));
+                    } else {
+                        ui.painter()
+                            .rect_filled(rect, 6.0, ui.visuals().selection.bg_fill);
                     }
-                },
-            );
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(
+                            rect.left_top() + egui::vec2(0.0, 6.0),
+                            egui::vec2(2.0, rect.height() - 12.0),
+                        ),
+                        1.0,
+                        ui.visuals().hyperlink_color,
+                    );
+                } else if response.hovered() {
+                    if self.theme.is_glass() {
+                        ui.painter().add(chrome::glass_surface(
+                            ui.painter(),
+                            rect,
+                            8,
+                            self.theme,
+                            Surface::List,
+                            10,
+                        ));
+                    } else {
+                        ui.painter()
+                            .rect_filled(rect, 4.0, ui.visuals().faint_bg_color);
+                    }
+                }
+                let color = if entry.directory {
+                    ui.visuals().hyperlink_color
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                let center = rect.left_center() + Vec2::new(15.0, 0.0);
+                let icon = if entry.directory {
+                    Icon::Folder
+                } else {
+                    Icon::File
+                };
+                icon.paint(
+                    ui.painter(),
+                    egui::Rect::from_center_size(center, Vec2::splat(17.0)),
+                    color,
+                );
+                let size = if entry.directory {
+                    "—".into()
+                } else {
+                    entry.size.map(size_text).unwrap_or_else(|| "—".into())
+                };
+                let modified = entry.modified.get(..16).unwrap_or("—");
+                let text_color = ui.visuals().text_color();
+                let display_name = if filtering {
+                    entry.path.as_str()
+                } else {
+                    entry.name()
+                };
+                columns(
+                    ui,
+                    rect,
+                    [display_name, &size, modified],
+                    text_color,
+                    entry.encrypted,
+                );
+                let response = response.on_hover_text(display_name);
+                if response.is_pointer_button_down_on()
+                    && ctx.input(|input| input.pointer.primary_down())
+                    && self.archive_drag.is_none()
+                {
+                    self.archive_drag = ctx
+                        .input(|input| input.pointer.press_origin())
+                        .map(|p| (row, p));
+                }
+                if response.clicked() {
+                    self.select(row, ctx.input(|input| input.modifiers));
+                }
+                if response.double_clicked() {
+                    action = Some(RowAction::Open(id));
+                }
+                if response.secondary_clicked() && !self.selected.contains(&id) {
+                    self.select(row, egui::Modifiers::NONE);
+                }
+                let mut preview_entry = None;
+                response.context_menu(|ui| {
+                    if ui.button(self.lang.preview_tooltip()).clicked() {
+                        preview_entry = Some(id);
+                        ui.close();
+                    }
+                    if ui
+                        .button(self.text("Abrir item", "Open item", "Abrir elemento"))
+                        .clicked()
+                    {
+                        action = Some(RowAction::Open(id));
+                        ui.close();
+                    }
+                    if ui.button(self.lang.copy_to_file_manager()).clicked() {
+                        action = Some(RowAction::Copy);
+                        ui.close();
+                    }
+                    if ui
+                        .button(self.text(
+                            "Extrair seleção",
+                            "Extract selection",
+                            "Extraer selección",
+                        ))
+                        .clicked()
+                    {
+                        action = Some(RowAction::Extract);
+                        ui.close();
+                    }
+                    if archive.editable
+                        && ui
+                            .button(self.text(
+                                "Excluir do arquivo",
+                                "Delete from archive",
+                                "Eliminar del archivo",
+                            ))
+                            .clicked()
+                    {
+                        action = Some(RowAction::Delete);
+                        ui.close();
+                    }
+                });
+                if let Some(entry_id) = preview_entry
+                    && let Some(archive_arc) = &self.archive
+                {
+                    self.preview
+                        .open_entry(archive_arc, entry_id, self.password.as_deref());
+                }
+            }
+        });
         if let Some((drag_row, origin)) = self.archive_drag {
             if !ctx.input(|input| input.pointer.primary_down()) {
                 self.archive_drag = None;

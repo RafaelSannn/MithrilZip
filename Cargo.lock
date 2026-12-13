@@ -1480,6 +1480,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1726,6 +1728,7 @@ dependencies = [
  "eframe",
  "egui-phosphor",
  "embed-resource",
+ "image",
  "raw-window-handle",
  "rfd",
  "rustix 1.1.6",

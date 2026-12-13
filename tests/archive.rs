@@ -870,3 +870,131 @@ fn stress_linux_appimage_spaces_and_installer_idempotency() {
         fs::metadata(&appimage).unwrap().len()
     );
 }
+
+#[test]
+fn streaming_preview_enforces_hard_byte_cap_and_kills_child_without_hanging() {
+    let engine = Engine::discover().expect("7-Zip engine must be available");
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    // Highly compressible 4 MiB payload (zip-bomb-like expansion ratio) capped at 64 KiB.
+    let payload: Vec<u8> = b"MithrilZip-Preview-Line-0123456789\n"
+        .iter()
+        .copied()
+        .cycle()
+        .take(4 * 1024 * 1024)
+        .collect();
+    let src = work.path().join("huge.log");
+    fs::write(&src, &payload).unwrap();
+
+    const CAP: usize = 64 * 1024;
+    for format in [FORMATS[0], FORMATS[1]] {
+        let arc_path = work.path().join(format!("bomb.{}", format.kind));
+        engine
+            .create(
+                &arc_path,
+                std::slice::from_ref(&src),
+                CreateOptions {
+                    format,
+                    level: 5,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+        let opened = engine.open(&arc_path, None, &stop).unwrap();
+        let id = opened
+            .entries
+            .iter()
+            .position(|e| e.name() == "huge.log")
+            .unwrap();
+        assert_eq!(opened.entries[id].size, Some(4 * 1024 * 1024));
+        if format.kind == "zip" {
+            assert!(opened.entries[id].packed_size.is_some());
+        }
+
+        let started = std::time::Instant::now();
+        let streamed = engine
+            .read_entry_bytes(&opened, id, None, CAP, &stop)
+            .unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "Bounded preview stream took too long on {}",
+            format.kind
+        );
+        assert!(streamed.truncated, "Expected truncation on {}", format.kind);
+        assert_eq!(streamed.data.len(), CAP);
+        assert_eq!(streamed.data.as_slice(), &payload[..CAP]);
+
+        // Confirm zero lingering file handles or child locks after early kill + reap.
+        fs::remove_file(&arc_path).unwrap();
+        assert!(!arc_path.exists());
+    }
+}
+
+#[test]
+fn streaming_preview_respects_password_protection_and_cancellation() {
+    let engine = Engine::discover().expect("7-Zip engine must be available");
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    let dir = work.path().join("vault");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("secret.txt"), b"top-secret-preview").unwrap();
+
+    let zip = work.path().join("vault.zip");
+    engine
+        .create(
+            &zip,
+            std::slice::from_ref(&dir),
+            CreateOptions {
+                format: FORMATS[0],
+                level: 1,
+                password: Some("mithril42"),
+                headers: false,
+            },
+            &stop,
+        )
+        .unwrap();
+    let opened = engine.open(&zip, None, &stop).unwrap();
+    let file_id = opened
+        .entries
+        .iter()
+        .position(|e| e.name() == "secret.txt")
+        .unwrap();
+    let dir_id = opened.entries.iter().position(|e| e.directory).unwrap();
+
+    // Missing password returns needs_password immediately without hanging stdin.
+    let err = engine
+        .read_entry_bytes(&opened, file_id, None, 4096, &stop)
+        .unwrap_err();
+    assert!(err.needs_password);
+
+    // Wrong password returns needs_password.
+    let err = engine
+        .read_entry_bytes(&opened, file_id, Some("wrong"), 4096, &stop)
+        .unwrap_err();
+    assert!(err.needs_password);
+
+    // Correct session password streams exact bytes.
+    let ok = engine
+        .read_entry_bytes(&opened, file_id, Some("mithril42"), 4096, &stop)
+        .unwrap();
+    assert!(!ok.truncated);
+    assert_eq!(ok.data, b"top-secret-preview");
+
+    // Pre-canceled flag aborts immediately.
+    let canceled = AtomicBool::new(true);
+    let err = engine
+        .read_entry_bytes(&opened, file_id, Some("mithril42"), 4096, &canceled)
+        .unwrap_err();
+    assert!(err.canceled);
+
+    // Directory cannot be streamed as preview bytes.
+    assert!(
+        engine
+            .read_entry_bytes(&opened, dir_id, Some("mithril42"), 4096, &stop)
+            .is_err()
+    );
+}
