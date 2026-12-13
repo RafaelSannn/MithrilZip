@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="MithrilZip is a Rust archive manager for Windows with selective copy and paste into File Explorer.">
+  <meta name="description" content="MithrilZip is a Rust archive manager for Windows and Linux with selective copy-paste, compact silent extraction, custom format icons, and Explorer/Dolphin integration.">
   <meta name="theme-color" content="#101619">
   <link rel="canonical" href="https://rafaelsannn.github.io/MithrilZip/">
   <link rel="alternate" hreflang="en" href="https://rafaelsannn.github.io/MithrilZip/">
@@ -12,13 +12,13 @@
   <link rel="alternate" hreflang="x-default" href="https://rafaelsannn.github.io/MithrilZip/">
   <link rel="icon" href="media/mithrilzip.png">
   <link rel="stylesheet" href="style.css">
-  <title>MithrilZip — Archive manager for Windows</title>
+  <title>MithrilZip — Archive manager for Windows and Linux</title>
 </head>
 <body>
   <header class="site-header">
     <div class="wrap nav">
       <a class="wordmark" href="./"><img src="media/mithrilzip.png" width="36" height="36" alt="">MithrilZip</a>
-      <nav aria-label="Main navigation"><a href="#quick-start">Quick start</a><a href="#explorer">Explorer</a><a href="#formats">Formats</a><a href="https://github.com/RafaelSannn/MithrilZip">GitHub</a></nav>
+      <nav aria-label="Main navigation"><a href="#quick-start">Quick start</a><a href="#linux">Linux</a><a href="#explorer">Explorer &amp; Dolphin</a><a href="#formats">Formats</a><a href="https://github.com/RafaelSannn/MithrilZip">GitHub</a></nav>
       <div class="languages"><a href="pt-br.html" lang="pt-BR" hreflang="pt-BR">Português</a><a href="es.html" lang="es" hreflang="es">Español</a></div>
     </div>
   </header>
@@ -27,9 +27,12 @@
     <section class="hero" aria-labelledby="title">
       <div>
         <h1 id="title">MithrilZip</h1>
-        <p class="summary">Archive manager for Windows, written in Rust.</p>
-        <p>Open an archive, copy the files you need, and paste them directly into File Explorer. Create archives, extract to a folder, or test an archive for errors.</p>
-        <a class="button" href="https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe">Download for Windows x64</a>
+        <p class="summary">Fast archive manager for Windows and Linux, written in Rust.</p>
+        <p>Open an archive, copy only the files you need, and paste them directly into File Explorer or your Linux file manager. Run one-click context-menu extractions in a compact progress card without opening the full window.</p>
+        <div class="actions">
+          <a class="button" href="https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe">Download for Windows x64</a>
+          <a class="button button-secondary" href="#linux">Download for Linux x64</a>
+        </div>
       </div>
       <figure><img src="media/app-en.jpg" width="1060" height="675" alt="MithrilZip with a file selected in a sample 7z archive"></figure>
     </section>
@@ -37,23 +40,49 @@
     <section id="quick-start" aria-labelledby="quick-start-title">
       <h2 id="quick-start-title">Copy files out of an archive</h2>
       <ol class="steps">
-        <li><h3>Open an archive</h3><p>Run Setup, open MithrilZip from Start, and click <strong>Open archive</strong>.</p></li>
+        <li><h3>Open an archive</h3><p>Launch MithrilZip, drop an archive into the window, or browse your drives and pinned folders directly in the built-in file manager.</p></li>
         <li><h3>Select and copy</h3><p>Select one or more files or folders. Press <kbd>Ctrl</kbd> + <kbd>C</kbd> and wait for the status bar to confirm the copy.</p></li>
-        <li><h3>Paste into Explorer</h3><p>Keep MithrilZip open and press <kbd>Ctrl</kbd> + <kbd>V</kbd> in the destination folder. A progress window offers <strong>Cancel</strong> during longer extractions.</p></li>
+        <li><h3>Paste anywhere</h3><p>Keep MithrilZip open and press <kbd>Ctrl</kbd> + <kbd>V</kbd> in File Explorer, KDE Dolphin, or your Linux file manager (Wayland <code>wl-copy</code> and X11 <code>xclip</code>/<code>xsel</code>).</p></li>
       </ol>
+    </section>
+
+    <section id="linux" aria-labelledby="linux-title">
+      <h2 id="linux-title">Linux x64 — AppImage &amp; portable installer</h2>
+      <p>Official Linux x64 builds bundle the static 7-Zip engine (<code>engine/7zz</code>), target Ubuntu 22.04+ (<code>glibc &gt;= 2.35</code>, OpenSSL 3), and support Wayland/X11 copy-paste, XDG Portal dark/light + accent themes, FreeDesktop Trash, NVMe/SSD detection, KDE/GTK Quick Access bookmarks, custom archive format icons, and per-user <code>xdg-mime</code> associations without <code>sudo</code>.</p>
+      <div class="cards-2">
+        <div class="card">
+          <h3>Universal AppImage</h3>
+          <p>Run directly on almost any x64 distro with FUSE or <code>--appimage-extract-and-run</code>. File associations and Dolphin menus configured from the AppImage automatically point to the real <code>.AppImage</code> path.</p>
+          <pre><code>chmod +x MithrilZip-*-linux-x64.AppImage
+./MithrilZip-*-linux-x64.AppImage</code></pre>
+          <div class="actions">
+            <a class="button" href="https://github.com/RafaelSannn/MithrilZip/releases/latest">Get latest AppImage</a>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Portable tarball + <code>install.sh</code> (no sudo)</h3>
+          <p>Installs to <code>~/.local</code> with multi-size app icons, 24 custom MIME archive icons (<code>RAR</code>, <code>ZIP</code>, <code>7Z</code>, <code>TGZ</code>, etc.), and automatic KDE Dolphin service menus. Use <code>--no-mime-icons</code> to keep your system icon theme, or run <code>./uninstall.sh</code> to remove everything cleanly.</p>
+          <pre><code>tar -xzf MithrilZip-*-linux-x64.tar.gz
+cd MithrilZip-*-linux-x64
+./install.sh</code></pre>
+          <div class="actions">
+            <a class="button button-secondary" href="https://github.com/RafaelSannn/MithrilZip/releases/latest">Tarball &amp; SHA256SUMS.txt</a>
+          </div>
+        </div>
+      </div>
     </section>
 
     <section id="explorer" aria-labelledby="explorer-title">
       <div class="menu-layout">
         <div>
-          <h2 id="explorer-title">File Explorer integration</h2>
-          <p>Enable the Explorer submenu in Setup. On Windows 11, right-click an archive and choose <strong>Show more options</strong>.</p>
-          <p><strong>Compress with MithrilZip…</strong> is available as a separate action for files and folders.</p>
+          <h2 id="explorer-title">File Explorer &amp; KDE Dolphin integration</h2>
+          <p>Enable the Explorer submenu in Windows Setup (on Windows 11, open <strong>Show more options</strong>) or let <code>./install.sh</code> install the KDE Dolphin service menus automatically on Linux.</p>
+          <p>One-click extractions (<strong>Extract here</strong>, <strong>Extract here (smart)</strong>, <strong>Extract to a folder</strong>) and quick compressions (<strong>Compress to .zip</strong> / <strong>.7z</strong>) run silently in a compact floating progress window that closes automatically when finished, prompting inline only if a password or file conflict occurs.</p>
         </div>
         <dl class="detail">
-          <dt>Open and test</dt><dd>Browse an archive or check its integrity.</dd>
-          <dt>Extract</dt><dd>Use the current folder, a named subfolder, or a destination you choose.</dd>
-          <dt>Check the SHA-256</dt><dd>Calculate and copy the archive checksum.</dd>
+          <dt>Compact extraction</dt><dd>Extract here, smart-extract, or extract to a named subfolder with live ETA and Cancel—without opening the full window.</dd>
+          <dt>Compress &amp; batch</dt><dd>Create ZIP/7z archives directly or open the compression and batch-extraction dialogs from right-click menus.</dd>
+          <dt>Inspect &amp; verify</dt><dd>Browse archives, test integrity, or calculate and verify SHA-256 digests.</dd>
         </dl>
       </div>
     </section>
@@ -62,7 +91,7 @@
       <h2 id="formats-title">Supported formats</h2>
       <dl class="formats">
         <dt>Create</dt><dd>ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, and WIM.</dd>
-        <dt>Open and extract</dt><dd>RAR, ZIPX, 7z, TAR, GZIP, BZIP2, XZ, Zstandard, CAB, ISO, WIM, and other 7-Zip formats.</dd>
+        <dt>Open and extract</dt><dd>RAR, ZIPX, 7z, TAR, GZIP, BZIP2, XZ, Zstandard, CAB, ISO, WIM, split <code>.001</code> volumes, and other 7-Zip formats.</dd>
         <dt>Encrypt</dt><dd>ZIP and 7z support passwords. 7z can also encrypt file names.</dd>
       </dl>
     </section>
@@ -70,9 +99,9 @@
 
   <footer class="wrap footer">
     <a href="https://github.com/RafaelSannn/MithrilZip/blob/main/docs/en.md">User guide</a>
-    <a href="https://github.com/RafaelSannn/MithrilZip/releases">Release notes</a>
+    <a href="https://github.com/RafaelSannn/MithrilZip/releases">Releases &amp; checksums</a>
     <a href="https://www.7-zip.org/">7-Zip engine</a>
-    <a href="https://github.com/M2Team/NanaZip">NanaZip project</a>
+    <a href="https://github.com/M2Team/NanaZip">NanaZip reference</a>
   </footer>
 </body>
 </html>

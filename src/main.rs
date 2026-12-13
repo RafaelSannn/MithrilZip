@@ -28,5 +28,16 @@ fn main() -> eframe::Result {
     }
     #[cfg(windows)]
     update::lock_installation();
-    desktop::run(desktop::Launch::parse(args))
+    match desktop::Launch::parse(args) {
+        desktop::Launch::Extract(
+            path,
+            mode @ (desktop::Destination::Here
+            | desktop::Destination::Folder
+            | desktop::Destination::Smart),
+        ) => desktop::run_compact_extract(path, mode),
+        desktop::Launch::QuickCreate(paths, format) => {
+            desktop::run_compact_quick_create(paths, format)
+        }
+        launch => desktop::run(launch),
+    }
 }

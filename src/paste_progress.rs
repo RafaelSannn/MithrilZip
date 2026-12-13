@@ -176,7 +176,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> eframe::Result {
     )
 }
 
-fn win32_hwnd(window: &impl raw_window_handle::HasWindowHandle) -> Option<HWND> {
+pub(crate) fn win32_hwnd(window: &impl raw_window_handle::HasWindowHandle) -> Option<HWND> {
     use raw_window_handle::RawWindowHandle;
     let Ok(handle) = window.window_handle() else {
         return None;

@@ -1,16 +1,107 @@
 <!doctype html>
 <html lang="es">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MithrilZip en español</title>
-<link rel="stylesheet" href="style.css">
-<header class="site-header"><div class="wrap nav"><a class="wordmark" href="index.html"><img src="media/mithrilzip.png" width="36" height="36" alt="">MithrilZip</a><nav aria-label="Idiomas"><a href="pt-br.html" lang="pt-BR" hreflang="pt-BR">Português</a><a href="./" lang="en" hreflang="en">English</a></nav></div></header>
-<main class="wrap" id="inicio">
-  <section class="hero">
-    <div><h1>MithrilZip</h1><p class="summary">Gestor de archivos comprimidos en Rust para Windows.</p><p>Abre un archivo, selecciona los elementos que necesitas y pégalos en una carpeta del Explorador.</p><a class="button" href="https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe">Descargar para Windows</a></div>
-    <figure class="product-mark"><img src="media/mithrilzip.png" alt="Icono de MithrilZip"></figure>
-  </section>
-  <section><h2>Primeros pasos</h2><p>Ejecuta el instalador y abre MithrilZip desde Inicio. Selecciona <strong>Español</strong> arriba.</p><p>Selecciona los elementos, pulsa <kbd>Ctrl</kbd> + <kbd>C</kbd> y, tras la confirmación, pega con <kbd>Ctrl</kbd> + <kbd>V</kbd> en el Explorador. Durante las extracciones largas, la ventana de progreso ofrece <strong>Cancelar</strong>.</p></section>
-  <section><h2>Menú del Explorador</h2><p>Selecciona el submenú durante la instalación. En Windows 11, abre <strong>Mostrar más opciones</strong>. La extracción inteligente crea una carpeta cuando la raíz contiene varios elementos.</p></section>
-</main>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="MithrilZip es un gestor de archivos comprimidos en Rust para Windows y Linux con copia selectiva, extracción silenciosa compacta, iconos por formato e integración con el Explorador y KDE Dolphin.">
+  <meta name="theme-color" content="#101619">
+  <link rel="icon" href="media/mithrilzip.png">
+  <link rel="stylesheet" href="style.css">
+  <title>MithrilZip — Gestor de archivos comprimidos para Windows y Linux</title>
+  <link rel="canonical" href="https://rafaelsannn.github.io/MithrilZip/es.html">
+  <link rel="alternate" hreflang="en" href="https://rafaelsannn.github.io/MithrilZip/">
+  <link rel="alternate" hreflang="pt-BR" href="https://rafaelsannn.github.io/MithrilZip/pt-br.html">
+  <link rel="alternate" hreflang="es" href="https://rafaelsannn.github.io/MithrilZip/es.html">
+  <link rel="alternate" hreflang="x-default" href="https://rafaelsannn.github.io/MithrilZip/">
+</head>
+<body>
+  <header class="site-header">
+    <div class="wrap nav">
+      <a class="wordmark" href="#inicio"><img src="media/mithrilzip.png" width="36" height="36" alt="">MithrilZip</a>
+      <nav aria-label="Navegación"><a href="#uso">Primeros pasos</a><a href="#linux">Linux</a><a href="#menu">Explorador y Dolphin</a><a href="#formatos">Formatos</a><a href="https://github.com/RafaelSannn/MithrilZip">GitHub</a></nav>
+      <div class="languages"><a href="pt-br.html" lang="pt-BR" hreflang="pt-BR">Português</a><a href="./" lang="en" hreflang="en">English</a></div>
+    </div>
+  </header>
+
+  <main class="wrap" id="inicio">
+    <section class="hero" aria-labelledby="title">
+      <div>
+        <h1 id="title">MithrilZip</h1>
+        <p class="summary">Gestor de archivos comprimidos en Rust para Windows y Linux.</p>
+        <p>Abre un archivo, selecciona solo los elementos que necesitas y pégalos en el Explorador o en tu gestor de archivos en Linux. Las extracciones desde el menú contextual usan una ventana compacta de progreso sin abrir la aplicación completa.</p>
+        <div class="actions">
+          <a class="button" href="https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe">Descargar para Windows x64</a>
+          <a class="button button-secondary" href="#linux">Descargar para Linux x64</a>
+        </div>
+      </div>
+      <figure class="product-mark"><img src="media/mithrilzip.png" alt="Icono de MithrilZip"></figure>
+    </section>
+
+    <section id="uso" aria-labelledby="uso-titulo">
+      <h2 id="uso-titulo">Copia solo lo que necesitas</h2>
+      <ol class="steps">
+        <li><h3>Abre el archivo</h3><p>Inicia MithrilZip, arrastra un paquete a la ventana o navega tus discos y carpetas fijadas en el explorador integrado.</p></li>
+        <li><h3>Selecciona y copia</h3><p>Elige archivos o carpetas, pulsa <kbd>Ctrl</kbd> + <kbd>C</kbd> y espera la confirmación en la barra inferior.</p></li>
+        <li><h3>Pega en el destino</h3><p>Deja MithrilZip abierto y pulsa <kbd>Ctrl</kbd> + <kbd>V</kbd> en el Explorador, KDE Dolphin o tu gestor de archivos Linux (Wayland <code>wl-copy</code> y X11 <code>xclip</code>/<code>xsel</code>).</p></li>
+      </ol>
+    </section>
+
+    <section id="linux" aria-labelledby="linux-titulo">
+      <h2 id="linux-titulo">Linux x64 — AppImage e instalador portátil</h2>
+      <p>Las compilaciones oficiales de Linux x64 incluyen el motor 7-Zip estático (<code>engine/7zz</code>), se compilan en Ubuntu 22.04 (<code>glibc &gt;= 2.35</code>, OpenSSL 3) e integran portapapeles Wayland/X11, tema del portal XDG, papelera FreeDesktop, detección SSD/NVMe, marcadores de KDE/GTK en Acceso rápido, 24 iconos MIME por formato y asociaciones <code>xdg-mime</code> sin <code>sudo</code>.</p>
+      <div class="cards-2">
+        <div class="card">
+          <h3>AppImage universal</h3>
+          <p>Ejecútalo directamente con FUSE o <code>--appimage-extract-and-run</code>. Las asociaciones y menús de Dolphin configurados desde el AppImage conservan la ruta real del archivo <code>.AppImage</code>.</p>
+          <pre><code>chmod +x MithrilZip-*-linux-x64.AppImage
+./MithrilZip-*-linux-x64.AppImage</code></pre>
+          <div class="actions">
+            <a class="button" href="https://github.com/RafaelSannn/MithrilZip/releases/latest">Descargar último AppImage</a>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Tarball portátil + <code>install.sh</code> (sin sudo)</h3>
+          <p>Instala en <code>~/.local</code> con iconos de aplicación, 24 iconos MIME (<code>RAR</code>, <code>ZIP</code>, <code>7Z</code>, <code>TGZ</code>, etc.) y menús de servicio de KDE Dolphin automáticos. Usa <code>--no-mime-icons</code> para conservar los iconos de tu tema o <code>./uninstall.sh</code> para desinstalar.</p>
+          <pre><code>tar -xzf MithrilZip-*-linux-x64.tar.gz
+cd MithrilZip-*-linux-x64
+./install.sh</code></pre>
+          <div class="actions">
+            <a class="button button-secondary" href="https://github.com/RafaelSannn/MithrilZip/releases/latest">Tarball y SHA256SUMS.txt</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="menu" aria-labelledby="menu-titulo">
+      <div class="menu-layout">
+        <div>
+          <h2 id="menu-titulo">Integración con Explorador y KDE Dolphin</h2>
+          <p>Activa el submenú del Explorador en el instalador de Windows (en Windows 11, abre <strong>Mostrar más opciones</strong>) o deja que <code>./install.sh</code> instale automáticamente los menús de KDE Dolphin en Linux.</p>
+          <p>Las extracciones directas (<strong>Extraer aquí</strong>, <strong>Extraer aquí (inteligente)</strong>, <strong>Extraer en una carpeta</strong>) y compresiones rápidas (<strong>Comprimir a .zip</strong> / <strong>.7z</strong>) funcionan en modo silencioso con una tarjeta compacta de progreso que se cierra automáticamente al terminar.</p>
+        </div>
+        <dl class="detail">
+          <dt>Extracción silenciosa</dt><dd>Progreso en vivo, tiempo estimado y botón Cancelar sin abrir la ventana principal.</dd>
+          <dt>Comprimir y lotes</dt><dd>Crea archivos ZIP/7z o abre los diálogos de compresión y extracción por lotes desde el menú contextual.</dd>
+          <dt>Verificar</dt><dd>Comprueba la integridad de archivos y calcula o valida sumas SHA-256.</dd>
+        </dl>
+      </div>
+    </section>
+
+    <section id="formatos" aria-labelledby="formatos-titulo">
+      <h2 id="formatos-titulo">Formatos compatibles</h2>
+      <dl class="formats">
+        <dt>Crear</dt><dd>ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ y WIM.</dd>
+        <dt>Abrir y extraer</dt><dd>RAR, ZIPX, 7z, TAR, GZIP, BZIP2, XZ, Zstandard, CAB, ISO, WIM, volúmenes <code>.001</code> y otros formatos de 7-Zip.</dd>
+        <dt>Cifrar</dt><dd>ZIP y 7z admiten contraseña. 7z también cifra los nombres de archivo.</dd>
+      </dl>
+    </section>
+  </main>
+
+  <footer class="wrap footer">
+    <a href="https://github.com/RafaelSannn/MithrilZip/blob/main/docs/es.md">Guía en español</a>
+    <a href="https://github.com/RafaelSannn/MithrilZip/releases">Lanzamientos y checksums</a>
+    <a href="https://www.7-zip.org/">Motor 7-Zip</a>
+    <a href="https://github.com/M2Team/NanaZip">Referencia NanaZip</a>
+  </footer>
+</body>
 </html>

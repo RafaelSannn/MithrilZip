@@ -1,12 +1,14 @@
 mod archive_view;
 mod cli;
+mod compact_extract;
 mod dialogs;
 mod tasks;
 
-pub(crate) use self::cli::{Launch, run_batch_cli};
+pub(crate) use self::cli::{Destination, Launch, run_batch_cli};
+pub(crate) use self::compact_extract::{run_compact_extract, run_compact_quick_create};
 
 use self::archive_view::RowAction;
-use self::cli::{BatchRequest, Destination, performance_preference, profile_label};
+use self::cli::{BatchRequest, performance_preference, profile_label};
 use self::dialogs::{AssociationsDialog, Sheet, Sources};
 use self::tasks::{BatchQueue, Running, Task};
 use crate::{

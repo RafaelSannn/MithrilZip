@@ -44,7 +44,6 @@ pub enum Icon {
     Maximize,
     #[cfg(windows)]
     Restore,
-    #[cfg(windows)]
     Close,
 }
 
@@ -100,7 +99,6 @@ impl Icon {
             Self::Maximize => glyphs::SQUARE,
             #[cfg(windows)]
             Self::Restore => glyphs::COPY_SIMPLE,
-            #[cfg(windows)]
             Self::Close => glyphs::X,
         }
     }

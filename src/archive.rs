@@ -936,7 +936,10 @@ impl Engine {
     ) -> Result<String> {
         check(cancel)?;
         validate_password(password)?;
-        let progress = self.extract_progress.as_deref().filter(|_| command == "x");
+        let progress = self
+            .extract_progress
+            .as_deref()
+            .filter(|_| matches!(command, "x" | "a"));
         let mut process = Command::new(&self.executable);
         process
             .arg(command)
