@@ -346,7 +346,11 @@ chmod 0755 "$APPDIR/AppRun"
 
 APPIMAGE_OUT="$DIST_DIR/${PKG_NAME}.AppImage"
 rm -f "$APPIMAGE_OUT"
-ARCH=x86_64 "$APPIMAGETOOL_PATH" --appimage-extract-and-run --no-appstream "$APPDIR" "$APPIMAGE_OUT"
+if ! ARCH=x86_64 "$APPIMAGETOOL_PATH" --appimage-extract-and-run --no-appstream --comp zstd "$APPDIR" "$APPIMAGE_OUT"; then
+    echo "WARNING: appimagetool --comp zstd failed; retrying with default compression." >&2
+    rm -f "$APPIMAGE_OUT"
+    ARCH=x86_64 "$APPIMAGETOOL_PATH" --appimage-extract-and-run --no-appstream "$APPDIR" "$APPIMAGE_OUT"
+fi
 chmod 0755 "$APPIMAGE_OUT"
 echo "Created AppImage: $APPIMAGE_OUT"
 
