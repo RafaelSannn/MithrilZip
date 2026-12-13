@@ -434,35 +434,13 @@ impl Desktop {
     }
 
     pub(super) fn quick_create(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, format: usize) {
-        let Some(first) = paths.first() else {
-            self.error(Error::new("Select at least one item to compress."));
-            return;
-        };
-        let first = match std::path::absolute(first) {
+        let path = match super::compact_extract::resolve_quick_create_target(&paths, format) {
             Ok(path) => path,
             Err(error) => {
-                self.error(error.into());
+                self.error(error);
                 return;
             }
         };
-        let Some(parent) = first.parent() else {
-            self.error(Error::new("Choose files or folders inside a drive."));
-            return;
-        };
-        let stem = if paths.len() == 1 {
-            if first.is_dir() {
-                file_name(&first)
-            } else {
-                extraction_name(&first)
-            }
-        } else {
-            parent.file_name().map_or_else(
-                || "archive".into(),
-                |name| name.to_string_lossy().into_owned(),
-            )
-        };
-        let suffix = FORMATS[format].suffix;
-        let path = parent.join(format!("{stem}.{suffix}"));
         let mut form = Sources::new(paths, false);
         form.format = format;
         self.start(ctx, Task::Create { path, form }, None);

@@ -1111,6 +1111,24 @@ fn is_password_error(password_provided: bool, stdout: &str, stderr: &str) -> boo
     .any(|phrase| details.contains(phrase))
 }
 
+fn is_scan_progress_frame(frame: &[u8]) -> bool {
+    let trimmed = frame
+        .iter()
+        .position(|&byte| byte != b' ')
+        .map_or(&[][..], |idx| &frame[idx..]);
+    let digits = trimmed
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if digits == 0 {
+        return false;
+    }
+    let Some(after_scan) = trimmed[digits..].strip_prefix(b"M Scan") else {
+        return false;
+    };
+    after_scan.is_empty() || after_scan[0] == b' '
+}
+
 fn read_extract_progress(mut input: impl Read, percent: &AtomicU8) -> io::Result<Vec<u8>> {
     let mut buffer = [0; 8192];
     let mut frame = Vec::new();
@@ -1127,11 +1145,7 @@ fn read_extract_progress(mut input: impl Read, percent: &AtomicU8) -> io::Result
         for &byte in &buffer[..count] {
             match byte {
                 b'\r' | b'\n' | 8 => {
-                    let scanning = frame.strip_suffix(b"M Scan").is_some_and(|prefix| {
-                        prefix
-                            .iter()
-                            .all(|byte| byte.is_ascii_digit() || *byte == b' ')
-                    });
+                    let scanning = is_scan_progress_frame(&frame);
                     if !progress_frame && !scanning && frame.iter().any(|byte| *byte != b' ') {
                         diagnostics.append(&mut frame);
                         diagnostics.push(b'\n');
@@ -1178,14 +1192,21 @@ fn read_extract_progress(mut input: impl Read, percent: &AtomicU8) -> io::Result
 #[cfg(test)]
 #[test]
 fn extraction_progress_handles_split_frames_and_keeps_errors() {
-    let first = b"  0M Scan\r         \r  0%\r    \r 7";
+    let first = b"  0M Scan\r  0M Scan  /tmp/my folder/sub/\x08\x08\x08\r         \r  0%\r    \r 7";
     let rest = b"2% - 99% report.txt\r 40% - earlier file\rERROR: Data error in 98%.txt\r\n";
-    let percent = AtomicU8::new(0);
+    let percent = AtomicU8::new(PROGRESS_UNKNOWN);
     let diagnostics =
         read_extract_progress(first.as_slice().chain(rest.as_slice()), &percent).unwrap();
 
     assert_eq!(percent.load(Ordering::Relaxed), 72);
     assert_eq!(diagnostics, b"ERROR: Data error in 98%.txt\n");
+
+    // Tiny archive finishing before emitting any percentage keeps PROGRESS_UNKNOWN and preserves errors.
+    let tiny_err = b"  0M Scan  /tmp/tiny/\x08\x08\rERROR: Disk full\r\n";
+    let tiny_percent = AtomicU8::new(PROGRESS_UNKNOWN);
+    let tiny_diag = read_extract_progress(tiny_err.as_slice(), &tiny_percent).unwrap();
+    assert_eq!(tiny_percent.load(Ordering::Relaxed), PROGRESS_UNKNOWN);
+    assert_eq!(tiny_diag, b"ERROR: Disk full\n");
 }
 
 struct Listing {

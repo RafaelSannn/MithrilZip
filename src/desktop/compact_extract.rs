@@ -26,9 +26,9 @@ use std::{
 };
 use tempfile::TempDir;
 
-const COMPACT_WIDTH: f32 = 436.0;
+const COMPACT_WIDTH: f32 = 456.0;
 const COMPACT_HEIGHT_PROGRESS: f32 = 154.0;
-const COMPACT_HEIGHT_PROMPT: f32 = 224.0;
+const COMPACT_HEIGHT_PROMPT: f32 = 248.0;
 
 const PHASE_OPENING: u8 = 0;
 const PHASE_EXTRACTING: u8 = 1;
@@ -71,6 +71,7 @@ enum UiStage {
         progress: Arc<AtomicU8>,
         phase: Arc<AtomicU8>,
         canceled: bool,
+        handle: Option<thread::JoinHandle<()>>,
     },
     Password {
         input: String,
@@ -150,8 +151,10 @@ pub(crate) fn resolve_extract_target(
 pub(crate) fn publish_staged_conflict(
     conflict: StagedConflict,
     resolution: ConflictResolution,
+    cancel: &AtomicBool,
 ) -> Result<()> {
     for item in conflict.items {
+        archive::check(cancel)?;
         let target = item.destination_dir.join(&item.original_name);
         let collides = std::fs::symlink_metadata(&target).is_ok();
         if !collides {
@@ -452,7 +455,7 @@ impl CompactExtractApp {
         let phase_worker = phase.clone();
         let repaint = ctx.clone();
 
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let outcome = match &job {
                 CompactJob::Extract { path, mode } => run_extract_job(
                     path,
@@ -484,6 +487,42 @@ impl CompactExtractApp {
             progress,
             phase,
             canceled: false,
+            handle: Some(handle),
+        };
+    }
+
+    fn start_publish_worker(
+        &mut self,
+        ctx: &egui::Context,
+        conflict: StagedConflict,
+        resolution: ConflictResolution,
+    ) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(AtomicU8::new(100));
+        let phase = Arc::new(AtomicU8::new(PHASE_FINALIZING));
+        let (tx, rx) = mpsc::channel();
+
+        let cancel_worker = cancel.clone();
+        let repaint = ctx.clone();
+        let handle = thread::spawn(move || {
+            let outcome = match publish_staged_conflict(conflict, resolution, &cancel_worker) {
+                Ok(()) => WorkerOutcome::Done,
+                Err(err) if err.canceled => WorkerOutcome::Canceled,
+                Err(err) => WorkerOutcome::Error(err.to_string()),
+            };
+            let _ = tx.send(outcome);
+            repaint.request_repaint();
+        });
+
+        self.last_phase = PHASE_FINALIZING;
+        self.eta = chrome::EtaEstimator::start();
+        self.stage = UiStage::Working {
+            rx,
+            cancel,
+            progress,
+            phase,
+            canceled: false,
+            handle: Some(handle),
         };
     }
 
@@ -510,18 +549,30 @@ impl CompactExtractApp {
                 Ok(outcome) => Some(outcome),
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => Some(WorkerOutcome::Error(
-                    self.lang
-                        .text(
+                    if self.job.is_compress() {
+                        self.lang.text(
+                            "A tarefa de compactação foi encerrada inesperadamente.",
+                            "The compression task stopped unexpectedly.",
+                            "La tarea de compresión se detuvo inesperadamente.",
+                        )
+                    } else {
+                        self.lang.text(
                             "A tarefa de extração foi encerrada inesperadamente.",
                             "The extraction task stopped unexpectedly.",
                             "La tarea de extracción se detuvo inesperadamente.",
                         )
-                        .into(),
+                    }
+                    .into(),
                 )),
             },
             _ => None,
         };
         if let Some(outcome) = outcome {
+            if let UiStage::Working { handle, .. } = &mut self.stage
+                && let Some(join) = handle.take()
+            {
+                let _ = join.join();
+            }
             match outcome {
                 WorkerOutcome::Done | WorkerOutcome::Canceled => self.should_close = true,
                 WorkerOutcome::PasswordRequired { retry } => {
@@ -566,8 +617,18 @@ impl eframe::App for CompactExtractApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        if let UiStage::Working { cancel, .. } = &self.stage {
+        if let UiStage::Working { cancel, handle, .. } = &mut self.stage {
             cancel.store(true, Ordering::Relaxed);
+            // Wait briefly for the worker to terminate 7z/7zz and drop staging TempDir cleanly.
+            if let Some(join) = handle.take() {
+                let deadline = Instant::now() + Duration::from_millis(1500);
+                while !join.is_finished() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(15));
+                }
+                if join.is_finished() {
+                    let _ = join.join();
+                }
+            }
         }
     }
 
@@ -782,10 +843,14 @@ impl eframe::App for CompactExtractApp {
                     let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     ui.add_space(12.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let ok = chrome::primary_text(
-                            ui,
-                            self.lang.text("Extrair", "Extract", "Extraer"),
-                        );
+                        let ok = ui
+                            .add_enabled_ui(!input.is_empty(), |ui| {
+                                chrome::primary_text(
+                                    ui,
+                                    self.lang.text("Extrair", "Extract", "Extraer"),
+                                )
+                            })
+                            .inner;
                         interactive_rects.push(ok.rect);
                         let cancel = ui.button(self.lang.text("Cancelar", "Cancel", "Cancelar"));
                         interactive_rects.push(cancel.rect);
@@ -812,23 +877,27 @@ impl eframe::App for CompactExtractApp {
                         );
                     });
                     ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(match self.lang {
-                            Lang::Pt => format!(
-                                "Já existe \"{}\" na pasta de destino. Como deseja continuar?",
-                                conflict.first_collision
-                            ),
-                            Lang::En => format!(
-                                "\"{}\" already exists in the destination folder. How would you like to proceed?",
-                                conflict.first_collision
-                            ),
-                            Lang::Es => format!(
-                                "\"{}\" ya existe en la carpeta de destino. ¿Cómo deseas continuar?",
-                                conflict.first_collision
-                            ),
-                        })
-                        .size(scale.size(13.0)),
-                    );
+                    egui::ScrollArea::vertical()
+                        .max_height(64.0 * scale.factor())
+                        .show(ui, |ui| {
+                            ui.label(
+                                egui::RichText::new(match self.lang {
+                                    Lang::Pt => format!(
+                                        "Já existe \"{}\" na pasta de destino. Como deseja continuar?",
+                                        conflict.first_collision
+                                    ),
+                                    Lang::En => format!(
+                                        "\"{}\" already exists in the destination folder. How would you like to proceed?",
+                                        conflict.first_collision
+                                    ),
+                                    Lang::Es => format!(
+                                        "\"{}\" ya existe en la carpeta de destino. ¿Cómo deseas continuar?",
+                                        conflict.first_collision
+                                    ),
+                                })
+                                .size(scale.size(13.0)),
+                            );
+                        });
                     ui.add_space(12.0);
                     ui.horizontal_wrapped(|ui| {
                         let rename = chrome::primary_text(
@@ -914,10 +983,7 @@ impl eframe::App for CompactExtractApp {
             && let UiStage::Conflict(conflict) =
                 std::mem::replace(&mut self.stage, UiStage::Error(String::new()))
         {
-            match publish_staged_conflict(conflict, resolution) {
-                Ok(()) => self.should_close = true,
-                Err(err) => self.stage = UiStage::Error(err.to_string()),
-            }
+            self.start_publish_worker(ui.ctx(), conflict, resolution);
         }
 
         // Allow dragging the borderless compact window anywhere outside interactive controls.
@@ -997,6 +1063,8 @@ mod tests {
         let existing = dest.path().join("notes.txt");
         std::fs::write(&existing, b"old").unwrap();
 
+        let cancel = AtomicBool::new(false);
+
         // 1. AutoRename keeps original intact and writes notes (2).txt.
         let stage1 = tempfile::tempdir_in(dest.path()).unwrap();
         let src1 = stage1.path().join("notes.txt");
@@ -1014,6 +1082,7 @@ mod tests {
                 folder: false,
             },
             ConflictResolution::AutoRename,
+            &cancel,
         )
         .unwrap();
         assert_eq!(std::fs::read(&existing).unwrap(), b"old");
@@ -1049,6 +1118,7 @@ mod tests {
                 folder: false,
             },
             ConflictResolution::Skip,
+            &cancel,
         )
         .unwrap();
         assert_eq!(std::fs::read(&existing).unwrap(), b"old");
@@ -1074,8 +1144,103 @@ mod tests {
                 folder: false,
             },
             ConflictResolution::Overwrite,
+            &cancel,
         )
         .unwrap();
         assert_eq!(std::fs::read(&existing).unwrap(), b"replaced");
+
+        // 4. Canceled conflict publish leaves destination untouched and removes staging TempDir.
+        let stage4 = tempfile::tempdir_in(dest.path()).unwrap();
+        let stage4_path = stage4.path().to_path_buf();
+        let src4 = stage4.path().join("notes.txt");
+        std::fs::write(&src4, b"should-not-write").unwrap();
+        let pre_canceled = AtomicBool::new(true);
+        let err = publish_staged_conflict(
+            StagedConflict {
+                _stage: stage4,
+                items: vec![StagedItem {
+                    source: src4,
+                    destination_dir: dest.path().to_path_buf(),
+                    original_name: "notes.txt".into(),
+                    is_dir: false,
+                }],
+                first_collision: "notes.txt".into(),
+                folder: false,
+            },
+            ConflictResolution::Overwrite,
+            &pre_canceled,
+        )
+        .unwrap_err();
+        assert!(err.canceled);
+        assert_eq!(std::fs::read(&existing).unwrap(), b"replaced");
+        assert!(
+            !stage4_path.exists(),
+            "staging directory must be deleted on cancel"
+        );
+    }
+
+    #[test]
+    fn async_conflict_publish_worker_completes_and_cleans_staging() {
+        let dest = tempfile::tempdir().unwrap();
+        let existing = dest.path().join("dup.txt");
+        std::fs::write(&existing, b"original").unwrap();
+
+        let stage = tempfile::tempdir_in(dest.path()).unwrap();
+        let stage_path = stage.path().to_path_buf();
+        let staged = stage.path().join("dup.txt");
+        std::fs::write(&staged, b"updated").unwrap();
+
+        let conflict = StagedConflict {
+            _stage: stage,
+            items: vec![StagedItem {
+                source: staged,
+                destination_dir: dest.path().to_path_buf(),
+                original_name: "dup.txt".into(),
+                is_dir: false,
+            }],
+            first_collision: "dup.txt".into(),
+            folder: false,
+        };
+
+        let ctx = egui::Context::default();
+        let mut app = CompactExtractApp {
+            job: CompactJob::Extract {
+                path: dest.path().join("sample.zip"),
+                mode: Destination::Here,
+            },
+            archive_name: "sample.zip".into(),
+            lang: Lang::Pt,
+            profile: Profile::Auto,
+            acrylic: false,
+            #[cfg(windows)]
+            promoted: false,
+            stage: UiStage::Error(String::new()),
+            last_phase: PHASE_OPENING,
+            eta: chrome::EtaEstimator::start(),
+            target_height: COMPACT_HEIGHT_PROGRESS,
+            should_close: false,
+        };
+
+        app.start_publish_worker(&ctx, conflict, ConflictResolution::AutoRename);
+        assert!(matches!(app.stage, UiStage::Working { .. }));
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !app.should_close && Instant::now() < deadline {
+            app.poll_worker();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            app.should_close,
+            "async conflict worker must close cleanly on success"
+        );
+        assert_eq!(std::fs::read(&existing).unwrap(), b"original");
+        assert_eq!(
+            std::fs::read(dest.path().join("dup (2).txt")).unwrap(),
+            b"updated"
+        );
+        assert!(
+            !stage_path.exists(),
+            "staging directory must be removed after async publish"
+        );
     }
 }
