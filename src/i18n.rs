@@ -524,12 +524,10 @@ impl Lang {
         }
     }
 
-    #[cfg(any(not(windows), test))]
     pub fn update_available_short(self) -> &'static str {
         self.text("Nova versão", "New version", "Nueva versión")
     }
 
-    #[cfg(any(not(windows), test))]
     pub fn update_available_label(self) -> &'static str {
         self.text(
             "Nova versão disponível:",
@@ -538,7 +536,6 @@ impl Lang {
         )
     }
 
-    #[cfg(any(not(windows), test))]
     pub fn update_open_release_page(self) -> &'static str {
         self.text(
             "Abrir página da release",
@@ -554,6 +551,20 @@ impl Lang {
             "Check for updates automatically",
             "Buscar actualizaciones automáticamente",
         )
+    }
+
+    #[cfg(any(not(windows), test))]
+    pub fn update_ready_restart(self) -> &'static str {
+        self.text(
+            "Atualização aplicada — reinicie para usar a versão",
+            "Update applied — restart to use version",
+            "Actualización aplicada — reinicia para usar la versión",
+        )
+    }
+
+    #[cfg(any(not(windows), test))]
+    pub fn update_restart_now(self) -> &'static str {
+        self.text("Reiniciar agora", "Restart now", "Reiniciar ahora")
     }
 
     pub fn conflict_title(self) -> &'static str {
@@ -665,6 +676,138 @@ impl Lang {
         {
             let _ = fs::write(file, language.code());
         }
+    }
+
+    pub fn preview_button(self) -> &'static str {
+        self.text("Espiar", "Preview", "Vista rápida")
+    }
+
+    pub fn preview_tooltip(self) -> &'static str {
+        self.text(
+            "Espiar item (Space)",
+            "Quick preview (Space)",
+            "Vista rápida (Space)",
+        )
+    }
+
+    pub fn preview_close_tooltip(self) -> &'static str {
+        self.text(
+            "Fechar preview (Space ou Esc)",
+            "Close preview (Space or Esc)",
+            "Cerrar vista previa (Space o Esc)",
+        )
+    }
+
+    pub fn preview_empty(self) -> &'static str {
+        self.text(
+            "Selecione um item para visualizar.",
+            "Select an item to preview.",
+            "Selecciona un elemento para previsualizar.",
+        )
+    }
+
+    pub fn preview_loading(self) -> &'static str {
+        self.text(
+            "Carregando preview…",
+            "Loading preview…",
+            "Cargando vista previa…",
+        )
+    }
+
+    pub fn preview_copy_text(self) -> &'static str {
+        self.text("Copiar texto", "Copy text", "Copiar texto")
+    }
+
+    pub fn preview_copied(self) -> &'static str {
+        self.text("Copiado!", "Copied!", "¡Copiado!")
+    }
+
+    pub fn preview_truncated_notice(self) -> &'static str {
+        self.text(
+            "Conteúdo truncado — exibindo os primeiros",
+            "Content truncated — showing the first",
+            "Contenido truncado — mostrando los primeros",
+        )
+    }
+
+    pub fn preview_reason_directory(self) -> &'static str {
+        self.text(
+            "Pasta — pressione Enter ou clique duas vezes para abrir.",
+            "Folder — press Enter or double-click to open.",
+            "Carpeta — pulsa Enter o haz doble clic para abrir.",
+        )
+    }
+
+    pub fn preview_reason_binary(self) -> &'static str {
+        self.text(
+            "Arquivo binário — visualização direta indisponível.",
+            "Binary file — direct preview is not available.",
+            "Archivo binario — vista previa directa no disponible.",
+        )
+    }
+
+    pub fn preview_reason_too_large(self) -> &'static str {
+        self.text(
+            "Arquivo grande demais para preview rápido.",
+            "File is too large for quick preview.",
+            "Archivo demasiado grande para vista rápida.",
+        )
+    }
+
+    pub fn preview_reason_password(self) -> &'static str {
+        self.text(
+            "Desbloqueie o pacote com senha para visualizar.",
+            "Unlock the archive with its password to preview.",
+            "Desbloquea el archivo con contraseña para visualizar.",
+        )
+    }
+
+    pub fn preview_reason_special(self) -> &'static str {
+        self.text(
+            "Link ou item especial — visualização direta desativada por segurança.",
+            "Link or special item — direct preview disabled for safety.",
+            "Enlace o elemento especial — vista previa desactivada por seguridad.",
+        )
+    }
+
+    pub fn preview_reason_unsupported(self) -> &'static str {
+        self.text(
+            "Este formato não suporta streaming direto para preview rápido.",
+            "This format does not support direct streaming for quick preview.",
+            "Este formato no admite streaming directo para vista rápida.",
+        )
+    }
+
+    pub fn preview_reason_decode_failed(self) -> &'static str {
+        self.text(
+            "Não foi possível decodificar este arquivo para visualização.",
+            "Could not decode this file for preview.",
+            "No se pudo decodificar este archivo para visualizar.",
+        )
+    }
+
+    pub fn preview_meta_name(self) -> &'static str {
+        self.text("Nome", "Name", "Nombre")
+    }
+
+    pub fn preview_meta_uncompressed(self) -> &'static str {
+        self.text("Tamanho", "Uncompressed", "Tamaño")
+    }
+
+    pub fn preview_meta_compressed(self) -> &'static str {
+        self.text("Compactado", "Compressed", "Comprimido")
+    }
+
+    pub fn preview_meta_ratio(self) -> &'static str {
+        self.text(
+            "Taxa de compressão",
+            "Compression ratio",
+            "Tasa de compresión",
+        )
+    }
+
+    pub fn preview_meta_modified(self) -> &'static str {
+        self.text("Modificado", "Modified", "Modificado")
     }
 }
 
@@ -823,6 +966,28 @@ mod tests {
                 lang.update_available_label(),
                 lang.update_open_release_page(),
                 lang.update_check_auto(),
+                lang.update_ready_restart(),
+                lang.update_restart_now(),
+                lang.preview_button(),
+                lang.preview_tooltip(),
+                lang.preview_close_tooltip(),
+                lang.preview_empty(),
+                lang.preview_loading(),
+                lang.preview_copy_text(),
+                lang.preview_copied(),
+                lang.preview_truncated_notice(),
+                lang.preview_reason_directory(),
+                lang.preview_reason_binary(),
+                lang.preview_reason_too_large(),
+                lang.preview_reason_password(),
+                lang.preview_reason_special(),
+                lang.preview_reason_unsupported(),
+                lang.preview_reason_decode_failed(),
+                lang.preview_meta_name(),
+                lang.preview_meta_uncompressed(),
+                lang.preview_meta_compressed(),
+                lang.preview_meta_ratio(),
+                lang.preview_meta_modified(),
             ] {
                 assert!(!value.trim().is_empty());
             }

@@ -498,3 +498,503 @@ fn stress_rejects_zip_slip_corrupt_empty_and_preserves_unicode_and_cancel_cleanu
     }
     assert_eq!(fs::read_dir(&batch_dest).unwrap().count(), 12);
 }
+
+#[test]
+#[ignore = "stress"]
+fn stress_five_thousand_nested_entries() {
+    use std::time::Instant;
+
+    let engine = Engine::discover().expect("7-Zip engine must be available");
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    let root = work.path().join("pack");
+    let total_files = 5_200usize;
+    let t_gen = Instant::now();
+    for dir_idx in 0..52usize {
+        let sub = root
+            .join(format!("dir_{dir_idx:02}"))
+            .join(format!("nested_{:02}", dir_idx % 7));
+        fs::create_dir_all(&sub).unwrap();
+        for file_idx in 0..100usize {
+            let global = dir_idx * 100 + file_idx;
+            fs::write(
+                sub.join(format!("entry_{global:04}.txt")),
+                format!("payload-{global}\n"),
+            )
+            .unwrap();
+        }
+    }
+    let gen_elapsed = t_gen.elapsed();
+
+    let zip = work.path().join("stress_5200.zip");
+    let t_create = Instant::now();
+    engine
+        .create(
+            &zip,
+            std::slice::from_ref(&root),
+            CreateOptions {
+                format: FORMATS[0],
+                level: 1,
+                password: None,
+                headers: false,
+            },
+            &stop,
+        )
+        .unwrap();
+    let create_elapsed = t_create.elapsed();
+
+    let t_open = Instant::now();
+    let opened = engine.open(&zip, None, &stop).unwrap();
+    let open_elapsed = t_open.elapsed();
+    assert_eq!(opened.file_count, total_files);
+    assert!(opened.entries.len() > total_files);
+
+    let t_search = Instant::now();
+    let found = opened.filter_entries("", "entry_5199.txt");
+    assert_eq!(found.len(), 1);
+    assert!(opened.entries[found[0]].path.ends_with("entry_5199.txt"));
+
+    let mut top = opened.filter_entries("pack", "");
+    assert_eq!(top.len(), 52);
+    top.sort_by_cached_key(|id| {
+        let e = &opened.entries[*id];
+        (!e.directory, e.name().to_lowercase())
+    });
+    assert_eq!(opened.entries[top[0]].name(), "dir_00");
+    assert_eq!(opened.entries[top[51]].name(), "dir_51");
+    let search_elapsed = t_search.elapsed();
+
+    eprintln!(
+        "[stress_5200] files={} entries={} gen={:?} create={:?} open={:?} search+sort={:?}",
+        opened.file_count,
+        opened.entries.len(),
+        gen_elapsed,
+        create_elapsed,
+        open_elapsed,
+        search_elapsed
+    );
+}
+
+#[test]
+#[ignore = "stress"]
+fn stress_real_inflight_cancellation_kills_child_and_cleans_staging() {
+    use mithrilzip::archive::PROGRESS_UNKNOWN;
+    use mithrilzip::batch::extract_archive_to;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU8, Ordering},
+    };
+    use std::time::{Duration, Instant};
+
+    let engine = Engine::discover().expect("7-Zip engine must be available");
+    let work = temporary(None).unwrap();
+    let setup_stop = AtomicBool::new(false);
+
+    // Build a 48 MiB pseudo-random payload so 7z LZMA decompression runs long enough
+    // for us to cancel genuinely mid-flight while the child process is active.
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut data = vec![0u8; 48 * 1024 * 1024];
+    for chunk in data.as_chunks_mut::<8>().0 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        *chunk = state.to_le_bytes();
+    }
+    let payload_dir = work.path().join("heavy");
+    fs::create_dir_all(&payload_dir).unwrap();
+    fs::write(payload_dir.join("blob.bin"), &data).unwrap();
+    drop(data);
+
+    let archive_path = work.path().join("heavy.7z");
+    engine
+        .create(
+            &archive_path,
+            std::slice::from_ref(&payload_dir),
+            CreateOptions {
+                format: FORMATS[1],
+                level: 1,
+                password: None,
+                headers: false,
+            },
+            &setup_stop,
+        )
+        .unwrap();
+
+    let dest_root = work.path().join("dest");
+    fs::create_dir_all(&dest_root).unwrap();
+    let target_folder = dest_root.join("heavy");
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let progress = Arc::new(AtomicU8::new(PROGRESS_UNKNOWN));
+    let cancel_trigger = cancel.clone();
+    let dest_watch = dest_root.clone();
+    let progress_watch = progress.clone();
+
+    let trigger_thread = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let staged = fs::read_dir(&dest_watch)
+                .ok()
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|entry| {
+                    entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with("mithrilzip-")
+                });
+            let started = progress_watch.load(Ordering::Relaxed) != PROGRESS_UNKNOWN;
+            if staged || started {
+                // Give 7z a brief moment to be actively decompressing before aborting.
+                std::thread::sleep(Duration::from_millis(25));
+                let fired_at = Instant::now();
+                cancel_trigger.store(true, Ordering::Relaxed);
+                return Some(fired_at);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        cancel_trigger.store(true, Ordering::Relaxed);
+        None
+    });
+
+    let run_engine = engine.with_extract_progress(progress);
+    let outcome = extract_archive_to(
+        &run_engine,
+        &archive_path,
+        &target_folder,
+        false,
+        None,
+        &cancel,
+    );
+    let cancel_fired = trigger_thread.join().unwrap();
+
+    let err = outcome.expect_err("in-flight extraction should have been canceled");
+    assert!(err.canceled, "expected canceled error, got: {err}");
+    if let Some(fired_at) = cancel_fired {
+        let abort_latency = fired_at.elapsed();
+        assert!(
+            abort_latency < Duration::from_secs(2),
+            "cancellation took too long: {abort_latency:?}"
+        );
+        eprintln!("[stress_cancel] in-flight abort latency={abort_latency:?}");
+    }
+
+    // (a) Verify zero lingering or zombie 7z/7zz child processes on Linux.
+    #[cfg(target_os = "linux")]
+    {
+        let my_pid = std::process::id().to_string();
+        let mut children = Vec::new();
+        if let Ok(entries) = fs::read_dir("/proc") {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+                    continue;
+                }
+                if let Ok(status) = fs::read_to_string(entry.path().join("status")) {
+                    let ppid = status
+                        .lines()
+                        .find_map(|l| l.strip_prefix("PPid:\t"))
+                        .map(str::trim);
+                    let comm = status
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Name:\t"))
+                        .map(str::trim);
+                    if ppid == Some(my_pid.as_str()) && matches!(comm, Some("7z" | "7zz")) {
+                        children.push(format!("{:?} (pid={})", comm, name.to_string_lossy()));
+                    }
+                }
+            }
+        }
+        assert!(
+            children.is_empty(),
+            "Found lingering/zombie 7-Zip child processes: {children:?}"
+        );
+    }
+
+    // (b) Verify zero leftover mithrilzip-* staging directories.
+    let leftovers: Vec<String> = fs::read_dir(&dest_root)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "Expected clean destination root with zero staging/partial files, found: {leftovers:?}"
+    );
+    // (c) Verify destination folder was never published.
+    assert!(!target_folder.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "stress"]
+fn stress_linux_appimage_spaces_and_installer_idempotency() {
+    use std::process::Command;
+
+    let dist = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("dist");
+    let appimage = fs::read_dir(&dist)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.extension().is_some_and(|e| e == "AppImage"));
+    let tarball = fs::read_dir(&dist)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().ends_with("-linux-x64.tar.gz"));
+
+    let (Some(appimage), Some(tarball)) = (appimage, tarball) else {
+        panic!(
+            "Run ./scripts/package-linux.sh before executing stress_linux_appimage_spaces_and_installer_idempotency"
+        );
+    };
+
+    let work = temporary(None).unwrap();
+    let spaced_dir = work.path().join("teste mithril 0.8 áé");
+    let out_dir = work.path().join("out spaced");
+    let src_dir = work.path().join("src");
+    fs::create_dir_all(&spaced_dir).unwrap();
+    fs::create_dir_all(&out_dir).unwrap();
+    fs::create_dir_all(&src_dir).unwrap();
+
+    let copied_appimage = spaced_dir.join("MithrilZip.AppImage");
+    fs::copy(&appimage, &copied_appimage).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&copied_appimage, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let engine = Engine::discover().unwrap();
+    let sample = src_dir.join("nota.txt");
+    fs::write(&sample, b"ok-spaced-appimage").unwrap();
+    let sample_zip = work.path().join("Pacote Teste.zip");
+    engine
+        .create(
+            &sample_zip,
+            std::slice::from_ref(&sample),
+            CreateOptions {
+                format: FORMATS[0],
+                level: 1,
+                password: None,
+                headers: false,
+            },
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+
+    let status = Command::new(&copied_appimage)
+        .env_remove("MITHRILZIP_7ZIP")
+        .args(["--appimage-extract-and-run", "--batch-cli", "--dest"])
+        .arg(&out_dir)
+        .args(["--threads", "2", "--"])
+        .arg(&sample_zip)
+        .status()
+        .expect("spawn AppImage from spaced/accented path");
+    assert!(status.success(), "AppImage --batch-cli failed: {status}");
+    assert_eq!(
+        fs::read_to_string(out_dir.join("Pacote Teste/nota.txt")).unwrap(),
+        "ok-spaced-appimage"
+    );
+
+    // Extract tarball and verify install.sh idempotency (2x) + clean uninstall.sh.
+    let untar_dir = work.path().join("portable");
+    fs::create_dir_all(&untar_dir).unwrap();
+    let tar_ok = Command::new("tar")
+        .args(["-xzf"])
+        .arg(&tarball)
+        .arg("-C")
+        .arg(&untar_dir)
+        .status()
+        .unwrap();
+    assert!(tar_ok.success());
+    let pkg_dir = fs::read_dir(&untar_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.is_dir())
+        .expect("extracted package folder");
+
+    let fake_home = work.path().join("fake-home");
+    let xdg_data = fake_home.join(".local/share");
+    fs::create_dir_all(&fake_home).unwrap();
+    for pass in 1..=2 {
+        let st = Command::new(pkg_dir.join("install.sh"))
+            .arg("--dolphin")
+            .env("HOME", &fake_home)
+            .env("XDG_DATA_HOME", &xdg_data)
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .status()
+            .unwrap();
+        assert!(st.success(), "install.sh pass {pass} failed");
+    }
+    assert!(fake_home.join(".local/lib/mithrilzip/mithrilzip").is_file());
+    assert!(fake_home.join(".local/bin/mithrilzip").is_symlink());
+    assert!(xdg_data.join("applications/mithrilzip.desktop").is_file());
+    assert!(
+        xdg_data
+            .join("kio/servicemenus/mithrilzip-dolphin.desktop")
+            .is_file()
+    );
+
+    let un_st = Command::new(pkg_dir.join("uninstall.sh"))
+        .env("HOME", &fake_home)
+        .env("XDG_DATA_HOME", &xdg_data)
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .status()
+        .unwrap();
+    assert!(un_st.success(), "uninstall.sh failed");
+    assert!(!fake_home.join(".local/bin/mithrilzip").exists());
+    assert!(!fake_home.join(".local/lib/mithrilzip").exists());
+    assert!(!xdg_data.join("applications/mithrilzip.desktop").exists());
+    assert!(!xdg_data.join("mime/packages/mithrilzip.xml").exists());
+    assert!(
+        !xdg_data
+            .join("kio/servicemenus/mithrilzip-dolphin.desktop")
+            .exists()
+    );
+    assert!(
+        !xdg_data
+            .join("kio/servicemenus/mithrilzip-dolphin-compress.desktop")
+            .exists()
+    );
+    eprintln!(
+        "[stress_linux_pkg] AppImage={} ({} B) spaced+accents & install(2x)+uninstall OK",
+        appimage.display(),
+        fs::metadata(&appimage).unwrap().len()
+    );
+}
+
+#[test]
+fn streaming_preview_enforces_hard_byte_cap_and_kills_child_without_hanging() {
+    let engine = Engine::discover().expect("7-Zip engine must be available");
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    // Highly compressible 4 MiB payload (zip-bomb-like expansion ratio) capped at 64 KiB.
+    let payload: Vec<u8> = b"MithrilZip-Preview-Line-0123456789\n"
+        .iter()
+        .copied()
+        .cycle()
+        .take(4 * 1024 * 1024)
+        .collect();
+    let src = work.path().join("huge.log");
+    fs::write(&src, &payload).unwrap();
+
+    const CAP: usize = 64 * 1024;
+    for format in [FORMATS[0], FORMATS[1]] {
+        let arc_path = work.path().join(format!("bomb.{}", format.kind));
+        engine
+            .create(
+                &arc_path,
+                std::slice::from_ref(&src),
+                CreateOptions {
+                    format,
+                    level: 5,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+        let opened = engine.open(&arc_path, None, &stop).unwrap();
+        let id = opened
+            .entries
+            .iter()
+            .position(|e| e.name() == "huge.log")
+            .unwrap();
+        assert_eq!(opened.entries[id].size, Some(4 * 1024 * 1024));
+        if format.kind == "zip" {
+            assert!(opened.entries[id].packed_size.is_some());
+        }
+
+        let started = std::time::Instant::now();
+        let streamed = engine
+            .read_entry_bytes(&opened, id, None, CAP, &stop)
+            .unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "Bounded preview stream took too long on {}",
+            format.kind
+        );
+        assert!(streamed.truncated, "Expected truncation on {}", format.kind);
+        assert_eq!(streamed.data.len(), CAP);
+        assert_eq!(streamed.data.as_slice(), &payload[..CAP]);
+
+        // Confirm zero lingering file handles or child locks after early kill + reap.
+        fs::remove_file(&arc_path).unwrap();
+        assert!(!arc_path.exists());
+    }
+}
+
+#[test]
+fn streaming_preview_respects_password_protection_and_cancellation() {
+    let engine = Engine::discover().expect("7-Zip engine must be available");
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    let dir = work.path().join("vault");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("secret.txt"), b"top-secret-preview").unwrap();
+
+    let zip = work.path().join("vault.zip");
+    engine
+        .create(
+            &zip,
+            std::slice::from_ref(&dir),
+            CreateOptions {
+                format: FORMATS[0],
+                level: 1,
+                password: Some("mithril42"),
+                headers: false,
+            },
+            &stop,
+        )
+        .unwrap();
+    let opened = engine.open(&zip, None, &stop).unwrap();
+    let file_id = opened
+        .entries
+        .iter()
+        .position(|e| e.name() == "secret.txt")
+        .unwrap();
+    let dir_id = opened.entries.iter().position(|e| e.directory).unwrap();
+
+    // Missing password returns needs_password immediately without hanging stdin.
+    let err = engine
+        .read_entry_bytes(&opened, file_id, None, 4096, &stop)
+        .unwrap_err();
+    assert!(err.needs_password);
+
+    // Wrong password returns needs_password.
+    let err = engine
+        .read_entry_bytes(&opened, file_id, Some("wrong"), 4096, &stop)
+        .unwrap_err();
+    assert!(err.needs_password);
+
+    // Correct session password streams exact bytes.
+    let ok = engine
+        .read_entry_bytes(&opened, file_id, Some("mithril42"), 4096, &stop)
+        .unwrap();
+    assert!(!ok.truncated);
+    assert_eq!(ok.data, b"top-secret-preview");
+
+    // Pre-canceled flag aborts immediately.
+    let canceled = AtomicBool::new(true);
+    let err = engine
+        .read_entry_bytes(&opened, file_id, Some("mithril42"), 4096, &canceled)
+        .unwrap_err();
+    assert!(err.canceled);
+
+    // Directory cannot be streamed as preview bytes.
+    assert!(
+        engine
+            .read_entry_bytes(&opened, dir_id, Some("mithril42"), 4096, &stop)
+            .is_err()
+    );
+}

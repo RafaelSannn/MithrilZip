@@ -278,9 +278,10 @@ jobs:
           test -f "$smoke/out-tar/Example Archive/notes.txt"
           test -f "$smoke/out-tar/Example Archive (2)/notes.txt"
 
-          # 2. Per-user install.sh / uninstall.sh smoke test + desktop validation.
+          # 2. Per-user install.sh (idempotent 2x) / uninstall.sh smoke test + desktop validation.
           fake_home="$smoke/fake-home"
           mkdir -p "$fake_home"
+          HOME="$fake_home" XDG_DATA_HOME="$fake_home/.local/share" "$pkg_dir/install.sh" --dolphin
           HOME="$fake_home" XDG_DATA_HOME="$fake_home/.local/share" "$pkg_dir/install.sh" --dolphin
           test -L "$fake_home/.local/bin/mithrilzip"
           test -x "$fake_home/.local/lib/mithrilzip/engine/7zz"
@@ -306,12 +307,22 @@ jobs:
           test ! -e "$fake_home/.local/share/kio/servicemenus/mithrilzip-dolphin.desktop"
           test ! -e "$fake_home/.local/share/kio/servicemenus/mithrilzip-dolphin-compress.desktop"
 
-          # 3. AppImage smoke test without FUSE (--appimage-extract-and-run).
+          # 3. AppImage smoke test without FUSE (--appimage-extract-and-run), including path with spaces & accents.
           env -u MITHRILZIP_7ZIP "$appimage" --appimage-extract-and-run --batch-cli \
             --dest "$smoke/out-appimage" --threads 2 -- \
             "$smoke/Example Archive.zip" "$smoke/Example Archive.7z"
           test -f "$smoke/out-appimage/Example Archive/notes.txt"
           test -f "$smoke/out-appimage/Example Archive (2)/notes.txt"
+
+          spaced_dir="$smoke/teste mithril 0.8 áé"
+          mkdir -p "$spaced_dir" "$smoke/out-appimage-spaced"
+          cp "$appimage" "$spaced_dir/MithrilZip.AppImage"
+          chmod 0755 "$spaced_dir/MithrilZip.AppImage"
+          env -u MITHRILZIP_7ZIP "$spaced_dir/MithrilZip.AppImage" --appimage-extract-and-run --batch-cli \
+            --dest "$smoke/out-appimage-spaced" --threads 2 -- \
+            "$smoke/Example Archive.zip" "$smoke/Example Archive.7z"
+          test -f "$smoke/out-appimage-spaced/Example Archive/notes.txt"
+          test -f "$smoke/out-appimage-spaced/Example Archive (2)/notes.txt"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: linux-x64-release

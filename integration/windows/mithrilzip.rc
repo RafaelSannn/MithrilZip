@@ -1,7 +1,7 @@
 #include <winver.h>
 #include "mithrilzip-version.h"
 
-1 ICON "assets\\mithrilzip.ico"
+1 ICON MITHRILZIP_ICON_PATH
 
 1 VERSIONINFO
 FILEVERSION     MITHRILZIP_VER_NUMERIC
@@ -22,7 +22,7 @@ BEGIN
             VALUE "InternalName",     "MithrilZip\0"
             VALUE "LegalCopyright",   "Copyright (c) 2026 Rafael Santana Barroso de Souza\0"
             VALUE "OriginalFilename", "MithrilZip.exe\0"
-            VALUE "ProductName",      "MithrilZip\0"
+            VALUE "ProductName",      MITHRILZIP_PRODUCT_NAME
             VALUE "ProductVersion",   MITHRILZIP_VER_STRING
         END
     END

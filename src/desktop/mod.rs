@@ -2,6 +2,7 @@ mod archive_view;
 mod cli;
 mod compact_extract;
 mod dialogs;
+mod preview;
 mod tasks;
 
 pub(crate) use self::cli::{Destination, Launch, run_batch_cli};
@@ -10,6 +11,7 @@ pub(crate) use self::compact_extract::{run_compact_extract, run_compact_quick_cr
 use self::archive_view::RowAction;
 use self::cli::{BatchRequest, performance_preference, profile_label};
 use self::dialogs::{AssociationsDialog, Sheet, Sources};
+use self::preview::QuickPreview;
 use self::tasks::{BatchQueue, Running, Task};
 use crate::{
     chrome::{self, ButtonStyle, Icon, Surface, brand},
@@ -40,7 +42,7 @@ pub fn run(launch: Launch) -> eframe::Result {
         viewport = viewport.with_decorations(false).with_transparent(true);
     }
     if let Ok(icon) =
-        eframe::icon_data::from_png_bytes(include_bytes!("../../assets/mithrilzip.png"))
+        eframe::icon_data::from_png_bytes(include_bytes!(env!("MITHRILZIP_APP_ICON_PNG")))
     {
         viewport = viewport.with_icon(icon);
     }
@@ -91,6 +93,8 @@ struct Desktop {
     rows: Vec<usize>,
     selected: BTreeSet<usize>,
     anchor: Option<usize>,
+    scroll_to_row: Option<usize>,
+    preview: QuickPreview,
     fs_browser: FsBrowser,
     launch: Option<Launch>,
     running: Option<Running>,
@@ -126,6 +130,8 @@ impl Desktop {
             rows: Vec::new(),
             selected: BTreeSet::new(),
             anchor: None,
+            scroll_to_row: None,
+            preview: QuickPreview::new(),
             fs_browser: FsBrowser::new(),
             launch: Some(launch),
             running: None,
@@ -204,6 +210,8 @@ impl Desktop {
         self.rows.clear();
         self.selected.clear();
         self.anchor = None;
+        self.scroll_to_row = None;
+        self.preview.close();
         self.archive_drag = None;
         self.sheet = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Title("MithrilZip".into()));
@@ -228,6 +236,45 @@ impl Desktop {
         }
     }
 
+    pub(super) fn primary_selected_entry(&self) -> Option<usize> {
+        if self.selected.is_empty() {
+            return None;
+        }
+        if let Some(anchor) = self.anchor
+            && let Some(&id) = self.rows.get(anchor)
+            && self.selected.contains(&id)
+        {
+            return Some(id);
+        }
+        self.selected.iter().next().copied()
+    }
+
+    fn move_archive_selection(&mut self, delta: isize) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let current = self
+            .anchor
+            .filter(|&row| row < self.rows.len())
+            .or_else(|| {
+                self.selected
+                    .iter()
+                    .next()
+                    .and_then(|id| self.rows.iter().position(|row_id| row_id == id))
+            });
+        let next = match current {
+            Some(row) if delta < 0 => row.saturating_sub(delta.unsigned_abs()),
+            Some(row) => (row + delta as usize).min(self.rows.len() - 1),
+            None if delta < 0 => self.rows.len() - 1,
+            None => 0,
+        };
+        let id = self.rows[next];
+        self.selected.clear();
+        self.selected.insert(id);
+        self.anchor = Some(next);
+        self.scroll_to_row = Some(next);
+    }
+
     fn shortcuts(&mut self, ctx: &egui::Context) {
         use egui::Modifiers;
         let consume = |mods, key| ctx.input_mut(|input| input.consume_key(mods, key));
@@ -240,11 +287,41 @@ impl Desktop {
         if self.sheet.is_some() {
             return;
         }
-        let editing = ctx.memory(|memory| {
-            memory.has_focus(egui::Id::new("archive-filter"))
-                || memory.has_focus(egui::Id::new("fs-filter"))
-                || memory.has_focus(egui::Id::new("fs-path-edit"))
-        });
+        let editing = ctx.egui_wants_keyboard_input()
+            || ctx.memory(|memory| {
+                memory.has_focus(egui::Id::new("archive-filter"))
+                    || memory.has_focus(egui::Id::new("fs-filter"))
+                    || memory.has_focus(egui::Id::new("fs-path-edit"))
+            });
+        let label_selected = ctx
+            .plugin::<egui::text_selection::LabelSelectionState>()
+            .lock()
+            .has_selection();
+        if !editing && self.preview.is_open() && consume(Modifiers::NONE, Key::Escape) {
+            self.preview.close();
+            return;
+        }
+        if !editing && self.archive.is_some() && consume(Modifiers::NONE, Key::Space) {
+            if self.preview.is_open() {
+                self.preview.close();
+            } else if let (Some(archive), Some(entry_id)) =
+                (&self.archive, self.primary_selected_entry())
+            {
+                self.preview
+                    .open_entry(archive, entry_id, self.password.as_deref());
+            }
+            return;
+        }
+        if !editing && self.archive.is_some() && !self.rows.is_empty() {
+            if consume(Modifiers::NONE, Key::ArrowDown) {
+                self.move_archive_selection(1);
+                return;
+            }
+            if consume(Modifiers::NONE, Key::ArrowUp) {
+                self.move_archive_selection(-1);
+                return;
+            }
+        }
         if consume(Modifiers::COMMAND, Key::O) {
             self.choose_archive(ctx);
         } else if consume(Modifiers::COMMAND, Key::N) {
@@ -257,6 +334,7 @@ impl Desktop {
         } else if consume(Modifiers::COMMAND, Key::E) {
             self.row_action(ctx, RowAction::Extract);
         } else if !editing
+            && !label_selected
             && (consume(Modifiers::COMMAND, Key::C)
                 || ctx.input(|input| input.events.contains(&egui::Event::Copy)))
         {
@@ -830,6 +908,7 @@ impl eframe::App for Desktop {
         }
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.preview.close();
         self.clipboard = None;
         if let Some(running) = &self.running {
             running.stop.store(true, Ordering::Relaxed);
@@ -877,6 +956,20 @@ impl eframe::App for Desktop {
         }
         self.launch(&ctx);
         self.shortcuts(&ctx);
+        if let Some(archive) = &self.archive {
+            self.preview.sync_selection(
+                archive,
+                self.primary_selected_entry(),
+                self.password.as_deref(),
+                false,
+            );
+        }
+        self.preview.tick(
+            &ctx,
+            self.archive.as_ref(),
+            self.password.as_deref(),
+            &self.performance,
+        );
         if self.running.is_none() && self.sheet.is_none() {
             let drops = ctx.input(|input| {
                 input
@@ -948,17 +1041,34 @@ impl eframe::App for Desktop {
                 ui.add_enabled_ui(self.running.is_none(), |ui| {
                     if let Some(archive) = self.archive.clone() {
                         let card = ui.painter().add(egui::Shape::Noop);
-                        let info = egui::Panel::right("archive-info")
-                            .show_separator_line(false)
-                            .resizable(false)
-                            .exact_size(222.0)
-                            .frame(egui::Frame::new().inner_margin(15))
-                            .show_inside(ui, |ui| self.info(ui, &archive));
+                        let right_rect = if self.preview.is_open() {
+                            let max_preview = (ui.available_width() - 320.0).clamp(250.0, 560.0);
+                            let default_preview = 360.0_f32.min(max_preview);
+                            let panel = egui::Panel::right("quick-preview")
+                                .show_separator_line(false)
+                                .resizable(true)
+                                .default_size(default_preview)
+                                .min_size(250.0)
+                                .max_size(max_preview)
+                                .frame(egui::Frame::new().inner_margin(14))
+                                .show_inside(ui, |ui| {
+                                    self.preview.ui(ui, &ctx, self.lang, theme);
+                                });
+                            panel.response.rect
+                        } else {
+                            let info = egui::Panel::right("archive-info")
+                                .show_separator_line(false)
+                                .resizable(false)
+                                .exact_size(222.0)
+                                .frame(egui::Frame::new().inner_margin(15))
+                                .show_inside(ui, |ui| self.info(ui, &archive));
+                            info.response.rect
+                        };
                         ui.painter().set(
                             card,
                             chrome::surface_shape(
                                 ui.painter(),
-                                info.response.rect,
+                                right_rect,
                                 17,
                                 theme,
                                 Surface::Card,

@@ -51,8 +51,8 @@
       <p>Official Linux x64 builds bundle the static 7-Zip engine (<code>engine/7zz</code>), target Ubuntu 22.04+ (<code>glibc &gt;= 2.35</code>, OpenSSL 3), and support Wayland/X11 copy-paste, XDG Portal dark/light + accent themes, FreeDesktop Trash, NVMe/SSD detection, KDE/GTK Quick Access bookmarks, custom archive format icons, and per-user <code>xdg-mime</code> associations without <code>sudo</code>.</p>
       <div class="cards-2">
         <div class="card">
-          <h3>Universal AppImage</h3>
-          <p>Run directly on almost any x64 distro with FUSE or <code>--appimage-extract-and-run</code>. File associations and Dolphin menus configured from the AppImage automatically point to the real <code>.AppImage</code> path.</p>
+          <h3>Universal AppImage (<code>zstd</code> + atomic auto-update)</h3>
+          <p>Run directly on almost any x64 distro with FUSE or <code>--appimage-extract-and-run</code>. File associations and Dolphin menus automatically point to the real <code>.AppImage</code> path, and writable AppImages update atomically after strict SHA-256 verification.</p>
           <pre><code>chmod +x MithrilZip-*-linux-x64.AppImage
 ./MithrilZip-*-linux-x64.AppImage</code></pre>
           <div class="actions">
@@ -82,7 +82,7 @@ cd MithrilZip-*-linux-x64
         <dl class="detail">
           <dt>Compact extraction</dt><dd>Extract here, smart-extract, or extract to a named subfolder with live ETA and Cancel—without opening the full window.</dd>
           <dt>Compress &amp; batch</dt><dd>Create ZIP/7z archives directly or open the compression and batch-extraction dialogs from right-click menus.</dd>
-          <dt>Inspect &amp; verify</dt><dd>Browse archives, test integrity, or calculate and verify SHA-256 digests.</dd>
+          <dt>Quick Preview &amp; verify</dt><dd>Press <code>Space</code> inside any archive to preview text, code, logs, or images without extracting to disk, test integrity, or verify SHA-256 digests.</dd>
         </dl>
       </div>
     </section>
@@ -102,6 +102,7 @@ cd MithrilZip-*-linux-x64
     <a href="https://github.com/RafaelSannn/MithrilZip/releases">Releases &amp; checksums</a>
     <a href="https://www.7-zip.org/">7-Zip engine</a>
     <a href="https://github.com/M2Team/NanaZip">NanaZip reference</a>
+    <a href="https://ko-fi.com/rafaelsannn">Support on Ko-fi</a>
   </footer>
 </body>
 </html>

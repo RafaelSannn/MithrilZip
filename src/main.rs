@@ -6,6 +6,8 @@ mod clipboard;
 mod desktop;
 mod fs_browser;
 mod i18n;
+#[cfg(test)]
+mod overlay_spec;
 #[cfg(windows)]
 mod paste_progress;
 mod platform;

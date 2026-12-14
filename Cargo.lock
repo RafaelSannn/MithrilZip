@@ -1480,6 +1480,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1720,12 +1722,13 @@ dependencies = [
 
 [[package]]
 name = "mithrilzip"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "clipboard-win",
  "eframe",
  "egui-phosphor",
  "embed-resource",
+ "image",
  "raw-window-handle",
  "rfd",
  "rustix 1.1.6",

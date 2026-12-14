@@ -51,8 +51,8 @@
       <p>Las compilaciones oficiales de Linux x64 incluyen el motor 7-Zip estático (<code>engine/7zz</code>), se compilan en Ubuntu 22.04 (<code>glibc &gt;= 2.35</code>, OpenSSL 3) e integran portapapeles Wayland/X11, tema del portal XDG, papelera FreeDesktop, detección SSD/NVMe, marcadores de KDE/GTK en Acceso rápido, 24 iconos MIME por formato y asociaciones <code>xdg-mime</code> sin <code>sudo</code>.</p>
       <div class="cards-2">
         <div class="card">
-          <h3>AppImage universal</h3>
-          <p>Ejecútalo directamente con FUSE o <code>--appimage-extract-and-run</code>. Las asociaciones y menús de Dolphin configurados desde el AppImage conservan la ruta real del archivo <code>.AppImage</code>.</p>
+          <h3>AppImage universal (<code>zstd</code> + auto-update atómico)</h3>
+          <p>Ejecútalo directamente con FUSE o <code>--appimage-extract-and-run</code>. Las asociaciones y menús de Dolphin conservan la ruta real del <code>.AppImage</code>, y los AppImage con permisos de escritura se actualizan de forma atómica tras validar SHA-256.</p>
           <pre><code>chmod +x MithrilZip-*-linux-x64.AppImage
 ./MithrilZip-*-linux-x64.AppImage</code></pre>
           <div class="actions">
@@ -82,7 +82,7 @@ cd MithrilZip-*-linux-x64
         <dl class="detail">
           <dt>Extracción silenciosa</dt><dd>Progreso en vivo, tiempo estimado y botón Cancelar sin abrir la ventana principal.</dd>
           <dt>Comprimir y lotes</dt><dd>Crea archivos ZIP/7z o abre los diálogos de compresión y extracción por lotes desde el menú contextual.</dd>
-          <dt>Verificar</dt><dd>Comprueba la integridad de archivos y calcula o valida sumas SHA-256.</dd>
+          <dt>Vista rápida y verificación</dt><dd>Pulsa <code>Space</code> dentro de un archivo para previsualizar texto, código, registros o imágenes sin extraer al disco, probar integridad o validar SHA-256.</dd>
         </dl>
       </div>
     </section>
@@ -102,6 +102,7 @@ cd MithrilZip-*-linux-x64
     <a href="https://github.com/RafaelSannn/MithrilZip/releases">Lanzamientos y checksums</a>
     <a href="https://www.7-zip.org/">Motor 7-Zip</a>
     <a href="https://github.com/M2Team/NanaZip">Referencia NanaZip</a>
+    <a href="https://ko-fi.com/rafaelsannn">Apoyar en Ko-fi</a>
   </footer>
 </body>
 </html>

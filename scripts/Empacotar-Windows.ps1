@@ -44,7 +44,29 @@ try {
         & $signer verify /pa /tw $application
         if ($LASTEXITCODE -ne 0) { throw 'Signature verification failed for MithrilZip.exe.' }
     }
-    Copy-Item -LiteralPath 'assets\mithrilzip.ico', 'assets\mithrilzip-rar.ico', 'README.md' -Destination $package -Force
+    $overlayDir = $env:MITHRILZIP_OVERLAY_DIR
+    $appDisplayName = 'MithrilZip'
+    $setupBaseName = 'MithrilZip-Setup-win-x64'
+    $setupIcon = $null
+    $appIcoSource = 'assets\mithrilzip.ico'
+    if ($overlayDir) {
+        $editionToml = Join-Path $overlayDir 'edition.toml'
+        if (Test-Path -LiteralPath $editionToml -PathType Leaf) {
+            $nameMatch = Select-String -LiteralPath $editionToml -Pattern '^\s*product_name\s*=\s*"([^"]+)"' | Select-Object -First 1
+            if ($nameMatch) {
+                $appDisplayName = $nameMatch.Matches[0].Groups[1].Value
+                $slug = ($appDisplayName -replace '\s+', '-' -replace '[^A-Za-z0-9._-]', '')
+                if ($slug) { $setupBaseName = "$slug-Setup-win-x64" }
+            }
+        }
+        $overlayIco = Join-Path $overlayDir 'assets\mithrilzip.ico'
+        if (Test-Path -LiteralPath $overlayIco -PathType Leaf) {
+            $appIcoSource = (Resolve-Path -LiteralPath $overlayIco).Path
+            $setupIcon = $appIcoSource
+        }
+    }
+    Copy-Item -LiteralPath $appIcoSource -Destination (Join-Path $package 'mithrilzip.ico') -Force
+    Copy-Item -LiteralPath 'assets\mithrilzip-rar.ico', 'README.md' -Destination $package -Force
     & (Join-Path $PSScriptRoot 'New-ArchiveIcons.ps1') -Package $package
     foreach ($file in '7z.exe', '7z.dll', 'License.txt', '7z2606-src.7z', 'DOC\copying.txt') {
         Copy-Item -LiteralPath (Join-Path '.tools\7zip' $file) -Destination $engine -Force
@@ -61,7 +83,8 @@ try {
     $registryData = Join-Path $output 'explorer-entries.iss'
     $registryLines = @(& (Join-Path $PSScriptRoot 'Menu-Explorer.ps1') -Action InstallerEntries)
     [IO.File]::WriteAllLines($registryData, [string[]]$registryLines, [Text.UTF8Encoding]::new($true))
-    $setupArguments = @("/DAppVersion=$version", "/DPayload=$payload", "/DRegistryData=$registryData", "/O$output", '/Q')
+    $setupArguments = @("/DAppVersion=$version", "/DPayload=$payload", "/DRegistryData=$registryData", "/DAppDisplayName=$appDisplayName", "/DSetupBaseName=$setupBaseName", "/O$output", '/Q')
+    if ($setupIcon) { $setupArguments += "/DSetupIcon=$setupIcon" }
     if ($SigningThumbprint) {
         $escapedSigner = $signer.Replace('$', '$$')
         $escapedTimestamp = $TimestampUrl.AbsoluteUri.Replace('$', '$$')
@@ -71,7 +94,7 @@ try {
     & $compiler @setupArguments 'integration\windows\MithrilZip.iss'
     if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
 
-    $files = Get-Item -LiteralPath 'dist\MithrilZip-Setup-win-x64.exe'
+    $files = Get-Item -LiteralPath (Join-Path 'dist' "$setupBaseName.exe")
     if ($SigningThumbprint) {
         & $signer verify /pa /tw $files.FullName
         if ($LASTEXITCODE -ne 0) { throw 'Signature verification failed for the installer.' }

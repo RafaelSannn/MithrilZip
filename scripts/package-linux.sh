@@ -56,12 +56,29 @@ WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 ICONS_DIR="$WORK_DIR/icons"
-python3 "$SCRIPT_DIR/generate-archive-icons-linux.py" "$PROJECT_ROOT/assets" "$ICONS_DIR"
+ASSETS_SRC="$PROJECT_ROOT/assets"
+PRODUCT_NAME="MithrilZip"
+if [[ -n "${MITHRILZIP_OVERLAY_DIR:-}" ]]; then
+    if [[ -f "$MITHRILZIP_OVERLAY_DIR/edition.toml" ]]; then
+        overlay_name="$(grep -m1 '^product_name[[:space:]]*=' "$MITHRILZIP_OVERLAY_DIR/edition.toml" | sed -E 's/^[^=]*=[[:space:]]*"([^"]+)".*/\1/' || true)"
+        if [[ -n "$overlay_name" ]]; then
+            PRODUCT_NAME="$(printf '%s' "$overlay_name" | tr ' ' '-' | tr -cd 'A-Za-z0-9._-')"
+            PRODUCT_NAME="${PRODUCT_NAME:-MithrilZip}"
+        fi
+    fi
+    if [[ -d "$MITHRILZIP_OVERLAY_DIR/assets" ]]; then
+        ASSETS_SRC="$WORK_DIR/merged-assets"
+        mkdir -p "$ASSETS_SRC"
+        cp -R "$PROJECT_ROOT/assets/." "$ASSETS_SRC/"
+        cp -R "$MITHRILZIP_OVERLAY_DIR/assets/." "$ASSETS_SRC/"
+    fi
+fi
+python3 "$SCRIPT_DIR/generate-archive-icons-linux.py" "$ASSETS_SRC" "$ICONS_DIR"
 
 # ------------------------------------------------------------------------------
-# 1. Portable tarball (MithrilZip-<version>-linux-x64.tar.gz)
+# 1. Portable tarball (<ProductName>-<version>-linux-x64.tar.gz)
 # ------------------------------------------------------------------------------
-PKG_NAME="MithrilZip-${VERSION}-linux-x64"
+PKG_NAME="${PRODUCT_NAME}-${VERSION}-linux-x64"
 STAGE_DIR="$WORK_DIR/$PKG_NAME"
 mkdir -p "$STAGE_DIR/engine"
 
@@ -71,7 +88,7 @@ install -m 0644 "$SEVENZIP_LICENSE" "$STAGE_DIR/engine/License.txt"
 install -m 0644 "$PROJECT_ROOT/integration/linux/mithrilzip.desktop" "$STAGE_DIR/mithrilzip.desktop"
 install -m 0644 "$PROJECT_ROOT/integration/linux/mithrilzip-dolphin.desktop" "$STAGE_DIR/mithrilzip-dolphin.desktop"
 install -m 0644 "$PROJECT_ROOT/integration/linux/mithrilzip-dolphin-compress.desktop" "$STAGE_DIR/mithrilzip-dolphin-compress.desktop"
-install -m 0644 "$PROJECT_ROOT/assets/mithrilzip.png" "$STAGE_DIR/mithrilzip.png"
+install -m 0644 "$ASSETS_SRC/mithrilzip.png" "$STAGE_DIR/mithrilzip.png"
 install -m 0644 "$ICONS_DIR/mithrilzip-mime.xml" "$STAGE_DIR/mithrilzip-mime.xml"
 cp -R "$ICONS_DIR/apps" "$ICONS_DIR/mimetypes" "$STAGE_DIR/"
 install -m 0644 "$PROJECT_ROOT/LICENSE" "$STAGE_DIR/LICENSE"
@@ -333,8 +350,8 @@ install -m 0644 "$PROJECT_ROOT/integration/linux/mithrilzip.desktop" "$APPDIR/mi
 install -m 0644 "$ICONS_DIR/apps/48x48/mithrilzip.png" "$APPDIR/usr/share/icons/hicolor/48x48/apps/mithrilzip.png"
 install -m 0644 "$ICONS_DIR/apps/128x128/mithrilzip.png" "$APPDIR/usr/share/icons/hicolor/128x128/apps/mithrilzip.png"
 install -m 0644 "$ICONS_DIR/apps/256x256/mithrilzip.png" "$APPDIR/usr/share/icons/hicolor/256x256/apps/mithrilzip.png"
-install -m 0644 "$PROJECT_ROOT/assets/mithrilzip.png" "$APPDIR/mithrilzip.png"
-install -m 0644 "$PROJECT_ROOT/assets/mithrilzip.png" "$APPDIR/.DirIcon"
+install -m 0644 "$ASSETS_SRC/mithrilzip.png" "$APPDIR/mithrilzip.png"
+install -m 0644 "$ASSETS_SRC/mithrilzip.png" "$APPDIR/.DirIcon"
 
 cat > "$APPDIR/AppRun" <<'EOF'
 #!/usr/bin/env bash
@@ -346,7 +363,11 @@ chmod 0755 "$APPDIR/AppRun"
 
 APPIMAGE_OUT="$DIST_DIR/${PKG_NAME}.AppImage"
 rm -f "$APPIMAGE_OUT"
-ARCH=x86_64 "$APPIMAGETOOL_PATH" --appimage-extract-and-run --no-appstream "$APPDIR" "$APPIMAGE_OUT"
+if ! ARCH=x86_64 "$APPIMAGETOOL_PATH" --appimage-extract-and-run --no-appstream --comp zstd "$APPDIR" "$APPIMAGE_OUT"; then
+    echo "WARNING: appimagetool --comp zstd failed; retrying with default compression." >&2
+    rm -f "$APPIMAGE_OUT"
+    ARCH=x86_64 "$APPIMAGETOOL_PATH" --appimage-extract-and-run --no-appstream "$APPDIR" "$APPIMAGE_OUT"
+fi
 chmod 0755 "$APPIMAGE_OUT"
 echo "Created AppImage: $APPIMAGE_OUT"
 
