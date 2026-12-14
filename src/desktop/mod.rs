@@ -5,7 +5,7 @@ mod dialogs;
 mod preview;
 mod tasks;
 
-pub(crate) use self::cli::{Destination, Launch, run_batch_cli};
+pub(crate) use self::cli::{Destination, Launch, parse_cli_info, run_batch_cli, run_cli_info};
 pub(crate) use self::compact_extract::{run_compact_extract, run_compact_quick_create};
 
 use self::archive_view::RowAction;
