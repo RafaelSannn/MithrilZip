@@ -30,11 +30,13 @@ Na 0.4.0, arraste vários arquivos compactados ou clique em **Extrair em lote**.
 | --- | --- |
 | Abrir um arquivo compactado | **Abrir arquivo** no topo, `Ctrl+O` ou arraste um pacote para a janela. |
 | Navegar | Clique duas vezes em uma pasta. Use a seta ou `Alt+↑` para subir. Filtre na caixa acima da lista. |
-| Quick Preview / Espiar | Selecione um arquivo dentro do pacote e aperte `Space` (ou clique em **Espiar**) para visualizar texto, código, logs, imagens (`.png`, `.jpg`, `.bmp`, `.ico`) ou metadados sem extrair para o disco. Navegue com `↑` / `↓` e feche com `Space` ou `Esc`. |
-| Colar no Explorer | Selecione um arquivo ou pasta na lista. Use **Copiar** ou `Ctrl+C`. Mantenha o MithrilZip aberto e pressione `Ctrl+V` na pasta de destino. |
-| Extrair | Use **Extrair tudo** ou **Extrair seleção** (`Ctrl+E`) na barra de ações. **Abrir pasta** aparece depois da extração. |
+| Quick Preview e Inspetor | Selecione um arquivo dentro do pacote e aperte `Space` ou `Ctrl+P` (ou clique em **Espiar**) para visualizar texto, código, logs, imagens (`.png`, `.jpg`, `.bmp`, `.ico`) ou metadados contextuais do item/pasta sem extrair para o disco. Navegue com `↑` / `↓` e feche com `Space` ou `Esc`. |
+| Colar no Explorer / interno | Selecione itens e use **Copiar** (`Ctrl+C`) ou **Recortar** (`Ctrl+X`). Pressione `Ctrl+V` no Explorer/Dolphin para colar fora, ou dentro do pacote para mover/duplicar ou adicionar arquivos copiados do sistema. |
+| Extrair | Use o menu **Extrair** (**Extrair inteligente**, **Extrair aqui**, **Extrair para…**, **Extrair seleção** `Ctrl+E`). **Abrir pasta** aparece depois da extração. |
 | Compactar | **Criar arquivo** ou `Ctrl+N`. Escolha arquivos e pastas, formato, nível de compressão e destino. |
-| Adicionar e excluir | **Adicionar à raiz** e **Excluir** na barra de ações. Disponível para ZIP, 7z e TAR comuns. |
+| Manipular ZIP, 7z, TAR ou WIM | Botão direito dentro do pacote para **Renomear…** (`F2`), **Remover** (`Del`), **Recortar / Copiar / Colar**, **Adicionar arquivos / pasta…** (`Alt+A`) na subpasta aberta, **Abrir em app externo** e **Abrir com…**. Formatos somente-leitura (`.rar`, `.iso`, volumes divididos) desabilitam ações de escrita com dica explicativa. |
+| Colunas técnicas e Comentário | Clique no botão **Colunas** ou com o botão direito no cabeçalho da lista para exibir **Comprimido**, **Taxa %**, **CRC**, **Método** e **Modo**. Pacotes com comentário de cabeçalho exibem um painel recolhível **Comentário** no rodapé. |
+| CLI (`--version` / `--help`) | Execute `mithrilzip --version` (`-V`) ou `mithrilzip --help` (`-h`) sem abrir a interface gráfica. |
 | Testar integridade | **Testar integridade** na barra de ações ou no menu do Explorer. |
 | Abrir um item | Clique duas vezes no item ou use **Abrir item** no menu da lista. |
 | Idioma | Seletor no topo com português do Brasil, inglês e espanhol. |

@@ -12,13 +12,20 @@ On Windows, download and run the Windows x64 Setup, then open **MithrilZip** fro
 | --- | --- |
 | `Ctrl+O` | Open an archive. |
 | `Ctrl+N` | Create an archive. |
-| `Ctrl+C` | Copy the selection. Keep MithrilZip open and press `Ctrl+V` in File Explorer or your Linux file manager (`wl-copy` / `xclip` / `xsel`) to paste. On Windows, a progress window offers **Cancel** during longer extractions. |
-| `Ctrl+E` | Extract the selection to a folder you choose. |
-| `Space` | Toggle the **Quick Preview** side panel for the selected archive entry (text, code, logs, `.png`/`.jpg`/`.bmp`/`.ico` images, or metadata card without writing temp files). |
+| `Ctrl+F` | Focus the in-archive recursive search filter. |
+| `Ctrl+X` | Cut selected entries inside an editable archive (`.zip`, `.7z`, `.tar`, `.wim`) to move them to another subfolder. |
+| `Ctrl+C` | Copy selected entries for internal duplication (`Ctrl+V` inside the archive) and OS paste in File Explorer or your Linux file manager (`wl-copy` / `xclip` / `xsel`). |
+| `Ctrl+V` | Paste cut/copied entries into the current archive subfolder, or add files/folders copied from Explorer/Dolphin. |
+| `Ctrl+E` | Extract the selection to a folder you choose (also available from the **Extract** toolbar dropdown and right-click submenu). |
+| `F2` | Rename the selected file or folder directly inside an editable archive. |
+| `Alt+A` | Add files directly into the currently open subfolder inside an editable archive. |
+| `Space` / `Ctrl+P` | Toggle the **Quick Preview** side panel for the selected archive entry (text, code, logs, `.png`/`.jpg`/`.bmp`/`.ico` images, or contextual metadata without writing temp files). |
 | `↑` / `↓` | Move selection across entries (live-updates Quick Preview with debounce). |
 | `Esc` | Close the Quick Preview panel (or cancel an active task). |
 | `Alt+↑` | Browse to the parent folder in the archive. |
 | `Delete` | Remove selected entries from an editable archive after confirmation. |
+
+Right-click any entry (or empty area) inside an open archive for the full context menu (**Preview**, **Open in External Application**, **Open With…**, **Rename…**, **Remove from Archive**, **Extract**, **Cut / Copy / Paste**, **Add Files / Folder…**). Read-only formats (`.rar`, `.iso`, `.cab`, `.rpm`, `.deb`, `.dmg`, compressed `.tar.*`, and multi-volume archives) keep write actions visible but disabled with an explanatory tooltip. Click the **Columns** button (or right-click the table header) to toggle optional technical columns (**Compressed**, **Rate %**, **CRC**, **Method**, **Mode**). Archives that contain a header comment automatically show a collapsible **Comment** panel at the bottom. Run `mithrilzip --version` (`-V`) or `mithrilzip --help` (`-h`) from the command line without launching the GUI.
 
 ## Customize MithrilZip
 
