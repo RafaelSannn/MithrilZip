@@ -195,7 +195,7 @@ pub(super) fn render_batch_report_sheet(
                         } else {
                             ui.visuals().error_fg_color
                         };
-                        ui.colored_label(color, error.to_string());
+                        ui.colored_label(color, lang.format_archive_error(error));
                     }
                 }
                 ui.add_space(5.0);

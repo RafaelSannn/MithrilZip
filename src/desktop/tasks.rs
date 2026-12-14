@@ -814,24 +814,36 @@ impl Desktop {
                     self.comment_expanded = true;
                 }
                 self.internal_clipboard = None;
+                let redirected_name = archive
+                    .redirected_from
+                    .as_ref()
+                    .map(|_| file_name(&archive.path));
                 self.archive = Some(Arc::new(archive));
                 self.password = password;
                 self.navigate(folder);
                 self.status = match task {
-                    Task::Create { .. } => {
-                        self.text("Arquivo criado", "Archive created", "Archivo creado")
-                    }
-                    Task::Rename { .. } => self.lang.status_renamed(),
-                    Task::MoveEntries { .. } => self.lang.status_moved(),
-                    Task::CopyEntries { .. } => self.lang.status_duplicated(),
-                    Task::Add { .. } | Task::Delete { .. } => self.text(
-                        "Arquivo atualizado",
-                        "Archive updated",
-                        "Archivo actualizado",
-                    ),
-                    _ => self.text("Arquivo aberto", "Archive opened", "Archivo abierto"),
-                }
-                .into();
+                    Task::Create { .. } => self
+                        .text("Arquivo criado", "Archive created", "Archivo creado")
+                        .into(),
+                    Task::Rename { .. } => self.lang.status_renamed().into(),
+                    Task::MoveEntries { .. } => self.lang.status_moved().into(),
+                    Task::CopyEntries { .. } => self.lang.status_duplicated().into(),
+                    Task::Add { .. } | Task::Delete { .. } => self
+                        .text(
+                            "Arquivo atualizado",
+                            "Archive updated",
+                            "Archivo actualizado",
+                        )
+                        .into(),
+                    _ => match redirected_name {
+                        Some(primary_name) => {
+                            self.lang.status_opened_from_volume_one(&primary_name)
+                        }
+                        None => self
+                            .text("Arquivo aberto", "Archive opened", "Archivo abierto")
+                            .into(),
+                    },
+                };
                 if let Task::Open { after, test, .. } = task {
                     if let Some(mode) = after {
                         self.extract(ctx, false, mode);
@@ -1042,7 +1054,7 @@ impl Desktop {
                 "No se pudo completar la operación",
             )
             .into();
-        self.sheet = Some(Sheet::Error(error.to_string()));
+        self.sheet = Some(Sheet::Error(self.lang.format_archive_error(&error)));
     }
 
     pub(super) fn extract(&mut self, ctx: &egui::Context, selection: bool, mode: Destination) {

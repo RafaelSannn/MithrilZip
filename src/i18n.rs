@@ -1002,6 +1002,68 @@ impl Lang {
             "Elementos pegados en el archivo",
         )
     }
+
+    pub fn status_opened_from_volume_one(self, primary_name: &str) -> String {
+        match self {
+            Lang::Pt => format!("Aberto a partir do volume 1 ({primary_name})"),
+            Lang::En => format!("Opened from volume 1 ({primary_name})"),
+            Lang::Es => format!("Abierto desde el volumen 1 ({primary_name})"),
+        }
+    }
+
+    pub fn format_archive_error(self, error: &mithrilzip::archive::Error) -> String {
+        use mithrilzip::archive::ErrorKind;
+
+        let tech_label = self.text("Detalhe técnico:", "Technical detail:", "Detalle técnico:");
+        let with_detail = |friendly: &str| {
+            let detail = error.detail.trim();
+            if detail.is_empty() {
+                friendly.to_owned()
+            } else {
+                format!("{friendly}\n\n{tech_label} {detail}")
+            }
+        };
+
+        match &error.kind {
+            ErrorKind::MissingPrimaryVolume { expected_name } => match self {
+                Lang::Pt => format!(
+                    "Este arquivo é um volume secundário, mas o volume 1 ({expected_name}) não foi encontrado na mesma pasta.\n\nMantenha todas as partes na mesma pasta e abra o volume 1."
+                ),
+                Lang::En => format!(
+                    "This file is a secondary volume, but volume 1 ({expected_name}) was not found in the same folder.\n\nKeep all parts in the same folder and open volume 1."
+                ),
+                Lang::Es => format!(
+                    "Este archivo es un volumen secundario, pero no se encontró el volumen 1 ({expected_name}) en la misma carpeta.\n\nMantén todas las partes en la misma carpeta y abre el volumen 1."
+                ),
+            },
+            ErrorKind::HeadersError => with_detail(self.text(
+                "O cabeçalho do arquivo está corrompido ou incompleto (ou falta uma parte de um arquivo dividido).",
+                "The archive header is corrupted or incomplete (or a part of a split archive is missing).",
+                "La cabecera del archivo está dañada o incompleta (o falta una parte de un archivo dividido).",
+            )),
+            ErrorKind::UnexpectedEndOfArchive => with_detail(self.text(
+                "Fim inesperado do arquivo. O download pode estar incompleto ou o arquivo foi truncado.",
+                "Unexpected end of archive. The download may be incomplete or the file is truncated.",
+                "Fin inesperado del archivo. La descarga puede estar incompleta o el archivo está truncado.",
+            )),
+            ErrorKind::CannotOpenAsArchive => with_detail(self.text(
+                "Não foi possível abrir este item como um arquivo compactado válido.",
+                "Could not open this file as a valid archive.",
+                "No se pudo abrir este elemento como un archivo comprimido válido.",
+            )),
+            ErrorKind::MissingVolume => with_detail(self.text(
+                "Falta um ou mais volumes deste arquivo dividido na mesma pasta.",
+                "One or more volumes of this split archive are missing from the folder.",
+                "Falta uno o más volúmenes de este archivo dividido en la misma carpeta.",
+            )),
+            ErrorKind::WrongPassword => with_detail(self.text(
+                "Senha incorreta para este arquivo compactado.",
+                "Incorrect password for this archive.",
+                "Contraseña incorrecta para este archivo comprimido.",
+            )),
+            ErrorKind::Generic => error.to_string(),
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -1217,6 +1279,39 @@ mod tests {
                 lang.status_duplicated(),
             ] {
                 assert!(!value.trim().is_empty());
+            }
+            assert!(
+                lang.status_opened_from_volume_one("game.part1.rar")
+                    .contains("game.part1.rar")
+            );
+            let missing_err = mithrilzip::archive::Error {
+                detail: String::new(),
+                needs_password: false,
+                canceled: false,
+                kind: mithrilzip::archive::ErrorKind::MissingPrimaryVolume {
+                    expected_name: "game.part1.rar".to_owned(),
+                },
+            };
+            assert!(
+                lang.format_archive_error(&missing_err)
+                    .contains("game.part1.rar")
+            );
+            for kind in [
+                mithrilzip::archive::ErrorKind::HeadersError,
+                mithrilzip::archive::ErrorKind::UnexpectedEndOfArchive,
+                mithrilzip::archive::ErrorKind::CannotOpenAsArchive,
+                mithrilzip::archive::ErrorKind::MissingVolume,
+                mithrilzip::archive::ErrorKind::WrongPassword,
+            ] {
+                let err = mithrilzip::archive::Error {
+                    detail: "Headers Error".to_owned(),
+                    needs_password: false,
+                    canceled: false,
+                    kind,
+                };
+                let formatted = lang.format_archive_error(&err);
+                assert!(formatted.contains("Headers Error"));
+                assert!(formatted.lines().count() >= 3);
             }
         }
     }

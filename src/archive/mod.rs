@@ -3,11 +3,13 @@ mod listing;
 mod preview;
 
 pub(crate) use self::exec::supports_extract_threads;
-pub use self::exec::{move_new, read_zone_identifier, write_zone_identifier};
+pub use self::exec::{
+    extract_7z_error_summary, move_new, read_zone_identifier, write_zone_identifier,
+};
 pub use self::listing::valid_name;
 pub use self::preview::PreviewBytes;
 
-use self::exec::{replace, validate_password, zip_password};
+use self::exec::{classify_7z_error, replace, validate_password, zip_password};
 use self::listing::{
     Listing, arg, disk_key, flag, index, inputs, is_regular, is_tar_stream, safe_path, stream,
     verify, write_list,
@@ -27,11 +29,23 @@ use std::{
 };
 use tempfile::{Builder, TempDir};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ErrorKind {
+    Generic,
+    MissingPrimaryVolume { expected_name: String },
+    HeadersError,
+    UnexpectedEndOfArchive,
+    CannotOpenAsArchive,
+    MissingVolume,
+    WrongPassword,
+}
+
 #[derive(Debug)]
 pub struct Error {
     pub detail: String,
     pub needs_password: bool,
     pub canceled: bool,
+    pub kind: ErrorKind,
 }
 
 impl Error {
@@ -40,13 +54,39 @@ impl Error {
             detail: detail.into(),
             needs_password: false,
             canceled: false,
+            kind: ErrorKind::Generic,
         }
     }
+
+    pub(crate) fn from_7z_output(stdout: &str, stderr: &str) -> Self {
+        let summary = extract_7z_error_summary(stdout, stderr);
+        let kind = classify_7z_error(&summary);
+        Self {
+            detail: summary,
+            needs_password: false,
+            canceled: false,
+            kind,
+        }
+    }
+
+    pub(crate) fn missing_primary_volume(expected_name: String) -> Self {
+        let detail = format!(
+            "Missing volume 1 ({expected_name}). Keep all parts in the same folder and open volume 1."
+        );
+        Self {
+            detail,
+            needs_password: false,
+            canceled: false,
+            kind: ErrorKind::MissingPrimaryVolume { expected_name },
+        }
+    }
+
     fn password() -> Self {
         Self {
             detail: String::new(),
             needs_password: true,
             canceled: false,
+            kind: ErrorKind::WrongPassword,
         }
     }
 }
@@ -77,6 +117,7 @@ pub fn check(cancel: &AtomicBool) -> Result<()> {
             detail: String::new(),
             needs_password: false,
             canceled: true,
+            kind: ErrorKind::Generic,
         });
     }
     Ok(())
@@ -101,6 +142,151 @@ pub enum ReadOnlyReason {
 pub struct WriteCapabilities {
     pub editable: bool,
     pub reason: Option<ReadOnlyReason>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VolumeResolution {
+    /// Already volume 1 or a single-volume archive.
+    Primary(PathBuf),
+    /// Secondary volume redirected to an existing volume 1 in the same folder.
+    Redirected {
+        requested: PathBuf,
+        primary: PathBuf,
+    },
+    /// Secondary volume whose primary volume 1 does not exist in the same folder.
+    MissingPrimary {
+        requested: PathBuf,
+        expected_name: String,
+    },
+}
+
+/// Detects common secondary multi-volume archive names (`.partN.rar`, `.002`+, `.r00`+, `.z01`+)
+/// and resolves them to volume 1 in the same directory when present.
+pub fn resolve_primary_volume(path: &Path) -> VolumeResolution {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return VolumeResolution::Primary(path.to_path_buf());
+    };
+    let lower = name.to_ascii_lowercase();
+    let mut candidates: Vec<String> = Vec::new();
+
+    // 1. `.partN.rar` (case-insensitive, with or without leading zeros).
+    if lower.ends_with(".rar") && name.len() > 4 {
+        let ext_orig = &name[name.len() - 4..];
+        let stem = &name[..name.len() - 4];
+        let stem_lower = &lower[..lower.len() - 4];
+        if let Some((prefix_lower, num_str)) = stem_lower.rsplit_once(".part")
+            && !num_str.is_empty()
+            && num_str.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(num) = num_str.parse::<u64>()
+        {
+            if num <= 1 {
+                return VolumeResolution::Primary(path.to_path_buf());
+            }
+            let prefix_with_part = &stem[..prefix_lower.len() + 5];
+            let width = num_str.len();
+            candidates.push(format!("{prefix_with_part}{:0width$}{ext_orig}", 1));
+            if width > 1 {
+                candidates.push(format!("{prefix_with_part}1{ext_orig}"));
+            }
+        }
+    }
+
+    // 2. `.002`, `.003`, ... -> `.001` (e.g. `.7z.002`, `.zip.002`).
+    if candidates.is_empty()
+        && let Some((stem, ext)) = name.rsplit_once('.')
+        && ext.len() == 3
+        && ext.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(num) = ext.parse::<u64>()
+    {
+        if num <= 1 {
+            return VolumeResolution::Primary(path.to_path_buf());
+        }
+        candidates.push(format!("{stem}.001"));
+    }
+
+    // 3. `.r00`, `.r01`, ... -> `.rar` (legacy RAR volumes).
+    if candidates.is_empty()
+        && let Some((stem, ext)) = name.rsplit_once('.')
+        && ext.len() == 3
+        && ext.as_bytes()[0].eq_ignore_ascii_case(&b'r')
+        && ext.as_bytes()[1..].iter().all(u8::is_ascii_digit)
+    {
+        if ext.as_bytes()[0].is_ascii_uppercase() {
+            candidates.push(format!("{stem}.RAR"));
+            candidates.push(format!("{stem}.rar"));
+        } else {
+            candidates.push(format!("{stem}.rar"));
+            candidates.push(format!("{stem}.RAR"));
+        }
+    }
+
+    // 4. `.z01`, `.z02`, ... -> `.zip` (split ZIP volumes).
+    if candidates.is_empty()
+        && let Some((stem, ext)) = name.rsplit_once('.')
+        && ext.len() == 3
+        && ext.as_bytes()[0].eq_ignore_ascii_case(&b'z')
+        && ext.as_bytes()[1..].iter().all(u8::is_ascii_digit)
+    {
+        if ext.as_bytes()[0].is_ascii_uppercase() {
+            candidates.push(format!("{stem}.ZIP"));
+            candidates.push(format!("{stem}.zip"));
+        } else {
+            candidates.push(format!("{stem}.zip"));
+            candidates.push(format!("{stem}.ZIP"));
+        }
+    }
+
+    let Some(expected_name) = candidates.first().cloned() else {
+        return VolumeResolution::Primary(path.to_path_buf());
+    };
+
+    let parent_opt = path.parent().filter(|p| !p.as_os_str().is_empty());
+    let search_dir = parent_opt.unwrap_or_else(|| Path::new("."));
+
+    // Exact match first (O(1)).
+    for candidate in &candidates {
+        let full = match parent_opt {
+            Some(dir) => dir.join(candidate),
+            None => PathBuf::from(candidate),
+        };
+        if full.is_file() {
+            return VolumeResolution::Redirected {
+                requested: path.to_path_buf(),
+                primary: full,
+            };
+        }
+    }
+
+    // Case-insensitive directory fallback (helps on Linux when part2.RAR pairs with part1.rar).
+    if let Ok(entries) = fs::read_dir(search_dir) {
+        let mut dir_names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        dir_names.sort();
+        for candidate in &candidates {
+            if let Some(matched) = dir_names
+                .iter()
+                .find(|entry_name| entry_name.eq_ignore_ascii_case(candidate))
+            {
+                let full = match parent_opt {
+                    Some(dir) => dir.join(matched),
+                    None => PathBuf::from(matched),
+                };
+                if full.is_file() {
+                    return VolumeResolution::Redirected {
+                        requested: path.to_path_buf(),
+                        primary: full,
+                    };
+                }
+            }
+        }
+    }
+
+    VolumeResolution::MissingPrimary {
+        requested: path.to_path_buf(),
+        expected_name,
+    }
 }
 
 /// Classifies whether an archive path can be safely edited in-place by `7z`/`7zz`
@@ -201,6 +387,7 @@ impl Entry {
 #[derive(Debug)]
 pub struct Archive {
     pub path: PathBuf,
+    pub redirected_from: Option<PathBuf>,
     pub format: String,
     pub bytes: u64,
     pub file_count: usize,
@@ -520,7 +707,14 @@ impl Engine {
         password: Option<&str>,
         cancel: &AtomicBool,
     ) -> Result<Archive> {
-        let path = env::current_dir()?.join(path);
+        let requested = env::current_dir()?.join(path);
+        let (path, redirected_from) = match resolve_primary_volume(&requested) {
+            VolumeResolution::Primary(p) => (p, None),
+            VolumeResolution::Redirected { requested, primary } => (primary, Some(requested)),
+            VolumeResolution::MissingPrimary { expected_name, .. } => {
+                return Err(Error::missing_primary_volume(expected_name));
+            }
+        };
         let meta = fs::metadata(&path)?;
         let stamp = meta.modified()?;
         let args = [arg("-slt"), arg("--"), path.clone().into_os_string()];
@@ -601,6 +795,7 @@ impl Engine {
         let (entries, folders, duplicates) = index(listing.entries);
         let archive = Archive {
             path,
+            redirected_from,
             format,
             bytes: meta.len(),
             file_count,

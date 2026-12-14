@@ -1292,3 +1292,237 @@ fn isolated_external_open_extracts_single_item_and_cleans_session_temp_on_drop()
     drop(session_dir);
     assert!(!session_path.exists());
 }
+
+#[test]
+fn resolve_primary_volume_handles_all_secondary_patterns_present_and_missing() {
+    use mithrilzip::archive::{VolumeResolution, resolve_primary_volume};
+
+    let work = temporary(None).unwrap();
+    let dir = work.path();
+
+    // Missing primary volumes return MissingPrimary with expected volume 1 filename.
+    for (secondary, expected) in [
+        ("Game.part2.rar", "Game.part1.rar"),
+        ("Game.part02.rar", "Game.part01.rar"),
+        ("Game.part002.rar", "Game.part001.rar"),
+        ("Pack.7z.002", "Pack.7z.001"),
+        ("Old.r00", "Old.rar"),
+        ("Split.z01", "Split.zip"),
+    ] {
+        let p = dir.join(secondary);
+        fs::write(&p, b"part").unwrap();
+        assert_eq!(
+            resolve_primary_volume(&p),
+            VolumeResolution::MissingPrimary {
+                requested: p.clone(),
+                expected_name: expected.to_owned(),
+            },
+            "expected missing volume 1 for {secondary}"
+        );
+    }
+
+    // Existing primary volumes redirect cleanly (including part02 -> fallback part1).
+    let p1 = dir.join("Game.part1.rar");
+    fs::write(&p1, b"v1").unwrap();
+    assert_eq!(
+        resolve_primary_volume(&dir.join("Game.part2.rar")),
+        VolumeResolution::Redirected {
+            requested: dir.join("Game.part2.rar"),
+            primary: p1.clone(),
+        }
+    );
+    // part02 falls back to part1.rar when part01.rar does not exist.
+    assert_eq!(
+        resolve_primary_volume(&dir.join("Game.part02.rar")),
+        VolumeResolution::Redirected {
+            requested: dir.join("Game.part02.rar"),
+            primary: p1.clone(),
+        }
+    );
+    // When part01.rar DOES exist, part02 prefers part01.rar.
+    let p01 = dir.join("Game.part01.rar");
+    fs::write(&p01, b"v01").unwrap();
+    assert_eq!(
+        resolve_primary_volume(&dir.join("Game.part02.rar")),
+        VolumeResolution::Redirected {
+            requested: dir.join("Game.part02.rar"),
+            primary: p01.clone(),
+        }
+    );
+    // part002 -> part001.rar
+    let p001 = dir.join("Game.part001.rar");
+    fs::write(&p001, b"v001").unwrap();
+    assert_eq!(
+        resolve_primary_volume(&dir.join("Game.part002.rar")),
+        VolumeResolution::Redirected {
+            requested: dir.join("Game.part002.rar"),
+            primary: p001.clone(),
+        }
+    );
+    // .7z.002 -> .7z.001, .r00 -> .rar, .z01 -> .zip
+    for (secondary, primary_name) in [
+        ("Pack.7z.002", "Pack.7z.001"),
+        ("Old.r00", "Old.rar"),
+        ("Split.z01", "Split.zip"),
+    ] {
+        let primary = dir.join(primary_name);
+        fs::write(&primary, b"v1").unwrap();
+        assert_eq!(
+            resolve_primary_volume(&dir.join(secondary)),
+            VolumeResolution::Redirected {
+                requested: dir.join(secondary),
+                primary: primary.clone(),
+            }
+        );
+        // Primary volumes themselves stay Primary.
+        assert_eq!(
+            resolve_primary_volume(&primary),
+            VolumeResolution::Primary(primary)
+        );
+    }
+
+    // Volume 1 patterns and ordinary files stay Primary.
+    assert_eq!(resolve_primary_volume(&p1), VolumeResolution::Primary(p1));
+    let plain = dir.join("backup.2026");
+    fs::write(&plain, b"not-a-volume").unwrap();
+    assert_eq!(
+        resolve_primary_volume(&plain),
+        VolumeResolution::Primary(plain)
+    );
+}
+
+#[test]
+fn extract_7z_error_summary_strips_slt_blocks_and_never_truncates_mid_word() {
+    use mithrilzip::archive::extract_7z_error_summary;
+
+    let raw_slt_stdout = "\
+7-Zip (z) 26.00 (x64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-02-12
+ 64-bit locale=C.UTF-8 Threads:16 OPEN_MAX:1024, ASM
+
+Scanning the drive for archives:
+1 file, 1048576 bytes (1024 KiB)
+
+Listing archive: /tmp/Archive.part2.rar
+
+--
+Path = /tmp/Archive.part2.rar
+Type = Rar5
+ERRORS:
+Headers Error
+Physical Size = 1048576
+Total Physical Size = 1048576
+Characteristics = Volume
+
+----------
+Path = payload/data.bin
+Size = 2048000
+Packed Size = 1048576
+Modified = 2026-12-14 04:00:00
+Attributes = A
+CRC = 
+Encrypted = -
+Method = m0
+Block = 0
+Split Before = +
+Split After = +
+Volume Index = 1
+Characteristics = Volume
+";
+
+    let summary = extract_7z_error_summary(raw_slt_stdout, "");
+    assert!(
+        summary.contains("Headers Error"),
+        "expected 'Headers Error' in summary, got: {summary:?}"
+    );
+    for forbidden in [
+        "Split Before",
+        "Volume Index",
+        "Encrypted =",
+        "Characteristics",
+        "Path =",
+        "Physical Size",
+    ] {
+        assert!(
+            !summary.contains(forbidden),
+            "summary must not leak `-slt` metadata {forbidden:?}, got: {summary:?}"
+        );
+    }
+
+    // Verify oversized single error line truncates on word boundary (never mid-word).
+    let long_stderr = format!("ERROR: {}", "longword ".repeat(120));
+    let truncated = extract_7z_error_summary("", &long_stderr);
+    assert!(truncated.ends_with('…'));
+    assert!(truncated.chars().count() <= 600);
+    assert!(
+        truncated.ends_with("longword…"),
+        "truncation must land on a whole word boundary, got tail: {:?}",
+        &truncated[truncated.len().saturating_sub(24)..]
+    );
+}
+
+#[test]
+fn opening_secondary_7z_volume_redirects_to_volume_one_and_reports_missing_primary() {
+    use mithrilzip::archive::{CreateSettings, ErrorKind};
+
+    let engine = Engine::discover().expect("7-Zip engine must be available");
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    // Deterministic incompressible payload so `-v24k` splits cleanly into `.7z.001` + `.7z.002`+.
+    let mut bytes = Vec::with_capacity(64 * 1024);
+    let mut state: u32 = 0x1234_5678;
+    for _ in 0..(64 * 1024) {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        bytes.push((state >> 24) as u8);
+    }
+    let payload_file = work.path().join("blob.bin");
+    fs::write(&payload_file, &bytes).unwrap();
+
+    let target = work.path().join("split.7z");
+    let first_volume = engine
+        .create_with_settings(
+            &target,
+            std::slice::from_ref(&payload_file),
+            CreateOptions {
+                format: FORMATS[1], // 7z
+                level: 0,           // store for predictable split size
+                password: None,
+                headers: false,
+            },
+            CreateSettings {
+                verify: false,
+                solid: Some(false),
+                volume_bytes: Some(24 * 1024),
+            },
+            &stop,
+        )
+        .unwrap();
+
+    let vol1 = first_volume;
+    let vol2 = vol1.with_file_name("split.7z.002");
+    assert!(vol1.is_file(), "expected .7z.001 at {}", vol1.display());
+    assert!(vol2.is_file(), "expected .7z.002 at {}", vol2.display());
+
+    // Opening `.7z.002` automatically redirects to `.7z.001` and lists/extracts cleanly.
+    let opened = engine.open(&vol2, None, &stop).unwrap();
+    assert_eq!(opened.path, vol1);
+    assert_eq!(opened.redirected_from.as_deref(), Some(vol2.as_path()));
+    assert!(opened.entries.iter().any(|e| e.name() == "blob.bin"));
+
+    let out_dir = temporary(Some(work.path())).unwrap();
+    let extracted = engine
+        .extract(&opened, out_dir.path(), None, None, &stop)
+        .unwrap();
+    assert_eq!(extracted.len(), 1);
+    assert_eq!(fs::read(&extracted[0]).unwrap(), bytes);
+
+    // Removing `.7z.001` and opening `.7z.002` returns MissingPrimaryVolume without 7z Headers Error.
+    fs::remove_file(&vol1).unwrap();
+    let err = engine.open(&vol2, None, &stop).unwrap_err();
+    assert_eq!(
+        err.kind,
+        ErrorKind::MissingPrimaryVolume {
+            expected_name: "split.7z.001".to_owned(),
+        }
+    );
+}

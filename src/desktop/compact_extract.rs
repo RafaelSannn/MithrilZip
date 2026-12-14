@@ -61,7 +61,7 @@ enum WorkerOutcome {
     Canceled,
     PasswordRequired { retry: bool },
     Conflict(StagedConflict),
-    Error(String),
+    Error(Error),
 }
 
 enum UiStage {
@@ -195,7 +195,8 @@ fn run_extract_job(
         let archive = engine.open(path, password, cancel)?;
         archive::check(cancel)?;
 
-        let (to, auto_folder) = resolve_extract_target(path, mode, archive.smart_needs_subfolder());
+        let (to, auto_folder) =
+            resolve_extract_target(&archive.path, mode, archive.smart_needs_subfolder());
         phase.store(PHASE_EXTRACTING, Ordering::Release);
         let stage = archive::temporary(if auto_folder {
             to.parent()
@@ -269,7 +270,7 @@ fn run_extract_job(
         Err(err) if err.needs_password => WorkerOutcome::PasswordRequired {
             retry: password.is_some(),
         },
-        Err(err) => WorkerOutcome::Error(err.to_string()),
+        Err(err) => WorkerOutcome::Error(err),
     }
 }
 
@@ -336,7 +337,7 @@ fn run_quick_create_job(
         Ok(None) => WorkerOutcome::Done,
         Ok(Some(conflict)) => WorkerOutcome::Conflict(conflict),
         Err(err) if err.canceled => WorkerOutcome::Canceled,
-        Err(err) => WorkerOutcome::Error(err.to_string()),
+        Err(err) => WorkerOutcome::Error(err),
     }
 }
 
@@ -508,7 +509,7 @@ impl CompactExtractApp {
             let outcome = match publish_staged_conflict(conflict, resolution, &cancel_worker) {
                 Ok(()) => WorkerOutcome::Done,
                 Err(err) if err.canceled => WorkerOutcome::Canceled,
-                Err(err) => WorkerOutcome::Error(err.to_string()),
+                Err(err) => WorkerOutcome::Error(err),
             };
             let _ = tx.send(outcome);
             repaint.request_repaint();
@@ -548,7 +549,7 @@ impl CompactExtractApp {
             UiStage::Working { rx, .. } => match rx.try_recv() {
                 Ok(outcome) => Some(outcome),
                 Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(WorkerOutcome::Error(
+                Err(TryRecvError::Disconnected) => Some(WorkerOutcome::Error(Error::new(
                     if self.job.is_compress() {
                         self.lang.text(
                             "A tarefa de compactação foi encerrada inesperadamente.",
@@ -561,9 +562,8 @@ impl CompactExtractApp {
                             "The extraction task stopped unexpectedly.",
                             "La tarea de extracción se detuvo inesperadamente.",
                         )
-                    }
-                    .into(),
-                )),
+                    },
+                ))),
             },
             _ => None,
         };
@@ -585,8 +585,8 @@ impl CompactExtractApp {
                 WorkerOutcome::Conflict(conflict) => {
                     self.stage = UiStage::Conflict(conflict);
                 }
-                WorkerOutcome::Error(msg) => {
-                    self.stage = UiStage::Error(msg);
+                WorkerOutcome::Error(err) => {
+                    self.stage = UiStage::Error(self.lang.format_archive_error(&err));
                 }
             }
         }
