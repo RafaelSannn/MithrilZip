@@ -121,6 +121,7 @@ struct Desktop {
 
 impl Desktop {
     fn new(launch: Launch) -> Self {
+        crate::theme::overlay::ext::on_startup();
         let language_preference = Lang::preference();
         let lang = language_preference.unwrap_or_else(Lang::system);
         Self {
@@ -757,7 +758,7 @@ impl Desktop {
     ) {
         self.performance_menu(ui, ctx);
         chrome::submenu(ui, self.text("Tema", "Theme", "Tema"), |ui| {
-            for theme in Theme::ALL {
+            for theme in Theme::all() {
                 if chrome::menu_option(ui, self.theme == theme, theme.label(self.lang)).clicked() {
                     self.theme = theme;
                     theme.apply(ctx);
@@ -1079,12 +1080,26 @@ impl eframe::App for Desktop {
             );
         }
         if self.archive.is_some() {
-            egui::Panel::top("toolbar")
+            let toolbar = egui::Panel::top("toolbar")
                 .show_separator_line(false)
                 .frame(bar(6))
                 .show_inside(ui, |ui| {
                     ui.add_enabled_ui(self.running.is_none(), |ui| self.toolbar(ui, &ctx));
                 });
+            if let Some(accent_border) = theme.palette().border_accent {
+                let r = toolbar.response.rect;
+                let color = crate::theme::rgb(accent_border);
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(r.left() + 12.0, r.bottom() - 0.5),
+                        egui::pos2(r.right() - 12.0, r.bottom() - 0.5),
+                    ],
+                    egui::Stroke::new(
+                        1.0_f32,
+                        egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 72),
+                    ),
+                );
+            }
         }
         egui::Panel::bottom("status")
             .show_separator_line(false)
@@ -1156,6 +1171,7 @@ impl eframe::App for Desktop {
                     }
                 });
             });
+        crate::theme::overlay::ext::paint_window_accent(ui, theme);
         self.dialog(
             &ctx,
             chrome::surface_frame(ui).inner_margin(18).corner_radius(17),
@@ -1334,7 +1350,7 @@ mod tests {
         for scale in FontScale::ALL {
             desktop.font_scale = scale;
             scale.apply(&ctx);
-            for theme in Theme::ALL {
+            for theme in Theme::all() {
                 desktop.theme = theme;
                 theme.apply(&ctx);
                 let screen = egui::RawInput {

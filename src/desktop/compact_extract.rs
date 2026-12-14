@@ -671,6 +671,18 @@ impl eframe::App for CompactExtractApp {
         let theme = Theme::current(ui);
         let bounds = ui.max_rect();
         chrome::paint_surface(ui.painter(), bounds, 8, theme, chrome::Surface::Card);
+        if let Some(accent_border) = theme.palette().border_accent {
+            let color = crate::theme::rgb(accent_border);
+            ui.painter().rect_stroke(
+                bounds.shrink(0.5),
+                8.0,
+                egui::Stroke::new(
+                    1.0_f32,
+                    egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 115),
+                ),
+                egui::StrokeKind::Inside,
+            );
+        }
 
         let margin = 20_i8;
         let inner_width = (bounds.width() - f32::from(margin) * 2.0).max(120.0);

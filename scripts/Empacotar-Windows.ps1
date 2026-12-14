@@ -49,6 +49,7 @@ try {
     $setupBaseName = 'MithrilZip-Setup-win-x64'
     $setupIcon = $null
     $appIcoSource = 'assets\mithrilzip.ico'
+    $rarIcoSource = 'assets\mithrilzip-rar.ico'
     if ($overlayDir) {
         $editionToml = Join-Path $overlayDir 'edition.toml'
         if (Test-Path -LiteralPath $editionToml -PathType Leaf) {
@@ -64,9 +65,14 @@ try {
             $appIcoSource = (Resolve-Path -LiteralPath $overlayIco).Path
             $setupIcon = $appIcoSource
         }
+        $overlayRarIco = Join-Path $overlayDir 'assets\mithrilzip-rar.ico'
+        if (Test-Path -LiteralPath $overlayRarIco -PathType Leaf) {
+            $rarIcoSource = (Resolve-Path -LiteralPath $overlayRarIco).Path
+        }
     }
     Copy-Item -LiteralPath $appIcoSource -Destination (Join-Path $package 'mithrilzip.ico') -Force
-    Copy-Item -LiteralPath 'assets\mithrilzip-rar.ico', 'README.md' -Destination $package -Force
+    Copy-Item -LiteralPath $rarIcoSource -Destination (Join-Path $package 'mithrilzip-rar.ico') -Force
+    Copy-Item -LiteralPath 'README.md' -Destination $package -Force
     & (Join-Path $PSScriptRoot 'New-ArchiveIcons.ps1') -Package $package
     foreach ($file in '7z.exe', '7z.dll', 'License.txt', '7z2606-src.7z', 'DOC\copying.txt') {
         Copy-Item -LiteralPath (Join-Path '.tools\7zip' $file) -Destination $engine -Force

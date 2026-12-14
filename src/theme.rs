@@ -524,7 +524,16 @@ pub enum Theme {
     LiquidGlass,
     LiquidGlassDark,
     #[cfg(mithrilzip_overlay_theme)]
-    Overlay,
+    Overlay(usize),
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+pub(crate) struct OverlayThemeSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub light: bool,
+    pub palette: Palette,
 }
 
 #[derive(Clone, Copy)]
@@ -547,11 +556,23 @@ pub(crate) struct Palette {
     pub success: u32,
     pub error: u32,
     pub warning: u32,
+    pub border_accent: Option<u32>,
+    pub border_subtle: Option<u32>,
+    pub progress_fill: Option<u32>,
+    pub link: Option<u32>,
+}
+
+fn system_overlay_spec(is_dark: bool) -> Option<&'static OverlayThemeSpec> {
+    let wanted = if is_dark {
+        overlay::DEFAULT_DARK_THEME
+    } else {
+        overlay::DEFAULT_LIGHT_THEME
+    }?;
+    overlay::THEMES.iter().find(|spec| spec.id == wanted)
 }
 
 impl Theme {
-    #[cfg(not(mithrilzip_overlay_theme))]
-    pub const ALL: [Self; 12] = [
+    const BUILTIN: [Self; 12] = [
         Self::System,
         Self::Light,
         Self::Dark,
@@ -566,22 +587,20 @@ impl Theme {
         Self::LiquidGlassDark,
     ];
 
-    #[cfg(mithrilzip_overlay_theme)]
-    pub const ALL: [Self; 13] = [
-        Self::System,
-        Self::Light,
-        Self::Dark,
-        Self::Dracula,
-        Self::NordFrost,
-        Self::Mocha,
-        Self::SolarizedDark,
-        Self::CyberpunkProtanopia,
-        Self::ArcaneProtanopia,
-        Self::PaulTolMuted,
-        Self::LiquidGlass,
-        Self::LiquidGlassDark,
-        Self::Overlay,
-    ];
+    pub fn all() -> Vec<Self> {
+        #[cfg(mithrilzip_overlay_theme)]
+        {
+            let mut themes = Self::BUILTIN.to_vec();
+            for idx in 0..overlay::THEMES.len() {
+                themes.push(Self::Overlay(idx));
+            }
+            themes
+        }
+        #[cfg(not(mithrilzip_overlay_theme))]
+        {
+            Self::BUILTIN.to_vec()
+        }
+    }
 
     pub fn label(self, lang: Lang) -> &'static str {
         match self {
@@ -598,7 +617,7 @@ impl Theme {
             Self::LiquidGlass => lang.liquid_glass(),
             Self::LiquidGlassDark => lang.liquid_glass_dark(),
             #[cfg(mithrilzip_overlay_theme)]
-            Self::Overlay => overlay::THEME_LABEL,
+            Self::Overlay(idx) => overlay::THEMES[idx].label,
         }
     }
 
@@ -617,7 +636,7 @@ impl Theme {
             Self::LiquidGlass => "liquid-glass",
             Self::LiquidGlassDark => "liquid-glass-dark",
             #[cfg(mithrilzip_overlay_theme)]
-            Self::Overlay => overlay::THEME_ID,
+            Self::Overlay(idx) => overlay::THEMES[idx].id,
         }
     }
 
@@ -625,7 +644,7 @@ impl Theme {
         match key.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}') {
             "nord" => Some(Self::NordFrost),
             "okabe-ito-protanopia" => Some(Self::CyberpunkProtanopia),
-            key => Self::ALL.iter().copied().find(|theme| theme.key() == key),
+            key => Self::all().into_iter().find(|theme| theme.key() == key),
         }
     }
 
@@ -651,21 +670,19 @@ impl Theme {
         ctx.data_mut(|data| data.insert_temp(egui::Id::new("mithrilzip-theme"), self));
         match self {
             Self::System => {
+                let light_palette = system_overlay_spec(false)
+                    .map(|spec| spec.palette)
+                    .unwrap_or_else(|| system_palette(false, appearance.accent_rgb));
+                let dark_palette = system_overlay_spec(true)
+                    .map(|spec| spec.palette)
+                    .unwrap_or_else(|| system_palette(true, appearance.accent_rgb));
                 ctx.set_visuals_of(
                     EguiTheme::Light,
-                    visuals_for_palette(
-                        Self::System,
-                        system_palette(false, appearance.accent_rgb),
-                        false,
-                    ),
+                    visuals_for_palette(Self::System, light_palette, false),
                 );
                 ctx.set_visuals_of(
                     EguiTheme::Dark,
-                    visuals_for_palette(
-                        Self::System,
-                        system_palette(true, appearance.accent_rgb),
-                        true,
-                    ),
+                    visuals_for_palette(Self::System, dark_palette, true),
                 );
                 let (pref, sys) = if appearance.is_dark {
                     (ThemePreference::Dark, egui::SystemTheme::Dark)
@@ -708,7 +725,7 @@ impl Theme {
             Self::Light | Self::LiquidGlass => true,
             Self::System => !SystemAppearance::current().is_dark,
             #[cfg(mithrilzip_overlay_theme)]
-            Self::Overlay => overlay::THEME_LIGHT,
+            Self::Overlay(idx) => overlay::THEMES[idx].light,
             _ => false,
         }
     }
@@ -716,7 +733,11 @@ impl Theme {
     pub fn success_color(self, visuals: &egui::Visuals) -> Color32 {
         match self {
             Self::System => {
-                let p = system_palette(visuals.dark_mode, SystemAppearance::current().accent_rgb);
+                let p = system_overlay_spec(visuals.dark_mode)
+                    .map(|spec| spec.palette)
+                    .unwrap_or_else(|| {
+                        system_palette(visuals.dark_mode, SystemAppearance::current().accent_rgb)
+                    });
                 rgb(p.success)
             }
             theme => rgb(theme.palette().success),
@@ -729,20 +750,27 @@ impl Theme {
     }
 
     pub(crate) fn link_color(self) -> Color32 {
+        let p = self.palette();
+        if let Some(link) = p.link {
+            return rgb(link);
+        }
         match self {
-            Self::System => rgb(self.palette().selected_line),
+            Self::System => rgb(p.selected_line),
             Self::SolarizedDark => rgb(0x71c8f6),
             Self::CyberpunkProtanopia => rgb(0x33bbee),
             Self::ArcaneProtanopia => rgb(0x5cc8ff),
             Self::PaulTolMuted => rgb(0x88ccee),
             Self::LiquidGlass => rgb(0x04583f),
             Self::LiquidGlassDark => rgb(0xa0f0d3),
-            _ => rgb(self.palette().accent),
+            _ => rgb(p.accent),
         }
     }
 
     pub(crate) fn progress_colors(self) -> [Color32; 2] {
         let p = self.palette();
+        if let Some(fill) = p.progress_fill {
+            return [rgb(fill), rgb(p.accent_end)];
+        }
         match self {
             Self::System => [rgb(p.selected_line), rgb(p.accent)],
             Self::LiquidGlass => [rgb(0x0d9488), rgb(0x15803d)],
@@ -765,7 +793,9 @@ impl Theme {
         match self {
             Self::System => {
                 let appearance = SystemAppearance::current();
-                system_palette(appearance.is_dark, appearance.accent_rgb)
+                system_overlay_spec(appearance.is_dark)
+                    .map(|spec| spec.palette)
+                    .unwrap_or_else(|| system_palette(appearance.is_dark, appearance.accent_rgb))
             }
             Self::Light => Palette {
                 base: 0xf0f6f3,
@@ -786,6 +816,10 @@ impl Theme {
                 success: 0x176441,
                 error: 0xa12747,
                 warning: 0x785014,
+                border_accent: None,
+                border_subtle: None,
+                progress_fill: None,
+                link: None,
             },
             Self::Dark => Palette {
                 base: 0x10191c,
@@ -806,6 +840,10 @@ impl Theme {
                 success: 0x96dfaa,
                 error: 0xf29aab,
                 warning: 0xf1cf88,
+                border_accent: None,
+                border_subtle: None,
+                progress_fill: None,
+                link: None,
             },
             Self::Dracula => Palette {
                 base: 0x20212b,
@@ -826,6 +864,10 @@ impl Theme {
                 success: 0x50fa7b,
                 error: 0xff777c,
                 warning: 0xf1fa8c,
+                border_accent: None,
+                border_subtle: None,
+                progress_fill: None,
+                link: None,
             },
             Self::Mocha => Palette {
                 base: 0x1e1e2e,
@@ -846,6 +888,10 @@ impl Theme {
                 success: 0xa6e3a1,
                 error: 0xf38ba8,
                 warning: 0xf9e2af,
+                border_accent: None,
+                border_subtle: None,
+                progress_fill: None,
+                link: None,
             },
             Self::NordFrost => Palette {
                 base: 0x242933,
@@ -866,6 +912,10 @@ impl Theme {
                 success: 0xa3be8c,
                 error: 0xbf616a,
                 warning: 0xebcb8b,
+                border_accent: None,
+                border_subtle: None,
+                progress_fill: None,
+                link: None,
             },
             Self::SolarizedDark => Palette {
                 base: 0x002b36,
@@ -887,6 +937,10 @@ impl Theme {
                 success: 0xa8bc57,
                 error: 0xfa8a85,
                 warning: 0xe4b840,
+                border_accent: None,
+                border_subtle: None,
+                progress_fill: None,
+                link: None,
             },
             Self::CyberpunkProtanopia => Palette {
                 base: 0x101018,
@@ -907,6 +961,10 @@ impl Theme {
                 success: 0x33bbee,
                 error: 0xe6a800,
                 warning: 0xffcc00,
+                border_accent: None,
+                border_subtle: None,
+                progress_fill: None,
+                link: None,
             },
             Self::ArcaneProtanopia => Palette {
                 base: 0x111320,
@@ -927,6 +985,10 @@ impl Theme {
                 success: 0x5cc8ff,
                 error: 0xe6b84c,
                 warning: 0xffcc4d,
+                border_accent: None,
+                border_subtle: None,
+                progress_fill: None,
+                link: None,
             },
             Self::PaulTolMuted => Palette {
                 base: 0x151420,
@@ -947,6 +1009,10 @@ impl Theme {
                 success: 0x44aa99,
                 error: 0xe98ca0,
                 warning: 0xddcc77,
+                border_accent: None,
+                border_subtle: None,
+                progress_fill: None,
+                link: None,
             },
             Self::LiquidGlass => Palette {
                 base: 0xeefaf5,
@@ -967,6 +1033,10 @@ impl Theme {
                 success: 0x15803d,
                 error: 0xdc2626,
                 warning: 0xb45309,
+                border_accent: None,
+                border_subtle: None,
+                progress_fill: None,
+                link: None,
             },
             Self::LiquidGlassDark => Palette {
                 base: 0x07110f,
@@ -987,9 +1057,13 @@ impl Theme {
                 success: 0x4ade80,
                 error: 0xf87171,
                 warning: 0xfbbf24,
+                border_accent: None,
+                border_subtle: None,
+                progress_fill: None,
+                link: None,
             },
             #[cfg(mithrilzip_overlay_theme)]
-            Self::Overlay => overlay::THEME_PALETTE,
+            Self::Overlay(idx) => overlay::THEMES[idx].palette,
         }
     }
 }
@@ -1206,6 +1280,10 @@ pub(crate) fn system_palette(is_dark: bool, accent_rgb: Option<[u8; 3]>) -> Pale
             success: 0x6ccb5f,
             error: 0xff99a4,
             warning: 0xf7d76e,
+            border_accent: None,
+            border_subtle: None,
+            progress_fill: None,
+            link: None,
         }
     } else {
         let base = 0xf3f3f3;
@@ -1250,6 +1328,10 @@ pub(crate) fn system_palette(is_dark: bool, accent_rgb: Option<[u8; 3]>) -> Pale
             success: 0x0f7b0f,
             error: 0xc42b1c,
             warning: 0x8a5200,
+            border_accent: None,
+            border_subtle: None,
+            progress_fill: None,
+            link: None,
         }
     }
 }
@@ -1278,7 +1360,7 @@ fn visuals_for_palette(theme: Theme, palette: Palette, is_dark: bool) -> egui::V
     style.window_stroke.color = if theme == Theme::LiquidGlass {
         Color32::from_rgba_unmultiplied(15, 76, 58, 52)
     } else {
-        rgb(palette.line)
+        rgb(palette.border_subtle.unwrap_or(palette.line))
     };
     style.window_corner_radius = 17.into();
     style.menu_corner_radius = 12.into();
@@ -1302,7 +1384,9 @@ fn visuals_for_palette(theme: Theme, palette: Palette, is_dark: bool) -> egui::V
     );
     style.override_text_color = Some(rgb(palette.text));
     style.weak_text_color = Some(rgb(palette.muted));
-    style.hyperlink_color = if theme == Theme::System {
+    style.hyperlink_color = if let Some(link) = palette.link {
+        rgb(link)
+    } else if theme == Theme::System {
         rgb(palette.selected_line)
     } else {
         theme.link_color()
@@ -1310,40 +1394,42 @@ fn visuals_for_palette(theme: Theme, palette: Palette, is_dark: bool) -> egui::V
     style.error_fg_color = rgb(palette.error);
     style.warn_fg_color = rgb(palette.warning);
     style.selection.bg_fill = layer(palette.selection, 36, 90);
+    let accent_border = palette.border_accent.unwrap_or(palette.selected_line);
+    let subtle_border = palette.border_subtle.unwrap_or(palette.line);
     style.selection.stroke = Stroke::new(
         1.0_f32,
         if theme == Theme::LiquidGlass {
             Color32::from_rgba_unmultiplied(5, 150, 105, 115)
         } else {
-            rgb(palette.selected_line)
+            rgb(accent_border)
         },
     );
     for (widget, fill, line, light, dark) in [
         (
             &mut style.widgets.inactive,
             palette.control,
-            palette.line,
+            subtle_border,
             155,
             60,
         ),
         (
             &mut style.widgets.hovered,
             palette.hover,
-            palette.selected_line,
+            accent_border,
             32,
             79,
         ),
         (
             &mut style.widgets.active,
             palette.selection,
-            palette.selected_line,
+            accent_border,
             48,
             92,
         ),
         (
             &mut style.widgets.open,
             palette.control,
-            palette.line,
+            subtle_border,
             185,
             79,
         ),
@@ -1385,13 +1471,16 @@ mod tests {
             SystemAppearance::set_for_test(appearance);
             let ctx = egui::Context::default();
             Theme::System.apply(&ctx);
-            let expected = system_palette(is_dark, appearance.accent_rgb);
+            let expected = system_overlay_spec(is_dark)
+                .map(|spec| spec.palette)
+                .unwrap_or_else(|| system_palette(is_dark, appearance.accent_rgb));
+            let expected_link = expected.link.unwrap_or(expected.selected_line);
             let mithril = if is_dark {
                 Theme::Dark.palette()
             } else {
                 Theme::Light.palette()
             };
-            // System uses neutral Fluent surfaces, distinct from MithrilZip's own Light/Dark emerald.
+            // System uses neutral Fluent surfaces (or the overlay dark/light pair), distinct from MithrilZip's own Light/Dark emerald.
             assert_ne!(expected.base, mithril.base);
             assert_ne!(expected.accent, mithril.accent);
 
@@ -1406,7 +1495,7 @@ mod tests {
             let _ = ctx.run_ui(input, |ui| {
                 assert_eq!(ui.visuals().dark_mode, is_dark);
                 assert_eq!(ui.visuals().panel_fill, rgb(expected.base));
-                assert_eq!(ui.visuals().hyperlink_color, rgb(expected.selected_line));
+                assert_eq!(ui.visuals().hyperlink_color, rgb(expected_link));
             });
         }
         let _ = SystemAppearance::refresh();
@@ -1473,7 +1562,7 @@ mod tests {
 
     #[test]
     fn theme_preferences_round_trip_and_legacy_nord_migrates() {
-        for theme in Theme::ALL {
+        for theme in Theme::all() {
             assert_eq!(Theme::from_key(theme.key()), Some(theme));
         }
         assert_eq!(Theme::from_key("nord"), Some(Theme::NordFrost));
@@ -1524,7 +1613,7 @@ mod tests {
 
     #[test]
     fn text_is_readable_in_each_palette() {
-        for theme in Theme::ALL
+        for theme in Theme::all()
             .into_iter()
             .filter(|theme| *theme != Theme::System && !theme.is_glass())
         {

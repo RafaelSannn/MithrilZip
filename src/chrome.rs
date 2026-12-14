@@ -639,6 +639,16 @@ fn paint_accent(ui: &Ui, index: egui::layers::ShapeIdx, theme: Theme, response: 
             gradient(painter, rect, 17, rgb(p.accent), rgb(p.accent_end), true),
             gradient(painter, rect.shrink(1.0), 16, start, end, true),
         ])
+    } else if let Some(accent_border) = p.border_accent {
+        Shape::Vec(vec![
+            gradient(painter, rect, 17, start, end, true),
+            Shape::rect_stroke(
+                rect,
+                17,
+                Stroke::new(1.0_f32, fade(rgb(accent_border), 192)),
+                egui::StrokeKind::Inside,
+            ),
+        ])
     } else {
         gradient(painter, rect, 17, start, end, true)
     };
@@ -835,7 +845,7 @@ pub(crate) fn surface_shape(
         return Shape::Noop;
     }
     let p = theme.palette();
-    let dark = theme != Theme::Light;
+    let dark = !theme.is_light_mode();
     let (top, bottom) = match surface {
         Surface::Header => unreachable!(),
         Surface::Card => (rgb(p.card), mix(rgb(p.card), rgb(p.list), 0.45)),
@@ -861,27 +871,43 @@ pub(crate) fn surface_shape(
     } else {
         162
     };
+    let outer_border = if let Some(accent_border) = p.border_accent {
+        if matches!(surface, Surface::Overlay) {
+            fade(rgb(accent_border), if dark { 128 } else { 112 })
+        } else if let Some(subtle) = p.border_subtle {
+            fade(rgb(subtle), border_alpha)
+        } else {
+            fade(rgb(accent_border), if dark { 72 } else { 82 })
+        }
+    } else {
+        fade(rgb(p.line), border_alpha)
+    };
     let mut shapes = vec![
         shadow.as_shape(rect, radius).into(),
         gradient(painter, rect, radius, top, bottom, false),
         Shape::rect_stroke(
             rect,
             radius,
-            Stroke::new(1.0_f32, fade(rgb(p.line), border_alpha)),
+            Stroke::new(1.0_f32, outer_border),
             egui::StrokeKind::Inside,
         ),
     ];
     let inset = f32::from(radius).max(2.0);
     if rect.width() > 2.0 * inset {
+        let hairline = p.border_accent.unwrap_or(p.selected_line);
+        let hairline_alpha = if p.border_accent.is_some() {
+            if dark { 78 } else { 86 }
+        } else if dark {
+            42
+        } else {
+            46
+        };
         shapes.push(Shape::line_segment(
             [
                 pos2(rect.left() + inset, rect.top() + 0.5),
                 pos2(rect.right() - inset, rect.top() + 0.5),
             ],
-            Stroke::new(
-                1.0_f32,
-                fade(rgb(p.selected_line), if dark { 42 } else { 46 }),
-            ),
+            Stroke::new(1.0_f32, fade(rgb(hairline), hairline_alpha)),
         ));
     }
     Shape::Vec(shapes)
@@ -1022,6 +1048,14 @@ pub(crate) fn progress_width(ui: &mut Ui, fraction: Option<f32>, width: f32) {
     let [start, end] = theme.progress_colors();
     ui.painter()
         .add(gradient(ui.painter(), fill, 4, start, end, true));
+    if let Some(accent_border) = theme.palette().border_accent {
+        ui.painter().rect_stroke(
+            rect,
+            4.0,
+            Stroke::new(1.0_f32, fade(rgb(accent_border), 86)),
+            egui::StrokeKind::Inside,
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1560,7 +1594,7 @@ mod tests {
         let header_rect = Rect::from_min_size(Pos2::ZERO, vec2(1060.0, 48.0));
         let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter();
-            for theme in Theme::ALL {
+            for theme in Theme::all() {
                 assert!(matches!(
                     surface_shape(painter, header_rect, 0, theme, Surface::Header),
                     Shape::Noop

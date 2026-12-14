@@ -1176,6 +1176,23 @@ impl Desktop {
                         } else {
                             ui.painter()
                                 .rect_filled(rect, 5.0, ui.visuals().selection.bg_fill);
+                            if self.theme.palette().border_accent.is_some() {
+                                let line = ui.visuals().selection.stroke.color;
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    5.0,
+                                    Stroke::new(
+                                        1.0_f32,
+                                        Color32::from_rgba_unmultiplied(
+                                            line.r(),
+                                            line.g(),
+                                            line.b(),
+                                            96,
+                                        ),
+                                    ),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
                         }
                         ui.painter().rect_filled(
                             egui::Rect::from_min_size(

@@ -100,14 +100,16 @@ When `MITHRILZIP_OVERLAY_DIR=/path/to/overlay` is **set**, `build.rs`, `scripts/
 
 - `edition.toml`:
   ```toml
-  product_name = "My Edition"           # optional display & artifact base name
-  theme_id = "custom-theme"             # optional lowercase ASCII slug (a-z0-9-)
-  theme_label = "Custom Theme"          # optional Theme menu label
-  theme_light = false                   # optional light/dark flag (default: false)
-  default_theme = "custom-theme"        # optional fallback theme when none is saved
+  product_name = "My Edition"           # optional display & sanitized artifact base name
+  default_theme = "system"              # optional fallback theme key when none is saved
+  default_dark_theme = "custom-dark"    # optional theme id used by System/Auto when OS is dark
+  default_light_theme = "custom-light"  # optional theme id used by System/Auto when OS is light
   update_redirect_url = "https://..."   # optional HTTPS URL; checks versions but skips auto-download and opens this URL
 
-  [palette]                             # optional hex colors (#RRGGBB or 0xRRGGBB)
+  [[themes]]                            # one or more custom themes (legacy [palette] also supported)
+  id = "custom-dark"                    # lowercase ASCII slug (a-z0-9-)
+  label = "Custom Dark"                 # Theme menu label
+  mode = "dark"                         # "dark" | "light"
   base = "#10191c"
   top = "#18272b"
   depth = "#0b1214"
@@ -121,16 +123,22 @@ When `MITHRILZIP_OVERLAY_DIR=/path/to/overlay` is **set**, `build.rs`, `scripts/
   accent = "#2ea884"
   accent_end = "#1b8a6b"
   accent_ink = "#ffffff"
-  selection = "#1f473c"
-  selected_line = "#3ec89e"
+  link = "#3ec89e"                      # optional hyperlink/accent-text override (defaults to accent)
+  selection_bg = "#1f473c"              # alias: selection
+  selection_border = "#3ec89e"          # alias: selected_line
+  border_accent = "#3ec89e"             # optional 1px hairline accent for cards, buttons, inputs, progress & selection
+  border_subtle = "#283a40"             # optional subtle card/panel border override (defaults to line)
+  progress_fill = "#3ec89e"             # optional progress bar primary fill override (defaults to accent)
   success = "#2ea884"
   error = "#e05a6d"
   warning = "#e0a94c"
   ```
 - `assets/mithrilzip.ico` (optional): overrides the Windows executable and installer icon.
 - `assets/mithrilzip.png` (optional): overrides the embedded window icon and Linux hicolor/AppImage icon.
+- `assets/mithrilzip-rar.ico` (optional): overrides the Windows/Linux archive format icon template.
+- `ext/mod.rs` (optional): Rust extension module compiled into `crate::theme::overlay::ext` (exposing `pub fn on_startup()` and `pub fn paint_window_accent(ui: &eframe::egui::Ui, theme: crate::theme::Theme)`). When absent in public builds, `build.rs` emits zero-cost inline no-op stubs.
 
-`build.rs` emits `cargo:rerun-if-env-changed=MITHRILZIP_OVERLAY_DIR` and `cargo:rerun-if-changed` directives for every overlay input, generates `$OUT_DIR/overlay_config.rs`, and enables `cfg(mithrilzip_overlay_theme)` only when both `theme_id` and `theme_label` are defined. When `update_redirect_url` is set, `src/update.rs` continues querying GitHub Releases for newer stable versions but never downloads or replaces the binary with the free release, opening `update_redirect_url` on click instead.
+`build.rs` emits `cargo:rerun-if-env-changed=MITHRILZIP_OVERLAY_DIR` and `cargo:rerun-if-changed` directives for every overlay input, generates `$OUT_DIR/overlay_config.rs`, enables `cfg(mithrilzip_overlay_theme)` whenever `[[themes]]` (or legacy `theme_id`/`theme_label`) defines at least one theme, and enables `cfg(mithrilzip_overlay_ext)` when `ext/mod.rs` is present. Packaging scripts (`scripts/package-linux.sh` and `scripts/Empacotar-Windows.ps1` + `integration/windows/MithrilZip.iss`) sanitize `product_name` into the output artifact prefix (`<Slug>-Setup-win-x64.exe`, `<Slug>-<ver>-linux-x64.AppImage`, `<Slug>-<ver>-linux-x64.tar.gz`). When `update_redirect_url` is set, `src/update.rs` continues querying GitHub Releases for newer stable versions but never downloads or replaces the binary with the free release, opening `update_redirect_url` on click instead.
 
 ### Authenticode signing
 
