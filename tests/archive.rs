@@ -998,3 +998,297 @@ fn streaming_preview_respects_password_protection_and_cancellation() {
             .is_err()
     );
 }
+
+#[test]
+fn write_capabilities_distinguishes_editable_from_readonly_and_multivolume() {
+    use mithrilzip::archive::{ReadOnlyReason, archive_write_capabilities};
+    use std::path::Path;
+
+    for editable in [
+        "mod.zip",
+        "PACK.7Z",
+        "backup.tar",
+        "image.wim",
+        "/tmp/dir with spaces/game.zip",
+    ] {
+        let caps = archive_write_capabilities(Path::new(editable));
+        assert!(caps.editable, "{editable} should be editable");
+        assert!(caps.reason.is_none());
+    }
+
+    for multi in [
+        "TLOZ.part1.rar",
+        "TLOZ.PART02.RAR",
+        "split.7z.001",
+        "split.zip.002",
+        "old.z01",
+        "old.r00",
+    ] {
+        let caps = archive_write_capabilities(Path::new(multi));
+        assert!(!caps.editable, "{multi} must be read-only");
+        assert_eq!(caps.reason, Some(ReadOnlyReason::MultiVolume));
+    }
+
+    for tar_comp in ["src.tar.gz", "src.tgz", "src.tar.xz", "src.tar.zst"] {
+        let caps = archive_write_capabilities(Path::new(tar_comp));
+        assert!(!caps.editable, "{tar_comp} must be read-only");
+        assert_eq!(caps.reason, Some(ReadOnlyReason::CompressedTar));
+    }
+
+    for readonly in [
+        "archive.rar",
+        "disc.iso",
+        "setup.cab",
+        "pkg.rpm",
+        "pkg.deb",
+        "app.dmg",
+    ] {
+        let caps = archive_write_capabilities(Path::new(readonly));
+        assert!(!caps.editable, "{readonly} must be read-only");
+        assert!(matches!(
+            caps.reason,
+            Some(ReadOnlyReason::UnsupportedFormat(_))
+        ));
+    }
+}
+
+#[test]
+fn in_archive_mutations_add_subfolder_rename_move_copy_and_delete_in_zip_and_7z() {
+    let engine = Engine::discover().expect("7-Zip engine must be available");
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    let root = work.path().join("game");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("ch0.txt"), b"chapter zero").unwrap();
+    let extra_dir = work.path().join("incoming");
+    fs::create_dir_all(&extra_dir).unwrap();
+    let extra_file = extra_dir.join("patch.txt");
+    fs::write(&extra_file, b"patch payload").unwrap();
+
+    for format in [FORMATS[0], FORMATS[1]] {
+        let arc_path = work.path().join(format!("mutate.{}", format.kind));
+        engine
+            .create(
+                &arc_path,
+                std::slice::from_ref(&root),
+                CreateOptions {
+                    format,
+                    level: 1,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+
+        // 1. Add file inside subfolder `game/patches`.
+        let opened = engine.open(&arc_path, None, &stop).unwrap();
+        assert!(opened.editable);
+        assert!(opened.comment.is_none());
+        engine
+            .add_in_folder(
+                &opened,
+                std::slice::from_ref(&extra_file),
+                "game/patches",
+                None,
+                &stop,
+            )
+            .unwrap();
+
+        let opened = engine.open(&arc_path, None, &stop).unwrap();
+        let patch_id = opened
+            .entries
+            .iter()
+            .position(|e| e.path == "game/patches/patch.txt")
+            .expect("patch.txt added in subfolder");
+        assert!(!opened.entries[patch_id].method.is_empty());
+        assert!(!opened.entries[patch_id].crc.is_empty());
+
+        // 2. Rename `game/patches/patch.txt` -> `game/patches/hotfix.txt`.
+        engine
+            .rename(&opened, patch_id, "hotfix.txt", None, &stop)
+            .unwrap();
+        let opened = engine.open(&arc_path, None, &stop).unwrap();
+        let hotfix_id = opened
+            .entries
+            .iter()
+            .position(|e| e.path == "game/patches/hotfix.txt")
+            .expect("hotfix.txt renamed");
+        assert!(
+            opened
+                .entries
+                .iter()
+                .all(|e| e.path != "game/patches/patch.txt")
+        );
+
+        // 3. Copy + Paste internal (`game/patches/hotfix.txt` into `game`).
+        engine
+            .copy_entries(&opened, &[hotfix_id], "game", None, &stop)
+            .unwrap();
+        let opened = engine.open(&arc_path, None, &stop).unwrap();
+        assert!(opened.entries.iter().any(|e| e.path == "game/hotfix.txt"));
+        assert!(
+            opened
+                .entries
+                .iter()
+                .any(|e| e.path == "game/patches/hotfix.txt")
+        );
+
+        // 4. Cut + Paste internal (move `game/hotfix.txt` into archive root `""`).
+        let copy_id = opened
+            .entries
+            .iter()
+            .position(|e| e.path == "game/hotfix.txt")
+            .unwrap();
+        engine
+            .move_entries(&opened, &[copy_id], "", None, &stop)
+            .unwrap();
+        let opened = engine.open(&arc_path, None, &stop).unwrap();
+        let root_hotfix = opened
+            .entries
+            .iter()
+            .position(|e| e.path == "hotfix.txt")
+            .expect("hotfix.txt moved to root");
+        assert!(opened.entries.iter().all(|e| e.path != "game/hotfix.txt"));
+
+        // 5. Delete `hotfix.txt` at root.
+        engine.delete(&opened, &[root_hotfix], None, &stop).unwrap();
+        let final_arc = engine.open(&arc_path, None, &stop).unwrap();
+        assert!(final_arc.entries.iter().all(|e| e.path != "hotfix.txt"));
+        assert!(final_arc.entries.iter().any(|e| e.path == "game/ch0.txt"));
+        assert!(
+            final_arc
+                .entries
+                .iter()
+                .any(|e| e.path == "game/patches/hotfix.txt")
+        );
+        let (subfolders, files, total_size, _) = final_arc.folder_stats("game");
+        assert_eq!(subfolders, 1);
+        assert_eq!(files, 2);
+        assert_eq!(
+            total_size,
+            (b"chapter zero".len() + b"patch payload".len()) as u64
+        );
+    }
+}
+
+#[test]
+fn parses_archive_comment_when_present_and_none_when_empty() {
+    let engine = Engine::discover().expect("7-Zip engine must be available");
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    // Minimal valid ZIP with a single stored entry `a.txt` and an embedded EOCD comment.
+    let make_zip_with_comment = |comment: &[u8]| -> Vec<u8> {
+        let name = b"a.txt";
+        let data = b"hi";
+        let crc: u32 = 0xD893_2AAC; // CRC32("hi")
+        let mut buf = Vec::new();
+        // Local file header
+        buf.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&crc.to_le_bytes());
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(name);
+        buf.extend_from_slice(data);
+        let cd_offset = buf.len() as u32;
+        // Central directory header
+        buf.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&crc.to_le_bytes());
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(name);
+        let cd_size = (buf.len() as u32) - cd_offset;
+        // EOCD
+        buf.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&cd_size.to_le_bytes());
+        buf.extend_from_slice(&cd_offset.to_le_bytes());
+        buf.extend_from_slice(&(comment.len() as u16).to_le_bytes());
+        buf.extend_from_slice(comment);
+        buf
+    };
+
+    let with_comment = work.path().join("with_comment.zip");
+    fs::write(
+        &with_comment,
+        make_zip_with_comment(b"Archive comment:\nLine 2 MithrilZip"),
+    )
+    .unwrap();
+    let opened = engine.open(&with_comment, None, &stop).unwrap();
+    assert_eq!(
+        opened.comment.as_deref(),
+        Some("Archive comment:\nLine 2 MithrilZip")
+    );
+
+    let no_comment = work.path().join("no_comment.zip");
+    fs::write(&no_comment, make_zip_with_comment(b"")).unwrap();
+    let opened_empty = engine.open(&no_comment, None, &stop).unwrap();
+    assert!(opened_empty.comment.is_none());
+}
+
+#[test]
+fn isolated_external_open_extracts_single_item_and_cleans_session_temp_on_drop() {
+    let engine = Engine::discover().expect("7-Zip engine must be available");
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    let src = work.path().join("readme.txt");
+    fs::write(&src, b"open externally").unwrap();
+    let zip = work.path().join("ext.zip");
+    engine
+        .create(
+            &zip,
+            std::slice::from_ref(&src),
+            CreateOptions {
+                format: FORMATS[0],
+                level: 1,
+                password: None,
+                headers: false,
+            },
+            &stop,
+        )
+        .unwrap();
+    let opened = engine.open(&zip, None, &stop).unwrap();
+    let id = opened
+        .entries
+        .iter()
+        .position(|e| e.name() == "readme.txt")
+        .unwrap();
+
+    let session_dir = temporary(Some(work.path())).unwrap();
+    let session_path = session_dir.path().to_path_buf();
+    let paths = engine
+        .extract(&opened, session_dir.path(), Some(&[id]), None, &stop)
+        .unwrap();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(fs::read_to_string(&paths[0]).unwrap(), "open externally");
+
+    // Dropping the session TempDir (when closing archive/app) removes the extracted temp copy.
+    drop(session_dir);
+    assert!(!session_path.exists());
+}

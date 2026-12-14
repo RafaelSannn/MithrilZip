@@ -90,6 +90,89 @@ pub struct Engine {
     performance: Option<Controller>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadOnlyReason {
+    MultiVolume,
+    CompressedTar,
+    UnsupportedFormat(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteCapabilities {
+    pub editable: bool,
+    pub reason: Option<ReadOnlyReason>,
+}
+
+/// Classifies whether an archive path can be safely edited in-place by `7z`/`7zz`
+/// (single-volume `.zip`, `.7z`, `.tar`, `.wim`) or must be treated as read-only
+/// (e.g. `.rar`, `.iso`, `.cab`, `.rpm`, `.deb`, `.dmg`, compressed `.tar.*`, or split volumes).
+pub fn archive_write_capabilities(path: &Path) -> WriteCapabilities {
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    // Detect split/multi-volume archives (`.part1.rar`, `.001`, `.z01`, `.r00`, etc.).
+    let is_part_rar = name
+        .strip_suffix(".rar")
+        .or_else(|| name.strip_suffix(".exe"))
+        .and_then(|stem| stem.rsplit_once(".part"))
+        .is_some_and(|(_, num)| !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()));
+    let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    let is_numeric_volume = ext.len() == 3 && ext.bytes().all(|b| b.is_ascii_digit());
+    let is_split_zip_or_rar = ext.len() == 3
+        && matches!(ext.as_bytes()[0], b'z' | b'r')
+        && ext.as_bytes()[1..].iter().all(u8::is_ascii_digit);
+    if is_part_rar || is_numeric_volume || is_split_zip_or_rar {
+        return WriteCapabilities {
+            editable: false,
+            reason: Some(ReadOnlyReason::MultiVolume),
+        };
+    }
+
+    // Compressed TAR wrappers require full recompression of the outer stream.
+    if [
+        ".tar.gz",
+        ".tgz",
+        ".tpz",
+        ".tar.bz2",
+        ".tbz",
+        ".tbz2",
+        ".tar.xz",
+        ".txz",
+        ".tar.zst",
+        ".tzst",
+        ".tar.lzma",
+        ".tar.z",
+        ".taz",
+    ]
+    .iter()
+    .any(|suffix| name.ends_with(suffix))
+    {
+        return WriteCapabilities {
+            editable: false,
+            reason: Some(ReadOnlyReason::CompressedTar),
+        };
+    }
+
+    if matches!(ext, "zip" | "7z" | "tar" | "wim") {
+        return WriteCapabilities {
+            editable: true,
+            reason: None,
+        };
+    }
+
+    let label = if ext.is_empty() {
+        String::new()
+    } else {
+        format!(".{ext}")
+    };
+    WriteCapabilities {
+        editable: false,
+        reason: Some(ReadOnlyReason::UnsupportedFormat(label)),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub path: String,
@@ -97,6 +180,9 @@ pub struct Entry {
     pub size: Option<u64>,
     pub packed_size: Option<u64>,
     pub modified: String,
+    pub crc: String,
+    pub method: String,
+    pub mode: String,
     pub encrypted: bool,
     stored: Option<String>,
     special: bool,
@@ -120,6 +206,8 @@ pub struct Archive {
     pub file_count: usize,
     pub encrypted: bool,
     pub editable: bool,
+    pub read_only_reason: Option<ReadOnlyReason>,
+    pub comment: Option<String>,
     pub hidden: usize,
     pub entries: Vec<Entry>,
     folders: HashMap<String, Vec<usize>>,
@@ -139,6 +227,37 @@ impl Archive {
     }
     pub fn has_folder(&self, folder: &str) -> bool {
         self.folders.contains_key(folder)
+    }
+
+    /// Recursively computes `(subfolder_count, file_count, total_uncompressed, total_packed)`
+    /// inside `folder` (pass `""` for the entire archive).
+    pub fn folder_stats(&self, folder: &str) -> (usize, usize, u64, Option<u64>) {
+        let mut subfolders = 0usize;
+        let mut files = 0usize;
+        let mut total_size = 0u64;
+        let mut total_packed = 0u64;
+        let mut has_packed = false;
+        let mut stack: Vec<usize> = self.children(folder).to_vec();
+        while let Some(id) = stack.pop() {
+            let entry = &self.entries[id];
+            if entry.directory {
+                subfolders += 1;
+                stack.extend_from_slice(self.children(&entry.path));
+            } else {
+                files += 1;
+                total_size = total_size.saturating_add(entry.size.unwrap_or(0));
+                if let Some(packed) = entry.packed_size {
+                    has_packed = true;
+                    total_packed = total_packed.saturating_add(packed);
+                }
+            }
+        }
+        (
+            subfolders,
+            files,
+            total_size,
+            has_packed.then_some(total_packed),
+        )
     }
 
     /// Smart extraction avoids creating a duplicate wrapper folder (`Game/Game`) when the archive
@@ -453,12 +572,27 @@ impl Engine {
             Some(kind) => format!("{} + {kind}", listing.format),
             None => listing.format.clone(),
         };
-        let editable = wrapper.is_none()
-            && !listing.volumes
-            && matches!(listing.format.as_str(), "zip" | "7z" | "tar")
-            && path
+        let caps = archive_write_capabilities(&path);
+        let read_only_reason = if listing.volumes {
+            Some(ReadOnlyReason::MultiVolume)
+        } else if wrapper.is_some() {
+            Some(ReadOnlyReason::CompressedTar)
+        } else if !caps.editable {
+            caps.reason
+        } else if !matches!(listing.format.as_str(), "zip" | "7z" | "tar" | "wim")
+            || !path
                 .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case(&listing.format));
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(&listing.format))
+        {
+            Some(ReadOnlyReason::UnsupportedFormat(format!(
+                ".{}",
+                listing.format
+            )))
+        } else {
+            None
+        };
+        let editable = read_only_reason.is_none();
+        let comment = listing.comment;
         let file_count = listing
             .entries
             .iter()
@@ -472,6 +606,8 @@ impl Engine {
             file_count,
             encrypted: listing.headers || listing.encrypted,
             editable,
+            read_only_reason,
+            comment,
             hidden: listing.hidden,
             entries,
             folders,
@@ -784,6 +920,20 @@ impl Engine {
         password: Option<&str>,
         cancel: &AtomicBool,
     ) -> Result<()> {
+        self.add_in_folder(archive, sources, "", password, cancel)
+    }
+
+    pub fn add_in_folder(
+        &self,
+        archive: &Archive,
+        sources: &[PathBuf],
+        target_folder: &str,
+        password: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if !archive.editable {
+            return Err(Error::new("This archive is read-only."));
+        }
         let items = inputs(sources, &archive.path)?;
         let mut extra = vec![arg("-sse")];
         self.compression_budget(&mut extra, &archive.format, cancel);
@@ -800,11 +950,224 @@ impl Engine {
                 extra.push(arg("-p"));
             }
         }
-        self.edit(
+        let folder = target_folder.trim_matches('/');
+        if folder.is_empty() {
+            return self.edit_in_cwd(
+                archive,
+                "a",
+                items.iter().map(String::as_str),
+                extra,
+                None,
+                password,
+                cancel,
+            );
+        }
+        let stage_tree = temporary(None)?;
+        let dest_dir = safe_path(stage_tree.path(), folder)?;
+        fs::create_dir_all(&dest_dir)?;
+        let mut relative_items = Vec::with_capacity(sources.len());
+        for source in sources {
+            check(cancel)?;
+            let name = source
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| Error::new("Invalid source file name."))?;
+            let staged_dest = dest_dir.join(name);
+            stage_source_no_links(source, &staged_dest, cancel)?;
+            relative_items.push(format!("{folder}/{name}"));
+        }
+        self.edit_in_cwd(
             archive,
             "a",
-            items.iter().map(String::as_str),
+            relative_items.iter().map(String::as_str),
             extra,
+            Some(stage_tree.path()),
+            password,
+            cancel,
+        )
+    }
+
+    pub fn rename(
+        &self,
+        archive: &Archive,
+        entry_id: usize,
+        new_name: &str,
+        password: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if !archive.editable {
+            return Err(Error::new("This archive is read-only."));
+        }
+        let trimmed = new_name.trim();
+        if trimmed.is_empty()
+            || trimmed != new_name
+            || new_name.contains(['/', '\\', '\0'])
+            || !valid_name(new_name)
+        {
+            return Err(Error::new(format!(
+                "Invalid file or folder name: {new_name}"
+            )));
+        }
+        let entry = archive
+            .entries
+            .get(entry_id)
+            .ok_or_else(|| Error::new("Selection is no longer available."))?;
+        let dir = parent(&entry.path);
+        let new_path = if dir.is_empty() {
+            new_name.to_owned()
+        } else {
+            format!("{dir}/{new_name}")
+        };
+        if new_path == entry.path {
+            return Ok(());
+        }
+        let new_key = disk_key(&new_path);
+        if archive
+            .entries
+            .iter()
+            .enumerate()
+            .any(|(idx, other)| idx != entry_id && disk_key(&other.path) == new_key)
+        {
+            return Err(Error::new(format!(
+                "An item named \"{new_name}\" already exists in this folder."
+            )));
+        }
+        let pairs = collect_rename_pairs(archive, entry_id, &new_path)?;
+        self.run_rename_pairs(archive, &pairs, password, cancel)
+    }
+
+    pub fn move_entries(
+        &self,
+        archive: &Archive,
+        ids: &[usize],
+        dest_folder: &str,
+        password: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if !archive.editable {
+            return Err(Error::new("This archive is read-only."));
+        }
+        let dest = dest_folder.trim_matches('/');
+        if !dest.is_empty() {
+            safe_path(Path::new(""), dest)?;
+        }
+        let roots = top_level_roots(archive, ids)?;
+        if roots.is_empty() {
+            return Ok(());
+        }
+        let mut existing: HashSet<String> =
+            archive.entries.iter().map(|e| disk_key(&e.path)).collect();
+        let mut pairs = Vec::new();
+        for id in roots {
+            let entry = &archive.entries[id];
+            if parent(&entry.path) == dest {
+                continue;
+            }
+            if entry.directory
+                && (dest == entry.path
+                    || dest
+                        .strip_prefix(&entry.path)
+                        .is_some_and(|rest| rest.starts_with('/')))
+            {
+                return Err(Error::new(
+                    "Cannot move a folder into itself or one of its subfolders.",
+                ));
+            }
+            let new_path = if dest.is_empty() {
+                entry.name().to_owned()
+            } else {
+                format!("{dest}/{}", entry.name())
+            };
+            let new_key = disk_key(&new_path);
+            if existing.contains(&new_key) {
+                return Err(Error::new(format!(
+                    "Destination already contains \"{}\".",
+                    entry.name()
+                )));
+            }
+            existing.insert(new_key);
+            pairs.extend(collect_rename_pairs(archive, id, &new_path)?);
+        }
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        self.run_rename_pairs(archive, &pairs, password, cancel)
+    }
+
+    pub fn copy_entries(
+        &self,
+        archive: &Archive,
+        ids: &[usize],
+        dest_folder: &str,
+        password: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if !archive.editable {
+            return Err(Error::new("This archive is read-only."));
+        }
+        let dest = dest_folder.trim_matches('/');
+        if !dest.is_empty() {
+            safe_path(Path::new(""), dest)?;
+        }
+        let roots = top_level_roots(archive, ids)?;
+        if roots.is_empty() {
+            return Ok(());
+        }
+        let extract_stage = temporary(None)?;
+        let extracted = self.extract(
+            archive,
+            extract_stage.path(),
+            Some(&roots),
+            password,
+            cancel,
+        )?;
+        let pack_stage = temporary(None)?;
+        let target_dir = if dest.is_empty() {
+            pack_stage.path().to_path_buf()
+        } else {
+            let path = safe_path(pack_stage.path(), dest)?;
+            fs::create_dir_all(&path)?;
+            path
+        };
+
+        let mut existing: HashSet<String> =
+            archive.entries.iter().map(|e| disk_key(&e.path)).collect();
+        let mut relative_items = Vec::with_capacity(roots.len());
+        for (&id, extracted_path) in roots.iter().zip(extracted.iter()) {
+            check(cancel)?;
+            let entry = &archive.entries[id];
+            let name = unique_archive_name(&existing, dest, entry.name(), entry.directory);
+            let full_rel = if dest.is_empty() {
+                name.clone()
+            } else {
+                format!("{dest}/{name}")
+            };
+            existing.insert(disk_key(&full_rel));
+            let staged_dest = target_dir.join(&name);
+            move_new(extracted_path, &staged_dest)?;
+            relative_items.push(full_rel);
+        }
+
+        let mut extra = vec![arg("-sse")];
+        self.compression_budget(&mut extra, &archive.format, cancel);
+        if archive.encrypted {
+            if password.is_none() {
+                return Err(Error::password());
+            }
+            if archive.format == "zip" {
+                zip_password(password)?;
+                extra.push(arg("-mem=AES256"));
+            }
+            if !archive.headers {
+                extra.push(arg("-p"));
+            }
+        }
+        self.edit_in_cwd(
+            archive,
+            "a",
+            relative_items.iter().map(String::as_str),
+            extra,
+            Some(pack_stage.path()),
             password,
             cancel,
         )
@@ -818,22 +1181,63 @@ impl Engine {
         cancel: &AtomicBool,
     ) -> Result<()> {
         let entries = archive.expand(ids)?;
-        self.edit(
+        self.edit_in_cwd(
             archive,
             "d",
             entries.iter().filter_map(|entry| entry.stored.as_deref()),
             Vec::new(),
+            None,
             password,
             cancel,
         )
     }
 
-    fn edit<'a>(
+    fn run_rename_pairs(
+        &self,
+        archive: &Archive,
+        pairs: &[(String, String)],
+        password: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        if archive.encrypted && password.is_none() {
+            return Err(Error::password());
+        }
+        archive.check()?;
+        let stage = temporary(archive.path.parent())?;
+        let target = stage.path().join(
+            archive
+                .path
+                .file_name()
+                .ok_or_else(|| Error::new("Missing archive name."))?,
+        );
+        fs::copy(&archive.path, &target)?;
+        let mut args = vec![
+            arg(format!("-t{}", archive.format)),
+            arg("-y"),
+            arg("-ssc"),
+            arg("-spd"),
+            arg("--"),
+            target.clone().into_os_string(),
+        ];
+        for (old, new) in pairs {
+            args.push(arg(old.as_str()));
+            args.push(arg(new.as_str()));
+        }
+        self.run("rn", &args, password, None, cancel)?;
+        check(cancel)?;
+        archive.check()?;
+        replace(&target, &archive.path)?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn edit_in_cwd<'a>(
         &self,
         archive: &Archive,
         command: &str,
         items: impl Iterator<Item = &'a str>,
         mut extra: Vec<OsString>,
+        cwd: Option<&Path>,
         password: Option<&str>,
         cancel: &AtomicBool,
     ) -> Result<()> {
@@ -859,7 +1263,7 @@ impl Engine {
             arg("--"),
             target.clone().into_os_string(),
         ]);
-        self.run(command, &extra, password, None, cancel)?;
+        self.run(command, &extra, password, cwd, cancel)?;
         check(cancel)?;
         archive.check()?;
         replace(&target, &archive.path)?;
@@ -941,6 +1345,131 @@ impl Engine {
         self.run("x", &flags, password, None, cancel)?;
         Ok(())
     }
+}
+
+fn top_level_roots(archive: &Archive, ids: &[usize]) -> Result<Vec<usize>> {
+    let mut unique: Vec<usize> = Vec::new();
+    let mut seen = HashSet::new();
+    for &id in ids {
+        if id >= archive.entries.len() {
+            return Err(Error::new("Selection is no longer available."));
+        }
+        if seen.insert(id) {
+            unique.push(id);
+        }
+    }
+    let dir_paths: Vec<&str> = unique
+        .iter()
+        .filter_map(|&id| {
+            let e = &archive.entries[id];
+            e.directory.then_some(e.path.as_str())
+        })
+        .collect();
+    unique.retain(|&id| {
+        let p = archive.entries[id].path.as_str();
+        !dir_paths.iter().any(|&dir| {
+            p != dir
+                && p.strip_prefix(dir)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
+    });
+    Ok(unique)
+}
+
+fn collect_rename_pairs(
+    archive: &Archive,
+    entry_id: usize,
+    new_path: &str,
+) -> Result<Vec<(String, String)>> {
+    let entry = &archive.entries[entry_id];
+    if archive.duplicates.contains(&entry.path) {
+        return Err(Error::new(format!(
+            "Duplicate archive entry: {}",
+            entry.path
+        )));
+    }
+    if let Some(stored) = &entry.stored {
+        return Ok(vec![(stored.clone(), new_path.to_owned())]);
+    }
+    // Synthesized directory (no explicit directory record): rename each stored descendant.
+    let prefix = format!("{}/", entry.path);
+    let expanded = archive.expand(&[entry_id])?;
+    let mut pairs = Vec::new();
+    for item in expanded {
+        if let Some(stored) = &item.stored
+            && let Some(suffix) = item.path.strip_prefix(&prefix)
+        {
+            pairs.push((stored.clone(), format!("{new_path}/{suffix}")));
+        }
+    }
+    if pairs.is_empty() {
+        return Err(Error::new("This folder cannot be renamed."));
+    }
+    Ok(pairs)
+}
+
+fn unique_archive_name(
+    existing: &HashSet<String>,
+    dest_folder: &str,
+    name: &str,
+    is_dir: bool,
+) -> String {
+    let candidate_exists = |candidate: &str| {
+        let rel = if dest_folder.is_empty() {
+            candidate.to_owned()
+        } else {
+            format!("{dest_folder}/{candidate}")
+        };
+        existing.contains(&disk_key(&rel))
+    };
+    if !candidate_exists(name) {
+        return name.to_owned();
+    }
+    let (stem, ext) = if is_dir {
+        (name, "")
+    } else if let Some(dot) = name.rfind('.').filter(|&idx| idx > 0) {
+        (&name[..dot], &name[dot..])
+    } else {
+        (name, "")
+    };
+    for index in 2..=10_000 {
+        let candidate = format!("{stem} ({index}){ext}");
+        if !candidate_exists(&candidate) {
+            return candidate;
+        }
+    }
+    format!("{stem} (copy){ext}")
+}
+
+fn stage_source_no_links(source: &Path, dest: &Path, cancel: &AtomicBool) -> Result<()> {
+    check(cancel)?;
+    let meta = fs::symlink_metadata(source)?;
+    if listing::is_reparse(&meta) {
+        return Err(Error::new(format!(
+            "Links and special items cannot be added: {}",
+            source.display()
+        )));
+    }
+    if meta.is_dir() {
+        fs::create_dir_all(dest)?;
+        for child in fs::read_dir(source)? {
+            let child = child?;
+            let child_path = child.path();
+            let child_name = child.file_name();
+            stage_source_no_links(&child_path, &dest.join(child_name), cancel)?;
+        }
+        return Ok(());
+    }
+    if !meta.is_file() {
+        return Err(Error::new(format!(
+            "Unsupported source item: {}",
+            source.display()
+        )));
+    }
+    if fs::hard_link(source, dest).is_err() {
+        fs::copy(source, dest)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

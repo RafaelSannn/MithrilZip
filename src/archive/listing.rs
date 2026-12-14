@@ -15,6 +15,7 @@ pub(super) struct Listing {
     pub(super) encrypted: bool,
     pub(super) headers: bool,
     pub(super) volumes: bool,
+    pub(super) comment: Option<String>,
 }
 
 impl Listing {
@@ -35,6 +36,7 @@ impl Listing {
             encrypted: false,
             headers: head.contains("Enter password"),
             volumes: head.lines().any(|line| line.starts_with("Volumes = ")),
+            comment: parse_header_comment(head),
         };
         let mut fields = HashMap::new();
         for line in body.lines().chain([""]) {
@@ -82,17 +84,56 @@ impl Listing {
             || mode.starts_with(['l', 'b', 'c', 'p', 's'])
             || attrs.contains(" lrw")
             || dos.contains('L');
+        let display_mode = if !mode.is_empty() {
+            mode.to_owned()
+        } else {
+            attrs.to_owned()
+        };
         self.entries.push(Entry {
             path,
             directory,
             size: get("Size").parse().ok(),
             packed_size: get("Packed Size").parse().ok(),
             modified: get("Modified").to_owned(),
+            crc: get("CRC").trim().to_owned(),
+            method: get("Method").trim().to_owned(),
+            mode: display_mode,
             encrypted,
             stored: Some(stored),
             special,
         });
     }
+}
+
+pub(super) fn parse_header_comment(head: &str) -> Option<String> {
+    let mut lines = head.lines().peekable();
+    let mut found: Option<String> = None;
+    while let Some(line) = lines.next() {
+        let Some(rest) = line.strip_prefix("Comment =") else {
+            continue;
+        };
+        let inline = rest.trim();
+        if !inline.is_empty() {
+            found = Some(inline.to_owned());
+            continue;
+        }
+        if lines.peek().is_some_and(|next| next.trim() == "{") {
+            let _ = lines.next();
+            let mut body = Vec::new();
+            for next in lines.by_ref() {
+                if next.trim() == "}" {
+                    break;
+                }
+                body.push(next.trim_end_matches('\r'));
+            }
+            let joined = body.join("\n");
+            let trimmed = joined.trim();
+            if !trimmed.is_empty() {
+                found = Some(trimmed.to_owned());
+            }
+        }
+    }
+    found
 }
 
 type Index = (Vec<Entry>, HashMap<String, Vec<usize>>, HashSet<String>);
@@ -114,6 +155,9 @@ pub(super) fn index(mut entries: Vec<Entry>) -> Index {
                 size: None,
                 packed_size: None,
                 modified: String::new(),
+                crc: String::new(),
+                method: String::new(),
+                mode: String::new(),
                 encrypted: false,
                 stored: None,
                 special: false,
@@ -246,7 +290,7 @@ pub(super) fn disk_key(name: &str) -> String {
     }
 }
 
-fn is_reparse(meta: &fs::Metadata) -> bool {
+pub(super) fn is_reparse(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
