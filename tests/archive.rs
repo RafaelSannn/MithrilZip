@@ -998,3 +998,531 @@ fn streaming_preview_respects_password_protection_and_cancellation() {
             .is_err()
     );
 }
+
+#[test]
+fn write_capabilities_distinguishes_editable_from_readonly_and_multivolume() {
+    use mithrilzip::archive::{ReadOnlyReason, archive_write_capabilities};
+    use std::path::Path;
+
+    for editable in [
+        "mod.zip",
+        "PACK.7Z",
+        "backup.tar",
+        "image.wim",
+        "/tmp/dir with spaces/game.zip",
+    ] {
+        let caps = archive_write_capabilities(Path::new(editable));
+        assert!(caps.editable, "{editable} should be editable");
+        assert!(caps.reason.is_none());
+    }
+
+    for multi in [
+        "TLOZ.part1.rar",
+        "TLOZ.PART02.RAR",
+        "split.7z.001",
+        "split.zip.002",
+        "old.z01",
+        "old.r00",
+    ] {
+        let caps = archive_write_capabilities(Path::new(multi));
+        assert!(!caps.editable, "{multi} must be read-only");
+        assert_eq!(caps.reason, Some(ReadOnlyReason::MultiVolume));
+    }
+
+    for tar_comp in ["src.tar.gz", "src.tgz", "src.tar.xz", "src.tar.zst"] {
+        let caps = archive_write_capabilities(Path::new(tar_comp));
+        assert!(!caps.editable, "{tar_comp} must be read-only");
+        assert_eq!(caps.reason, Some(ReadOnlyReason::CompressedTar));
+    }
+
+    for readonly in [
+        "archive.rar",
+        "disc.iso",
+        "setup.cab",
+        "pkg.rpm",
+        "pkg.deb",
+        "app.dmg",
+    ] {
+        let caps = archive_write_capabilities(Path::new(readonly));
+        assert!(!caps.editable, "{readonly} must be read-only");
+        assert!(matches!(
+            caps.reason,
+            Some(ReadOnlyReason::UnsupportedFormat(_))
+        ));
+    }
+}
+
+#[test]
+fn in_archive_mutations_add_subfolder_rename_move_copy_and_delete_in_zip_and_7z() {
+    let engine = Engine::discover().expect("7-Zip engine must be available");
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    let root = work.path().join("game");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("ch0.txt"), b"chapter zero").unwrap();
+    let extra_dir = work.path().join("incoming");
+    fs::create_dir_all(&extra_dir).unwrap();
+    let extra_file = extra_dir.join("patch.txt");
+    fs::write(&extra_file, b"patch payload").unwrap();
+
+    for format in [FORMATS[0], FORMATS[1]] {
+        let arc_path = work.path().join(format!("mutate.{}", format.kind));
+        engine
+            .create(
+                &arc_path,
+                std::slice::from_ref(&root),
+                CreateOptions {
+                    format,
+                    level: 1,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+
+        // 1. Add file inside subfolder `game/patches`.
+        let opened = engine.open(&arc_path, None, &stop).unwrap();
+        assert!(opened.editable);
+        assert!(opened.comment.is_none());
+        engine
+            .add_in_folder(
+                &opened,
+                std::slice::from_ref(&extra_file),
+                "game/patches",
+                None,
+                &stop,
+            )
+            .unwrap();
+
+        let opened = engine.open(&arc_path, None, &stop).unwrap();
+        let patch_id = opened
+            .entries
+            .iter()
+            .position(|e| e.path == "game/patches/patch.txt")
+            .expect("patch.txt added in subfolder");
+        assert!(!opened.entries[patch_id].method.is_empty());
+        assert!(!opened.entries[patch_id].crc.is_empty());
+
+        // 2. Rename `game/patches/patch.txt` -> `game/patches/hotfix.txt`.
+        engine
+            .rename(&opened, patch_id, "hotfix.txt", None, &stop)
+            .unwrap();
+        let opened = engine.open(&arc_path, None, &stop).unwrap();
+        let hotfix_id = opened
+            .entries
+            .iter()
+            .position(|e| e.path == "game/patches/hotfix.txt")
+            .expect("hotfix.txt renamed");
+        assert!(
+            opened
+                .entries
+                .iter()
+                .all(|e| e.path != "game/patches/patch.txt")
+        );
+
+        // 3. Copy + Paste internal (`game/patches/hotfix.txt` into `game`).
+        engine
+            .copy_entries(&opened, &[hotfix_id], "game", None, &stop)
+            .unwrap();
+        let opened = engine.open(&arc_path, None, &stop).unwrap();
+        assert!(opened.entries.iter().any(|e| e.path == "game/hotfix.txt"));
+        assert!(
+            opened
+                .entries
+                .iter()
+                .any(|e| e.path == "game/patches/hotfix.txt")
+        );
+
+        // 4. Cut + Paste internal (move `game/hotfix.txt` into archive root `""`).
+        let copy_id = opened
+            .entries
+            .iter()
+            .position(|e| e.path == "game/hotfix.txt")
+            .unwrap();
+        engine
+            .move_entries(&opened, &[copy_id], "", None, &stop)
+            .unwrap();
+        let opened = engine.open(&arc_path, None, &stop).unwrap();
+        let root_hotfix = opened
+            .entries
+            .iter()
+            .position(|e| e.path == "hotfix.txt")
+            .expect("hotfix.txt moved to root");
+        assert!(opened.entries.iter().all(|e| e.path != "game/hotfix.txt"));
+
+        // 5. Delete `hotfix.txt` at root.
+        engine.delete(&opened, &[root_hotfix], None, &stop).unwrap();
+        let final_arc = engine.open(&arc_path, None, &stop).unwrap();
+        assert!(final_arc.entries.iter().all(|e| e.path != "hotfix.txt"));
+        assert!(final_arc.entries.iter().any(|e| e.path == "game/ch0.txt"));
+        assert!(
+            final_arc
+                .entries
+                .iter()
+                .any(|e| e.path == "game/patches/hotfix.txt")
+        );
+        let (subfolders, files, total_size, _) = final_arc.folder_stats("game");
+        assert_eq!(subfolders, 1);
+        assert_eq!(files, 2);
+        assert_eq!(
+            total_size,
+            (b"chapter zero".len() + b"patch payload".len()) as u64
+        );
+    }
+}
+
+#[test]
+fn parses_archive_comment_when_present_and_none_when_empty() {
+    let engine = Engine::discover().expect("7-Zip engine must be available");
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    // Minimal valid ZIP with a single stored entry `a.txt` and an embedded EOCD comment.
+    let make_zip_with_comment = |comment: &[u8]| -> Vec<u8> {
+        let name = b"a.txt";
+        let data = b"hi";
+        let crc: u32 = 0xD893_2AAC; // CRC32("hi")
+        let mut buf = Vec::new();
+        // Local file header
+        buf.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&crc.to_le_bytes());
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(name);
+        buf.extend_from_slice(data);
+        let cd_offset = buf.len() as u32;
+        // Central directory header
+        buf.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&20u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&crc.to_le_bytes());
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(name);
+        let cd_size = (buf.len() as u32) - cd_offset;
+        // EOCD
+        buf.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&0u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes());
+        buf.extend_from_slice(&cd_size.to_le_bytes());
+        buf.extend_from_slice(&cd_offset.to_le_bytes());
+        buf.extend_from_slice(&(comment.len() as u16).to_le_bytes());
+        buf.extend_from_slice(comment);
+        buf
+    };
+
+    let with_comment = work.path().join("with_comment.zip");
+    fs::write(
+        &with_comment,
+        make_zip_with_comment(b"Archive comment:\nLine 2 MithrilZip"),
+    )
+    .unwrap();
+    let opened = engine.open(&with_comment, None, &stop).unwrap();
+    assert_eq!(
+        opened.comment.as_deref(),
+        Some("Archive comment:\nLine 2 MithrilZip")
+    );
+
+    let no_comment = work.path().join("no_comment.zip");
+    fs::write(&no_comment, make_zip_with_comment(b"")).unwrap();
+    let opened_empty = engine.open(&no_comment, None, &stop).unwrap();
+    assert!(opened_empty.comment.is_none());
+}
+
+#[test]
+fn isolated_external_open_extracts_single_item_and_cleans_session_temp_on_drop() {
+    let engine = Engine::discover().expect("7-Zip engine must be available");
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    let src = work.path().join("readme.txt");
+    fs::write(&src, b"open externally").unwrap();
+    let zip = work.path().join("ext.zip");
+    engine
+        .create(
+            &zip,
+            std::slice::from_ref(&src),
+            CreateOptions {
+                format: FORMATS[0],
+                level: 1,
+                password: None,
+                headers: false,
+            },
+            &stop,
+        )
+        .unwrap();
+    let opened = engine.open(&zip, None, &stop).unwrap();
+    let id = opened
+        .entries
+        .iter()
+        .position(|e| e.name() == "readme.txt")
+        .unwrap();
+
+    let session_dir = temporary(Some(work.path())).unwrap();
+    let session_path = session_dir.path().to_path_buf();
+    let paths = engine
+        .extract(&opened, session_dir.path(), Some(&[id]), None, &stop)
+        .unwrap();
+    assert_eq!(paths.len(), 1);
+    assert_eq!(fs::read_to_string(&paths[0]).unwrap(), "open externally");
+
+    // Dropping the session TempDir (when closing archive/app) removes the extracted temp copy.
+    drop(session_dir);
+    assert!(!session_path.exists());
+}
+
+#[test]
+fn resolve_primary_volume_handles_all_secondary_patterns_present_and_missing() {
+    use mithrilzip::archive::{VolumeResolution, resolve_primary_volume};
+
+    let work = temporary(None).unwrap();
+    let dir = work.path();
+
+    // Missing primary volumes return MissingPrimary with expected volume 1 filename.
+    for (secondary, expected) in [
+        ("Game.part2.rar", "Game.part1.rar"),
+        ("Game.part02.rar", "Game.part01.rar"),
+        ("Game.part002.rar", "Game.part001.rar"),
+        ("Pack.7z.002", "Pack.7z.001"),
+        ("Old.r00", "Old.rar"),
+        ("Split.z01", "Split.zip"),
+    ] {
+        let p = dir.join(secondary);
+        fs::write(&p, b"part").unwrap();
+        assert_eq!(
+            resolve_primary_volume(&p),
+            VolumeResolution::MissingPrimary {
+                requested: p.clone(),
+                expected_name: expected.to_owned(),
+            },
+            "expected missing volume 1 for {secondary}"
+        );
+    }
+
+    // Existing primary volumes redirect cleanly (including part02 -> fallback part1).
+    let p1 = dir.join("Game.part1.rar");
+    fs::write(&p1, b"v1").unwrap();
+    assert_eq!(
+        resolve_primary_volume(&dir.join("Game.part2.rar")),
+        VolumeResolution::Redirected {
+            requested: dir.join("Game.part2.rar"),
+            primary: p1.clone(),
+        }
+    );
+    // part02 falls back to part1.rar when part01.rar does not exist.
+    assert_eq!(
+        resolve_primary_volume(&dir.join("Game.part02.rar")),
+        VolumeResolution::Redirected {
+            requested: dir.join("Game.part02.rar"),
+            primary: p1.clone(),
+        }
+    );
+    // When part01.rar DOES exist, part02 prefers part01.rar.
+    let p01 = dir.join("Game.part01.rar");
+    fs::write(&p01, b"v01").unwrap();
+    assert_eq!(
+        resolve_primary_volume(&dir.join("Game.part02.rar")),
+        VolumeResolution::Redirected {
+            requested: dir.join("Game.part02.rar"),
+            primary: p01.clone(),
+        }
+    );
+    // part002 -> part001.rar
+    let p001 = dir.join("Game.part001.rar");
+    fs::write(&p001, b"v001").unwrap();
+    assert_eq!(
+        resolve_primary_volume(&dir.join("Game.part002.rar")),
+        VolumeResolution::Redirected {
+            requested: dir.join("Game.part002.rar"),
+            primary: p001.clone(),
+        }
+    );
+    // .7z.002 -> .7z.001, .r00 -> .rar, .z01 -> .zip
+    for (secondary, primary_name) in [
+        ("Pack.7z.002", "Pack.7z.001"),
+        ("Old.r00", "Old.rar"),
+        ("Split.z01", "Split.zip"),
+    ] {
+        let primary = dir.join(primary_name);
+        fs::write(&primary, b"v1").unwrap();
+        assert_eq!(
+            resolve_primary_volume(&dir.join(secondary)),
+            VolumeResolution::Redirected {
+                requested: dir.join(secondary),
+                primary: primary.clone(),
+            }
+        );
+        // Primary volumes themselves stay Primary.
+        assert_eq!(
+            resolve_primary_volume(&primary),
+            VolumeResolution::Primary(primary)
+        );
+    }
+
+    // Volume 1 patterns and ordinary files stay Primary.
+    assert_eq!(resolve_primary_volume(&p1), VolumeResolution::Primary(p1));
+    let plain = dir.join("backup.2026");
+    fs::write(&plain, b"not-a-volume").unwrap();
+    assert_eq!(
+        resolve_primary_volume(&plain),
+        VolumeResolution::Primary(plain)
+    );
+}
+
+#[test]
+fn extract_7z_error_summary_strips_slt_blocks_and_never_truncates_mid_word() {
+    use mithrilzip::archive::extract_7z_error_summary;
+
+    let raw_slt_stdout = "\
+7-Zip (z) 26.00 (x64) : Copyright (c) 1999-2026 Igor Pavlov : 2026-02-12
+ 64-bit locale=C.UTF-8 Threads:16 OPEN_MAX:1024, ASM
+
+Scanning the drive for archives:
+1 file, 1048576 bytes (1024 KiB)
+
+Listing archive: /tmp/Archive.part2.rar
+
+--
+Path = /tmp/Archive.part2.rar
+Type = Rar5
+ERRORS:
+Headers Error
+Physical Size = 1048576
+Total Physical Size = 1048576
+Characteristics = Volume
+
+----------
+Path = payload/data.bin
+Size = 2048000
+Packed Size = 1048576
+Modified = 2026-12-14 04:00:00
+Attributes = A
+CRC = 
+Encrypted = -
+Method = m0
+Block = 0
+Split Before = +
+Split After = +
+Volume Index = 1
+Characteristics = Volume
+";
+
+    let summary = extract_7z_error_summary(raw_slt_stdout, "");
+    assert!(
+        summary.contains("Headers Error"),
+        "expected 'Headers Error' in summary, got: {summary:?}"
+    );
+    for forbidden in [
+        "Split Before",
+        "Volume Index",
+        "Encrypted =",
+        "Characteristics",
+        "Path =",
+        "Physical Size",
+    ] {
+        assert!(
+            !summary.contains(forbidden),
+            "summary must not leak `-slt` metadata {forbidden:?}, got: {summary:?}"
+        );
+    }
+
+    // Verify oversized single error line truncates on word boundary (never mid-word).
+    let long_stderr = format!("ERROR: {}", "longword ".repeat(120));
+    let truncated = extract_7z_error_summary("", &long_stderr);
+    assert!(truncated.ends_with('…'));
+    assert!(truncated.chars().count() <= 600);
+    assert!(
+        truncated.ends_with("longword…"),
+        "truncation must land on a whole word boundary, got tail: {:?}",
+        &truncated[truncated.len().saturating_sub(24)..]
+    );
+}
+
+#[test]
+fn opening_secondary_7z_volume_redirects_to_volume_one_and_reports_missing_primary() {
+    use mithrilzip::archive::{CreateSettings, ErrorKind};
+
+    let engine = Engine::discover().expect("7-Zip engine must be available");
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    // Deterministic incompressible payload so `-v24k` splits cleanly into `.7z.001` + `.7z.002`+.
+    let mut bytes = Vec::with_capacity(64 * 1024);
+    let mut state: u32 = 0x1234_5678;
+    for _ in 0..(64 * 1024) {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+        bytes.push((state >> 24) as u8);
+    }
+    let payload_file = work.path().join("blob.bin");
+    fs::write(&payload_file, &bytes).unwrap();
+
+    let target = work.path().join("split.7z");
+    let first_volume = engine
+        .create_with_settings(
+            &target,
+            std::slice::from_ref(&payload_file),
+            CreateOptions {
+                format: FORMATS[1], // 7z
+                level: 0,           // store for predictable split size
+                password: None,
+                headers: false,
+            },
+            CreateSettings {
+                verify: false,
+                solid: Some(false),
+                volume_bytes: Some(24 * 1024),
+            },
+            &stop,
+        )
+        .unwrap();
+
+    let vol1 = first_volume;
+    let vol2 = vol1.with_file_name("split.7z.002");
+    assert!(vol1.is_file(), "expected .7z.001 at {}", vol1.display());
+    assert!(vol2.is_file(), "expected .7z.002 at {}", vol2.display());
+
+    // Opening `.7z.002` automatically redirects to `.7z.001` and lists/extracts cleanly.
+    let opened = engine.open(&vol2, None, &stop).unwrap();
+    assert_eq!(opened.path, vol1);
+    assert_eq!(opened.redirected_from.as_deref(), Some(vol2.as_path()));
+    assert!(opened.entries.iter().any(|e| e.name() == "blob.bin"));
+
+    let out_dir = temporary(Some(work.path())).unwrap();
+    let extracted = engine
+        .extract(&opened, out_dir.path(), None, None, &stop)
+        .unwrap();
+    assert_eq!(extracted.len(), 1);
+    assert_eq!(fs::read(&extracted[0]).unwrap(), bytes);
+
+    // Removing `.7z.001` and opening `.7z.002` returns MissingPrimaryVolume without 7z Headers Error.
+    fs::remove_file(&vol1).unwrap();
+    let err = engine.open(&vol2, None, &stop).unwrap_err();
+    assert_eq!(
+        err.kind,
+        ErrorKind::MissingPrimaryVolume {
+            expected_name: "split.7z.001".to_owned(),
+        }
+    );
+}

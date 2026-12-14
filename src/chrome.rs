@@ -19,6 +19,13 @@ pub enum Icon {
     Trash,
     Shield,
     Eye,
+    ExternalOpen,
+    Scissors,
+    Clipboard,
+    FolderPlus,
+    Menu,
+    Columns,
+    Comment,
     Folder,
     File,
     Archive,
@@ -75,6 +82,13 @@ impl Icon {
             Self::Trash => glyphs::TRASH,
             Self::Shield => glyphs::SHIELD_CHECK,
             Self::Eye => glyphs::EYE,
+            Self::ExternalOpen => glyphs::ARROW_SQUARE_OUT,
+            Self::Scissors => glyphs::SCISSORS,
+            Self::Clipboard => glyphs::CLIPBOARD,
+            Self::FolderPlus => glyphs::FOLDER_PLUS,
+            Self::Menu => glyphs::LIST,
+            Self::Columns => glyphs::COLUMNS,
+            Self::Comment => glyphs::CHAT_TEXT,
             Self::Folder => glyphs::FOLDER,
             Self::File => glyphs::FILE,
             Self::Archive => glyphs::FILE_ARCHIVE,
@@ -625,6 +639,16 @@ fn paint_accent(ui: &Ui, index: egui::layers::ShapeIdx, theme: Theme, response: 
             gradient(painter, rect, 17, rgb(p.accent), rgb(p.accent_end), true),
             gradient(painter, rect.shrink(1.0), 16, start, end, true),
         ])
+    } else if let Some(accent_border) = p.border_accent {
+        Shape::Vec(vec![
+            gradient(painter, rect, 17, start, end, true),
+            Shape::rect_stroke(
+                rect,
+                17,
+                Stroke::new(1.0_f32, fade(rgb(accent_border), 192)),
+                egui::StrokeKind::Inside,
+            ),
+        ])
     } else {
         gradient(painter, rect, 17, start, end, true)
     };
@@ -821,7 +845,7 @@ pub(crate) fn surface_shape(
         return Shape::Noop;
     }
     let p = theme.palette();
-    let dark = theme != Theme::Light;
+    let dark = !theme.is_light_mode();
     let (top, bottom) = match surface {
         Surface::Header => unreachable!(),
         Surface::Card => (rgb(p.card), mix(rgb(p.card), rgb(p.list), 0.45)),
@@ -847,27 +871,43 @@ pub(crate) fn surface_shape(
     } else {
         162
     };
+    let outer_border = if let Some(accent_border) = p.border_accent {
+        if matches!(surface, Surface::Overlay) {
+            fade(rgb(accent_border), if dark { 128 } else { 112 })
+        } else if let Some(subtle) = p.border_subtle {
+            fade(rgb(subtle), border_alpha)
+        } else {
+            fade(rgb(accent_border), if dark { 72 } else { 82 })
+        }
+    } else {
+        fade(rgb(p.line), border_alpha)
+    };
     let mut shapes = vec![
         shadow.as_shape(rect, radius).into(),
         gradient(painter, rect, radius, top, bottom, false),
         Shape::rect_stroke(
             rect,
             radius,
-            Stroke::new(1.0_f32, fade(rgb(p.line), border_alpha)),
+            Stroke::new(1.0_f32, outer_border),
             egui::StrokeKind::Inside,
         ),
     ];
     let inset = f32::from(radius).max(2.0);
     if rect.width() > 2.0 * inset {
+        let hairline = p.border_accent.unwrap_or(p.selected_line);
+        let hairline_alpha = if p.border_accent.is_some() {
+            if dark { 78 } else { 86 }
+        } else if dark {
+            42
+        } else {
+            46
+        };
         shapes.push(Shape::line_segment(
             [
                 pos2(rect.left() + inset, rect.top() + 0.5),
                 pos2(rect.right() - inset, rect.top() + 0.5),
             ],
-            Stroke::new(
-                1.0_f32,
-                fade(rgb(p.selected_line), if dark { 42 } else { 46 }),
-            ),
+            Stroke::new(1.0_f32, fade(rgb(hairline), hairline_alpha)),
         ));
     }
     Shape::Vec(shapes)
@@ -1008,6 +1048,14 @@ pub(crate) fn progress_width(ui: &mut Ui, fraction: Option<f32>, width: f32) {
     let [start, end] = theme.progress_colors();
     ui.painter()
         .add(gradient(ui.painter(), fill, 4, start, end, true));
+    if let Some(accent_border) = theme.palette().border_accent {
+        ui.painter().rect_stroke(
+            rect,
+            4.0,
+            Stroke::new(1.0_f32, fade(rgb(accent_border), 86)),
+            egui::StrokeKind::Inside,
+        );
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1075,6 +1123,78 @@ impl EtaEstimator {
         let secs = ((1.0 - frac) / rate).round().max(1.0) as u64;
         EtaDisplay::Remaining(secs)
     }
+}
+
+pub(crate) fn context_menu_item(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    shortcut: &str,
+    enabled: bool,
+    disabled_reason: Option<&str>,
+) -> Response {
+    let scale = crate::theme::FontScale::current(ui);
+    let height = (28.0 * scale.factor()).round();
+    let width = ui.available_width().max((224.0 * scale.factor()).round());
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(width, height),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    if enabled && response.hovered() {
+        let fill = ui.visuals().selection.bg_fill;
+        ui.painter().rect_filled(rect, 6.0, fill);
+        ui.painter().rect_stroke(
+            rect,
+            6.0,
+            Stroke::new(1.0_f32, ui.visuals().hyperlink_color.gamma_multiply(0.45)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let fg = if enabled {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color().gamma_multiply(0.6)
+    };
+    let icon_color = if enabled {
+        ui.visuals().text_color().gamma_multiply(0.88)
+    } else {
+        ui.visuals().weak_text_color().gamma_multiply(0.5)
+    };
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.left() + 14.0, rect.center().y),
+        Vec2::splat((15.0 * scale.factor()).round()),
+    );
+    icon.paint(ui.painter(), icon_rect, icon_color);
+    ui.painter().text(
+        pos2(rect.left() + 30.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(scale.size(13.5)),
+        fg,
+    );
+    if !shortcut.is_empty() {
+        ui.painter().text(
+            pos2(rect.right() - 10.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            shortcut,
+            egui::FontId::proportional(scale.size(12.0)),
+            ui.visuals()
+                .weak_text_color()
+                .gamma_multiply(if enabled { 0.9 } else { 0.5 }),
+        );
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    if !enabled
+        && let Some(reason) = disabled_reason
+        && !reason.is_empty()
+    {
+        return response.on_hover_text(reason);
+    }
+    response
 }
 
 pub(crate) fn format_eta(seconds: u64) -> String {
@@ -1474,7 +1594,7 @@ mod tests {
         let header_rect = Rect::from_min_size(Pos2::ZERO, vec2(1060.0, 48.0));
         let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter();
-            for theme in Theme::ALL {
+            for theme in Theme::all() {
                 assert!(matches!(
                     surface_shape(painter, header_rect, 0, theme, Surface::Header),
                     Shape::Noop

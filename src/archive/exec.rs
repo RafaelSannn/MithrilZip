@@ -1,4 +1,4 @@
-use super::{Engine, Error, PROGRESS_UNKNOWN, Result, check};
+use super::{Engine, Error, ErrorKind, PROGRESS_UNKNOWN, Result, check};
 #[cfg(windows)]
 use std::path::PathBuf;
 use std::{
@@ -132,13 +132,229 @@ impl Engine {
         if is_password_error(password.is_some(), &stdout, &stderr) {
             return Err(Error::password());
         }
-        let log = if stderr.trim().is_empty() {
-            stdout.trim()
-        } else {
-            stderr.trim()
-        };
-        Err(Error::new(log.chars().take(1100).collect::<String>()))
+        Err(Error::from_7z_output(&stdout, &stderr))
     }
+}
+
+/// Extracts a concise, user-safe error summary from raw `7z`/`7zz` stdout and stderr.
+///
+/// Never leaks `-slt` per-entry metadata blocks (`Path =`, `Encrypted =`, `Split Before =`,
+/// `Volume Index =`, etc.) and always truncates on complete line or word boundaries.
+pub fn extract_7z_error_summary(stdout: &str, stderr: &str) -> String {
+    const MAX_CHARS: usize = 600;
+    fn push_unique(collected: &mut Vec<String>, line: &str) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !collected
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(trimmed))
+        {
+            collected.push(trimmed.to_owned());
+        }
+    }
+
+    let mut collected: Vec<String> = Vec::new();
+
+    // 1. Relevant lines from stderr (skipping banners and `-slt` metadata).
+    for line in stderr.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || is_7z_banner_line(trimmed)
+            || is_slt_metadata_line(trimmed)
+            || trimmed.eq_ignore_ascii_case("ERRORS:")
+            || trimmed.eq_ignore_ascii_case("WARNINGS:")
+        {
+            continue;
+        }
+        push_unique(&mut collected, trimmed);
+    }
+
+    // 2. Relevant lines from stdout strictly before the `-slt` entry separator (`----------`).
+    let header_lines: Vec<&str> = stdout
+        .lines()
+        .take_while(|line| line.trim() != "----------")
+        .collect();
+    let mut in_errors_block = false;
+    for &line in &header_lines {
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case("ERRORS:") {
+            in_errors_block = true;
+            continue;
+        }
+        if in_errors_block {
+            if trimmed.is_empty()
+                || trimmed == "--"
+                || is_slt_metadata_line(trimmed)
+                || trimmed.eq_ignore_ascii_case("WARNINGS:")
+            {
+                in_errors_block = false;
+            } else {
+                push_unique(&mut collected, trimmed);
+                continue;
+            }
+        }
+        if !trimmed.is_empty()
+            && !is_7z_banner_line(trimmed)
+            && !is_slt_metadata_line(trimmed)
+            && is_explicit_7z_error_line(trimmed)
+        {
+            push_unique(&mut collected, trimmed);
+        }
+    }
+
+    // 3. Fallback: non-banner, non-metadata lines from the stdout header if still empty.
+    if collected.is_empty() {
+        for &line in &header_lines {
+            let trimmed = line.trim();
+            if !trimmed.is_empty()
+                && !is_7z_banner_line(trimmed)
+                && !is_slt_metadata_line(trimmed)
+                && !trimmed.eq_ignore_ascii_case("WARNINGS:")
+            {
+                push_unique(&mut collected, trimmed);
+            }
+        }
+    }
+
+    if collected.is_empty() {
+        return "7-Zip exited with an error.".to_owned();
+    }
+
+    truncate_clean_lines(&collected, MAX_CHARS)
+}
+
+pub(super) fn classify_7z_error(summary: &str) -> ErrorKind {
+    let lower = summary.to_ascii_lowercase();
+    if lower.contains("wrong password") || lower.contains("password is incorrect") {
+        ErrorKind::WrongPassword
+    } else if lower.contains("missing volume") {
+        ErrorKind::MissingVolume
+    } else if lower.contains("headers error") {
+        ErrorKind::HeadersError
+    } else if lower.contains("unexpected end of archive")
+        || lower.contains("unexpected end of data")
+    {
+        ErrorKind::UnexpectedEndOfArchive
+    } else if lower.contains("can not open the file as archive")
+        || lower.contains("cannot open the file as archive")
+        || lower.contains("can not open file as archive")
+        || lower.contains("is not archive")
+    {
+        ErrorKind::CannotOpenAsArchive
+    } else {
+        ErrorKind::Generic
+    }
+}
+
+fn is_slt_metadata_line(trimmed: &str) -> bool {
+    let key = if let Some((k, _)) = trimmed.split_once(" = ") {
+        k
+    } else if let Some(k) = trimmed.strip_suffix(" =") {
+        k
+    } else {
+        return false;
+    };
+    !key.is_empty()
+        && !key.contains(':')
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b' ' || b == b'/' || b == b'-')
+}
+
+fn is_7z_banner_line(trimmed: &str) -> bool {
+    if trimmed == "--" || trimmed == "----------" || trimmed.is_empty() {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("7-zip ")
+        || lower.starts_with("7-zip(")
+        || lower.contains("igor pavlov")
+        || lower.starts_with("64-bit ")
+        || lower.starts_with("32-bit ")
+        || lower.starts_with("scanning the drive")
+        || lower.starts_with("listing archive:")
+        || lower.starts_with("extracting archive:")
+        || lower.starts_with("testing archive:")
+        || lower.starts_with("creating archive:")
+        || lower.starts_with("updating archive:")
+        || lower.starts_with("open archive:")
+        || lower.starts_with("everything is ok")
+    {
+        return true;
+    }
+    // Skip summary size lines like "1 file, 1048576 bytes (1024 KiB)" or "2 folders, 5 files".
+    let digits = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits > 0 {
+        let rest = trimmed[digits..].to_ascii_lowercase();
+        if rest.starts_with(" file,")
+            || rest.starts_with(" files,")
+            || rest.starts_with(" folder,")
+            || rest.starts_with(" folders,")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_explicit_7z_error_line(trimmed: &str) -> bool {
+    let lower = trimmed.to_ascii_lowercase();
+    [
+        "error:",
+        "errors:",
+        "can not ",
+        "cannot ",
+        "headers error",
+        "unexpected end",
+        "missing volume",
+        "wrong password",
+        "data error",
+        "crc failed",
+        "sub items errors:",
+        "archives with errors:",
+        "open errors:",
+    ]
+    .iter()
+    .any(|needle| lower.starts_with(needle) || lower.contains(needle))
+}
+
+fn truncate_clean_lines(lines: &[String], max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for line in lines {
+        let line_chars = line.chars().count();
+        let sep = usize::from(!out.is_empty());
+        if used + sep + line_chars <= max_chars {
+            if sep == 1 {
+                out.push('\n');
+            }
+            out.push_str(line);
+            used += sep + line_chars;
+        } else if out.is_empty() {
+            // Single oversized line: truncate cleanly on a word boundary (never mid-word).
+            let budget = max_chars.saturating_sub(1);
+            let mut end_byte = 0usize;
+            let mut last_space = None;
+            for (count, (idx, ch)) in line.char_indices().enumerate() {
+                if count >= budget {
+                    break;
+                }
+                end_byte = idx + ch.len_utf8();
+                if ch.is_whitespace() {
+                    last_space = Some(idx);
+                }
+            }
+            let cut = last_space.filter(|&pos| pos > 0).unwrap_or(end_byte);
+            out.push_str(line[..cut].trim_end());
+            out.push('…');
+            break;
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 pub(super) fn configure_child_process(process: &mut Command, #[cfg(windows)] background: bool) {

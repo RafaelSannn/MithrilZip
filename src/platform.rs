@@ -177,6 +177,20 @@ fn publish_reports_the_failed_item_and_preserves_earlier_moves() {
     assert_eq!(fs::read_to_string(last).unwrap(), "still at source");
 }
 
+#[cfg(test)]
+#[test]
+fn parses_file_uri_list_with_spaces_utf8_and_comments() {
+    let raw = "# comment\nfile:///tmp/my%20folder/a%C3%A7%C3%A3o.txt\r\nfile://localhost/var/data.zip\nhttps://ignored.example/x\n";
+    let parsed = parse_uri_list(raw);
+    assert_eq!(
+        parsed,
+        vec![
+            PathBuf::from("/tmp/my folder/ação.txt"),
+            PathBuf::from("/var/data.zip"),
+        ]
+    );
+}
+
 pub fn prune_cache() {
     #[cfg(windows)]
     let clipboard = {
@@ -405,6 +419,147 @@ pub fn open(path: &Path) -> Result<()> {
     .arg(path)
     .spawn()?;
     Ok(())
+}
+
+/// Opens the native OS "Open With..." picker for `path` (with clean fallback).
+pub fn open_with(path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("rundll32.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .raw_arg("shell32.dll,OpenAs_RunDLL ")
+            .raw_arg(path)
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        for tool in ["kioclient", "kioclient5"] {
+            if std::process::Command::new(tool)
+                .arg("openWith")
+                .arg(path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                return Ok(());
+            }
+        }
+        if let Some(app) = rfd::FileDialog::new().set_title("Open With").pick_file() {
+            std::process::Command::new(app).arg(path).spawn()?;
+            return Ok(());
+        }
+        Ok(())
+    }
+}
+
+/// Cached probe for UI menus so opening a context menu does not spawn clipboard
+/// helpers on every frame.
+pub fn has_os_clipboard_files_cached() -> bool {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+
+    static CACHE: OnceLock<Mutex<Option<(Instant, bool)>>> = OnceLock::new();
+    let lock = CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, value)) = *guard
+        && at.elapsed() < Duration::from_millis(500)
+    {
+        return value;
+    }
+    let has = !read_os_clipboard_files().is_empty();
+    *guard = Some((Instant::now(), has));
+    has
+}
+
+/// Reads local file/folder paths currently stored in the OS clipboard (Explorer / Dolphin).
+pub fn read_os_clipboard_files() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    {
+        let Ok(_clip) = clipboard_win::Clipboard::new() else {
+            return Vec::new();
+        };
+        clipboard_win::get::<Vec<PathBuf>, _>(clipboard_win::formats::FileList)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| fs::symlink_metadata(p).is_ok())
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        let output = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            std::process::Command::new("wl-paste")
+                .args(["--no-newline", "--type", "text/uri-list"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+        } else {
+            None
+        }
+        .or_else(|| {
+            if std::env::var_os("DISPLAY").is_some() {
+                std::process::Command::new("xclip")
+                    .args(["-selection", "clipboard", "-o", "-t", "text/uri-list"])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+            } else {
+                None
+            }
+        });
+        let Some(output) = output else {
+            return Vec::new();
+        };
+        parse_uri_list(&String::from_utf8_lossy(&output.stdout))
+            .into_iter()
+            .filter(|p| fs::symlink_metadata(p).is_ok())
+            .collect()
+    }
+}
+
+#[cfg(any(not(windows), test))]
+fn parse_uri_list(raw: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some(rest) = trimmed
+            .strip_prefix("file://localhost/")
+            .map(|r| format!("/{r}"))
+            .or_else(|| trimmed.strip_prefix("file://").map(str::to_owned))
+        else {
+            continue;
+        };
+        if let Some(decoded) = percent_decode_path(&rest) {
+            out.push(PathBuf::from(decoded));
+        }
+    }
+    out
+}
+
+#[cfg(any(not(windows), test))]
+fn percent_decode_path(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            let val = u8::from_str_radix(hex, 16).ok()?;
+            out.push(val);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 pub fn open_shared_read(path: &Path) -> std::io::Result<std::fs::File> {

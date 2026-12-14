@@ -29,10 +29,12 @@ MithrilZip starts extracting the selection when you paste. For longer extraction
 | Task | Where to find it |
 | --- | --- |
 | Browse an archive | Double-click a folder. Use the up arrow or `Alt+↑` to go up. Type into the filter above the list. |
-| Quick Preview / Peek | Select a file inside an open archive and press `Space` (or click **Preview**) to inspect text, code, logs, images (`.png`, `.jpg`, `.bmp`, `.ico`), or file metadata without extracting to disk. Navigate with `↑` / `↓` and close with `Space` or `Esc`. |
-| Extract | Choose **Extract all** or **Extract selection** (`Ctrl+E`). **Open folder** becomes available after extraction. |
+| Quick Preview & Inspector | Select a file inside an open archive and press `Space` or `Ctrl+P` (or click **Preview**) to inspect text, code, logs, images (`.png`, `.jpg`, `.bmp`, `.ico`), or contextual item/folder metadata without extracting to disk. Navigate with `↑` / `↓` and close with `Space` or `Esc`. |
+| Extract | Use the **Extract** dropdown (**Smart extract**, **Extract here**, **Extract to…**, **Extract selection** `Ctrl+E`). **Open folder** becomes available after extraction. |
 | Compress | Choose **Create archive** or press `Ctrl+N`. Select files, folders, a format, and a destination. |
-| Edit a ZIP, 7z, or TAR | Use **Add to root** or **Delete**. |
+| Edit a ZIP, 7z, TAR, or WIM | Right-click inside an open archive (or use the toolbar/shortcuts) to **Rename** (`F2`), **Cut** (`Ctrl+X`), **Copy** (`Ctrl+C`), **Paste** (`Ctrl+V`, internal move/duplicate or paste from Explorer/Dolphin), **Add files/folder** (`Alt+A`) into the current subfolder, **Open in External App / Open With…**, or **Remove** (`Del`). Read-only formats (`.rar`, `.iso`, multi-volume) clearly disable write actions with tooltips. |
+| Technical columns & Comment | Click the **Columns** button or right-click the table header to toggle **Compressed**, **Rate %**, **CRC**, **Method**, and **Mode**. Archives with a header comment display a collapsible **Comment** bar at the bottom. |
+| CLI version & help | Run `mithrilzip --version` (`-V`) or `mithrilzip --help` (`-h`) without starting the GUI. |
 | Verify an archive | Choose **Test integrity** in the app or the Explorer submenu. Use **SHA-256** in Explorer to calculate a checksum. |
 | Change language | Choose English, Brazilian Portuguese, or Spanish in the top bar. |
 | Change appearance | Open **Settings → Theme** for Solarized Dark, the two Liquid Glass themes, Cyberpunk, Arcane, and Paul Tol – Muted (Protanopia Comfort). |

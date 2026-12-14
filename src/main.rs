@@ -18,6 +18,9 @@ mod window_chrome;
 
 fn main() -> eframe::Result {
     let mut args = std::env::args_os().skip(1).peekable();
+    if let Some(info) = desktop::parse_cli_info(args.peek().map(std::ffi::OsString::as_os_str)) {
+        std::process::exit(desktop::run_cli_info(info));
+    }
     if args.next_if(|arg| arg == "--batch-cli").is_some() {
         std::process::exit(desktop::run_batch_cli(args));
     }

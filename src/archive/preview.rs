@@ -2,7 +2,9 @@
 use super::exec::ChildJob;
 use super::{
     Archive, Engine, Error, Result, check,
-    exec::{configure_child_process, is_password_error, validate_password},
+    exec::{
+        configure_child_process, extract_7z_error_summary, is_password_error, validate_password,
+    },
     listing::stream,
 };
 #[cfg(not(windows))]
@@ -167,13 +169,13 @@ impl Engine {
         if is_password_error(password.is_some(), "", &stderr_text) {
             return Err(Error::password());
         }
-        let detail = stderr_text.trim();
-        let detail = if detail.is_empty() {
-            "This archive format does not support direct streaming preview.".to_owned()
+        if stderr_text.trim().is_empty() {
+            Err(Error::new(
+                "This archive format does not support direct streaming preview.",
+            ))
         } else {
-            detail.chars().take(1100).collect()
-        };
-        Err(Error::new(detail))
+            Err(Error::new(extract_7z_error_summary("", &stderr_text)))
+        }
     }
 }
 

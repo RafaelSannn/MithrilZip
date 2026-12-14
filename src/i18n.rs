@@ -434,22 +434,6 @@ impl Lang {
         )
     }
 
-    pub fn copy_to_file_manager(self) -> &'static str {
-        if cfg!(windows) {
-            self.text(
-                "Copiar para o Explorer",
-                "Copy to Explorer",
-                "Copiar al Explorador",
-            )
-        } else {
-            self.text(
-                "Copiar para o gerenciador de arquivos",
-                "Copy to file manager",
-                "Copiar al gestor de archivos",
-            )
-        }
-    }
-
     pub fn clipboard_ready_archive(self) -> &'static str {
         if cfg!(windows) {
             self.text(
@@ -809,6 +793,277 @@ impl Lang {
     pub fn preview_meta_modified(self) -> &'static str {
         self.text("Modificado", "Modified", "Modificado")
     }
+
+    pub fn ark_extract_here(self) -> &'static str {
+        self.text("Extrair aqui", "Extract here", "Extraer aquí")
+    }
+
+    pub fn ark_extract_all(self) -> &'static str {
+        self.text("Extrair tudo…", "Extract all…", "Extraer todo…")
+    }
+
+    pub fn ark_extract_to(self) -> &'static str {
+        self.text("Extrair para…", "Extract to…", "Extraer en…")
+    }
+
+    pub fn ark_extract_selection(self) -> &'static str {
+        self.text(
+            "Extrair seleção para…",
+            "Extract selection to…",
+            "Extraer selección en…",
+        )
+    }
+
+    pub fn ark_add_files(self) -> &'static str {
+        self.text("Adicionar arquivos…", "Add Files…", "Añadir archivos…")
+    }
+
+    pub fn ark_add_folder(self) -> &'static str {
+        self.text("Adicionar pasta…", "Add Folder…", "Añadir carpeta…")
+    }
+
+    pub fn ark_find(self) -> &'static str {
+        self.text("Buscar", "Find", "Buscar")
+    }
+
+    pub fn ark_open_external(self) -> &'static str {
+        self.text(
+            "Abrir em aplicativo externo",
+            "Open in External Application",
+            "Abrir en aplicación externa",
+        )
+    }
+
+    pub fn ark_open_short(self) -> &'static str {
+        self.text("Abrir externo", "Open", "Abrir externo")
+    }
+
+    pub fn ark_open_with(self) -> &'static str {
+        self.text("Abrir com…", "Open With…", "Abrir con…")
+    }
+
+    pub fn ark_rename(self) -> &'static str {
+        self.text("Renomear…", "Rename…", "Renombrar…")
+    }
+
+    pub fn ark_rename_title(self) -> &'static str {
+        self.text(
+            "Renomear no arquivo",
+            "Rename in archive",
+            "Renombrar en el archivo",
+        )
+    }
+
+    pub fn ark_remove_from_archive(self) -> &'static str {
+        self.text(
+            "Remover do arquivo",
+            "Remove from Archive",
+            "Eliminar del archivo",
+        )
+    }
+
+    pub fn ark_remove_short(self) -> &'static str {
+        self.text("Remover", "Remove", "Eliminar")
+    }
+
+    pub fn ark_cut(self) -> &'static str {
+        self.text("Recortar", "Cut", "Cortar")
+    }
+
+    pub fn ark_copy(self) -> &'static str {
+        self.text("Copiar", "Copy", "Copiar")
+    }
+
+    pub fn ark_paste(self) -> &'static str {
+        self.text("Colar", "Paste", "Pegar")
+    }
+
+    pub fn ark_comment_header(self) -> &'static str {
+        self.text("Comentário", "Comment", "Comentario")
+    }
+
+    pub fn ark_columns(self) -> &'static str {
+        self.text("Colunas", "Columns", "Columnas")
+    }
+
+    pub fn ark_col_compressed(self) -> &'static str {
+        self.text("Comprimido", "Compressed", "Comprimido")
+    }
+
+    pub fn ark_col_rate(self) -> &'static str {
+        self.text("Taxa", "Rate", "Tasa")
+    }
+
+    pub fn ark_col_crc(self) -> &'static str {
+        self.text("CRC", "CRC", "CRC")
+    }
+
+    pub fn ark_col_method(self) -> &'static str {
+        self.text("Método", "Method", "Método")
+    }
+
+    pub fn ark_col_mode(self) -> &'static str {
+        self.text("Atributos", "Mode", "Modo")
+    }
+
+    pub fn ark_menu(self) -> &'static str {
+        self.text("Menu", "Menu", "Menú")
+    }
+
+    pub fn readonly_multivolume(self) -> &'static str {
+        self.text(
+            "Arquivos divididos (multi-volume) são somente-leitura.",
+            "Split / multi-volume archives are read-only.",
+            "Los archivos divididos (multivolumen) son de solo lectura.",
+        )
+    }
+
+    pub fn readonly_compressed_tar(self) -> &'static str {
+        self.text(
+            "Arquivos TAR compactados são somente-leitura.",
+            "Compressed TAR archives are read-only.",
+            "Los archivos TAR comprimidos son de solo lectura.",
+        )
+    }
+
+    pub fn readonly_format(self, ext: &str) -> String {
+        let label = if ext.is_empty() {
+            self.text("Este formato", "This format", "Este formato")
+        } else {
+            ext
+        };
+        match self {
+            Self::Pt => format!("Formato {label} é somente-leitura."),
+            Self::En => format!("Format {label} is read-only."),
+            Self::Es => format!("El formato {label} es de solo lectura."),
+        }
+    }
+
+    pub fn disabled_select_file(self) -> &'static str {
+        self.text(
+            "Selecione um arquivo para esta ação.",
+            "Select a single file for this action.",
+            "Selecciona un archivo para esta acción.",
+        )
+    }
+
+    pub fn disabled_folder_preview(self) -> &'static str {
+        self.text(
+            "Pastas não possuem preview direto.",
+            "Folders do not support direct preview.",
+            "Las carpetas no admiten vista previa directa.",
+        )
+    }
+
+    pub fn disabled_select_item(self) -> &'static str {
+        self.text(
+            "Selecione ao menos um item.",
+            "Select at least one item.",
+            "Selecciona al menos un elemento.",
+        )
+    }
+
+    pub fn disabled_clipboard_empty(self) -> &'static str {
+        self.text(
+            "Nada recortado ou copiado para colar.",
+            "Nothing cut or copied to paste.",
+            "No hay nada cortado o copiado para pegar.",
+        )
+    }
+
+    pub fn status_cut_ready(self) -> &'static str {
+        self.text(
+            "Itens marcados para mover (Ctrl+V na pasta de destino).",
+            "Items marked to move (Ctrl+V in the target folder).",
+            "Elementos marcados para mover (Ctrl+V en la carpeta destino).",
+        )
+    }
+
+    pub fn status_renamed(self) -> &'static str {
+        self.text(
+            "Item renomeado no arquivo",
+            "Item renamed in archive",
+            "Elemento renombrado en el archivo",
+        )
+    }
+
+    pub fn status_moved(self) -> &'static str {
+        self.text(
+            "Itens movidos no arquivo",
+            "Items moved in archive",
+            "Elementos movidos en el archivo",
+        )
+    }
+
+    pub fn status_duplicated(self) -> &'static str {
+        self.text(
+            "Itens colados no arquivo",
+            "Items pasted into archive",
+            "Elementos pegados en el archivo",
+        )
+    }
+
+    pub fn status_opened_from_volume_one(self, primary_name: &str) -> String {
+        match self {
+            Lang::Pt => format!("Aberto a partir do volume 1 ({primary_name})"),
+            Lang::En => format!("Opened from volume 1 ({primary_name})"),
+            Lang::Es => format!("Abierto desde el volumen 1 ({primary_name})"),
+        }
+    }
+
+    pub fn format_archive_error(self, error: &mithrilzip::archive::Error) -> String {
+        use mithrilzip::archive::ErrorKind;
+
+        let tech_label = self.text("Detalhe técnico:", "Technical detail:", "Detalle técnico:");
+        let with_detail = |friendly: &str| {
+            let detail = error.detail.trim();
+            if detail.is_empty() {
+                friendly.to_owned()
+            } else {
+                format!("{friendly}\n\n{tech_label} {detail}")
+            }
+        };
+
+        match &error.kind {
+            ErrorKind::MissingPrimaryVolume { expected_name } => match self {
+                Lang::Pt => format!(
+                    "Este arquivo é um volume secundário, mas o volume 1 ({expected_name}) não foi encontrado na mesma pasta.\n\nMantenha todas as partes na mesma pasta e abra o volume 1."
+                ),
+                Lang::En => format!(
+                    "This file is a secondary volume, but volume 1 ({expected_name}) was not found in the same folder.\n\nKeep all parts in the same folder and open volume 1."
+                ),
+                Lang::Es => format!(
+                    "Este archivo es un volumen secundario, pero no se encontró el volumen 1 ({expected_name}) en la misma carpeta.\n\nMantén todas las partes en la misma carpeta y abre el volumen 1."
+                ),
+            },
+            ErrorKind::HeadersError => with_detail(self.text(
+                "O cabeçalho do arquivo está corrompido ou incompleto (ou falta uma parte de um arquivo dividido).",
+                "The archive header is corrupted or incomplete (or a part of a split archive is missing).",
+                "La cabecera del archivo está dañada o incompleta (o falta una parte de un archivo dividido).",
+            )),
+            ErrorKind::UnexpectedEndOfArchive => with_detail(self.text(
+                "Fim inesperado do arquivo. O download pode estar incompleto ou o arquivo foi truncado.",
+                "Unexpected end of archive. The download may be incomplete or the file is truncated.",
+                "Fin inesperado del archivo. La descarga puede estar incompleta o el archivo está truncado.",
+            )),
+            ErrorKind::CannotOpenAsArchive => with_detail(self.text(
+                "Não foi possível abrir este item como um arquivo compactado válido.",
+                "Could not open this file as a valid archive.",
+                "No se pudo abrir este elemento como un archivo comprimido válido.",
+            )),
+            ErrorKind::MissingVolume => with_detail(self.text(
+                "Falta um ou mais volumes deste arquivo dividido na mesma pasta.",
+                "One or more volumes of this split archive are missing from the folder.",
+                "Falta uno o más volúmenes de este archivo dividido en la misma carpeta.",
+            )),
+            ErrorKind::WrongPassword => with_detail(self.text(
+                "Senha incorreta para este arquivo compactado.",
+                "Incorrect password for this archive.",
+                "Contraseña incorrecta para este archivo comprimido.",
+            )),
+            ErrorKind::Generic => error.to_string(),
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -955,7 +1210,6 @@ mod tests {
                 lang.assoc_dolphin_button(),
                 lang.assoc_dolphin_installed(),
                 lang.assoc_dolphin_hint(),
-                lang.copy_to_file_manager(),
                 lang.clipboard_ready_archive(),
                 lang.clipboard_ready_local(),
                 lang.clipboard_linux_missing_tool(),
@@ -988,8 +1242,76 @@ mod tests {
                 lang.preview_meta_compressed(),
                 lang.preview_meta_ratio(),
                 lang.preview_meta_modified(),
+                lang.ark_extract_here(),
+                lang.ark_extract_all(),
+                lang.ark_extract_to(),
+                lang.ark_extract_selection(),
+                lang.ark_add_files(),
+                lang.ark_add_folder(),
+                lang.ark_find(),
+                lang.ark_open_external(),
+                lang.ark_open_short(),
+                lang.ark_open_with(),
+                lang.ark_rename(),
+                lang.ark_rename_title(),
+                lang.ark_remove_from_archive(),
+                lang.ark_remove_short(),
+                lang.ark_cut(),
+                lang.ark_copy(),
+                lang.ark_paste(),
+                lang.ark_comment_header(),
+                lang.ark_columns(),
+                lang.ark_col_compressed(),
+                lang.ark_col_rate(),
+                lang.ark_col_crc(),
+                lang.ark_col_method(),
+                lang.ark_col_mode(),
+                lang.ark_menu(),
+                lang.readonly_multivolume(),
+                lang.readonly_compressed_tar(),
+                lang.disabled_select_file(),
+                lang.disabled_folder_preview(),
+                lang.disabled_select_item(),
+                lang.disabled_clipboard_empty(),
+                lang.status_cut_ready(),
+                lang.status_renamed(),
+                lang.status_moved(),
+                lang.status_duplicated(),
             ] {
                 assert!(!value.trim().is_empty());
+            }
+            assert!(
+                lang.status_opened_from_volume_one("game.part1.rar")
+                    .contains("game.part1.rar")
+            );
+            let missing_err = mithrilzip::archive::Error {
+                detail: String::new(),
+                needs_password: false,
+                canceled: false,
+                kind: mithrilzip::archive::ErrorKind::MissingPrimaryVolume {
+                    expected_name: "game.part1.rar".to_owned(),
+                },
+            };
+            assert!(
+                lang.format_archive_error(&missing_err)
+                    .contains("game.part1.rar")
+            );
+            for kind in [
+                mithrilzip::archive::ErrorKind::HeadersError,
+                mithrilzip::archive::ErrorKind::UnexpectedEndOfArchive,
+                mithrilzip::archive::ErrorKind::CannotOpenAsArchive,
+                mithrilzip::archive::ErrorKind::MissingVolume,
+                mithrilzip::archive::ErrorKind::WrongPassword,
+            ] {
+                let err = mithrilzip::archive::Error {
+                    detail: "Headers Error".to_owned(),
+                    needs_password: false,
+                    canceled: false,
+                    kind,
+                };
+                let formatted = lang.format_archive_error(&err);
+                assert!(formatted.contains("Headers Error"));
+                assert!(formatted.lines().count() >= 3);
             }
         }
     }

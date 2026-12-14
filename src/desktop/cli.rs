@@ -4,11 +4,95 @@ use mithrilzip::batch;
 use mithrilzip::performance::{self, Controller, Profile};
 use std::{
     collections::{BTreeSet, VecDeque},
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::Write,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CliInfo {
+    Version,
+    Help,
+}
+
+pub(crate) fn parse_cli_info(first: Option<&OsStr>) -> Option<CliInfo> {
+    match first.and_then(OsStr::to_str) {
+        Some("--version" | "-V") => Some(CliInfo::Version),
+        Some("--help" | "-h") => Some(CliInfo::Help),
+        _ => None,
+    }
+}
+
+fn version_line_for(product_name: Option<&str>, version: &str) -> String {
+    let product = product_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("MithrilZip");
+    format!("{product} {version}")
+}
+
+pub(crate) fn version_line() -> String {
+    version_line_for(
+        crate::theme::overlay::PRODUCT_NAME,
+        env!("CARGO_PKG_VERSION"),
+    )
+}
+
+pub(crate) fn help_text() -> String {
+    format!(
+        "{}\n\n\
+         Usage:\n  \
+           mithrilzip [OPTIONS] [ARCHIVE]\n\n\
+         Options:\n  \
+           -- <archive>                     Open an archive (safe for names starting with '-')\n  \
+           --extract <archive>              Extract archive to a chosen folder\n  \
+           --extract-here <archive>         Extract archive next to the file (compact window)\n  \
+           --extract-smart <archive>        Smart-extract archive (compact window)\n  \
+           --extract-folder <archive>       Extract archive into a named subfolder (compact window)\n  \
+           --extract-batch [OPTS] [--] ...  Open batch extraction for multiple archives\n  \
+           --batch-cli --dest <dir> ...     Run unattended CLI batch extraction\n  \
+           --add <paths...>                 Create an archive from files or folders\n  \
+           --quick-zip [--] <paths...>      Quick-compress selection to .zip (compact window)\n  \
+           --quick-7z [--] <paths...>       Quick-compress selection to .7z (compact window)\n  \
+           --test <archive>                 Test archive integrity\n  \
+           --hash <file>                    Compute or verify SHA-256 digest\n  \
+           -V, --version                    Print version information and exit\n  \
+           -h, --help                       Print this help message and exit\n\n\
+         Batch options:\n  \
+           --dest <dir>                     Destination folder (required for --batch-cli)\n  \
+           --threads <n>                    Per-archive extraction thread limit\n  \
+           --profile <auto|background|turbo>\n",
+        version_line()
+    )
+}
+
+#[cfg(windows)]
+fn attach_parent_console_if_needed() {
+    use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, System::Console::*};
+    // Prefer inherited redirections. A GUI-subsystem executable may need its parent's console.
+    unsafe {
+        let stdout = GetStdHandle(STD_OUTPUT_HANDLE);
+        let stderr = GetStdHandle(STD_ERROR_HANDLE);
+        if (stdout.is_null() || stdout == INVALID_HANDLE_VALUE)
+            && (stderr.is_null() || stderr == INVALID_HANDLE_VALUE)
+        {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+pub(crate) fn run_cli_info(info: CliInfo) -> i32 {
+    #[cfg(windows)]
+    attach_parent_console_if_needed();
+    let mut stdout = std::io::stdout().lock();
+    let result = match info {
+        CliInfo::Version => writeln!(stdout, "{}", version_line()),
+        CliInfo::Help => write!(stdout, "{}", help_text()),
+    };
+    let _ = stdout.flush();
+    i32::from(result.is_err())
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Destination {
@@ -126,7 +210,7 @@ pub(crate) fn run_batch_cli(args: impl Iterator<Item = OsString>) -> i32 {
     static STOP: AtomicBool = AtomicBool::new(false);
     #[cfg(windows)]
     {
-        use windows_sys::Win32::{Foundation::INVALID_HANDLE_VALUE, System::Console::*};
+        use windows_sys::Win32::System::Console::*;
         unsafe extern "system" fn on_console_event(event: u32) -> i32 {
             if matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
                 STOP.store(true, Ordering::Relaxed);
@@ -135,15 +219,8 @@ pub(crate) fn run_batch_cli(args: impl Iterator<Item = OsString>) -> i32 {
                 0
             }
         }
-        // Prefer inherited redirections. A GUI-subsystem executable may need its parent's console.
+        attach_parent_console_if_needed();
         unsafe {
-            let stdout = GetStdHandle(STD_OUTPUT_HANDLE);
-            let stderr = GetStdHandle(STD_ERROR_HANDLE);
-            if (stdout.is_null() || stdout == INVALID_HANDLE_VALUE)
-                && (stderr.is_null() || stderr == INVALID_HANDLE_VALUE)
-            {
-                AttachConsole(ATTACH_PARENT_PROCESS);
-            }
             SetConsoleCtrlHandler(Some(on_console_event), 1);
         }
     }
@@ -275,6 +352,76 @@ impl Launch {
             Some("--hash") => path.map(Self::Hash).unwrap_or(Self::Empty),
             Some("--") => path.map(Self::Open).unwrap_or(Self::Empty),
             _ => Self::Open(Self::absolutize(first.into())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_version_and_help_flags_without_intercepting_paths() {
+        assert_eq!(
+            parse_cli_info(Some(OsStr::new("--version"))),
+            Some(CliInfo::Version)
+        );
+        assert_eq!(
+            parse_cli_info(Some(OsStr::new("-V"))),
+            Some(CliInfo::Version)
+        );
+        assert_eq!(
+            parse_cli_info(Some(OsStr::new("--help"))),
+            Some(CliInfo::Help)
+        );
+        assert_eq!(parse_cli_info(Some(OsStr::new("-h"))), Some(CliInfo::Help));
+        assert_eq!(parse_cli_info(None), None);
+        assert_eq!(parse_cli_info(Some(OsStr::new("--"))), None);
+        assert_eq!(parse_cli_info(Some(OsStr::new("archive.zip"))), None);
+        assert_eq!(parse_cli_info(Some(OsStr::new("-v"))), None);
+
+        // `-- --version` must still open a file literally named `--version`.
+        let launch = Launch::parse([OsString::from("--"), OsString::from("--version")].into_iter());
+        assert!(matches!(launch, Launch::Open(path) if path.ends_with("--version")));
+    }
+
+    #[test]
+    fn formats_version_line_with_default_and_overlay_product_name() {
+        assert_eq!(version_line_for(None, "0.8.0"), "MithrilZip 0.8.0");
+        assert_eq!(version_line_for(Some("  "), "0.8.0"), "MithrilZip 0.8.0");
+        assert_eq!(
+            version_line_for(Some("MithrilZip Gold"), "0.8.1"),
+            "MithrilZip Gold 0.8.1"
+        );
+        assert_eq!(
+            version_line(),
+            version_line_for(
+                crate::theme::overlay::PRODUCT_NAME,
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+    }
+
+    #[test]
+    fn help_text_lists_core_cli_flags() {
+        let help = help_text();
+        assert!(help.starts_with(&version_line()));
+        for flag in [
+            "--extract",
+            "--extract-here",
+            "--extract-smart",
+            "--extract-folder",
+            "--extract-batch",
+            "--batch-cli",
+            "--add",
+            "--quick-zip",
+            "--quick-7z",
+            "--test",
+            "--hash",
+            "-V, --version",
+            "-h, --help",
+        ] {
+            assert!(help.contains(flag), "missing {flag} in help text");
         }
     }
 }

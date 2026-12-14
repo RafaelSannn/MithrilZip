@@ -5,10 +5,10 @@ mod dialogs;
 mod preview;
 mod tasks;
 
-pub(crate) use self::cli::{Destination, Launch, run_batch_cli};
+pub(crate) use self::cli::{Destination, Launch, parse_cli_info, run_batch_cli, run_cli_info};
 pub(crate) use self::compact_extract::{run_compact_extract, run_compact_quick_create};
 
-use self::archive_view::RowAction;
+use self::archive_view::{ArchiveColumns, ArchiveSortColumn, InternalClipboard, RowAction};
 use self::cli::{BatchRequest, performance_preference, profile_label};
 use self::dialogs::{AssociationsDialog, Sheet, Sources};
 use self::preview::QuickPreview;
@@ -95,6 +95,12 @@ struct Desktop {
     anchor: Option<usize>,
     scroll_to_row: Option<usize>,
     preview: QuickPreview,
+    internal_clipboard: Option<InternalClipboard>,
+    open_sessions: Vec<tempfile::TempDir>,
+    archive_columns: ArchiveColumns,
+    archive_sort: (ArchiveSortColumn, bool),
+    focus_archive_filter: bool,
+    comment_expanded: bool,
     fs_browser: FsBrowser,
     launch: Option<Launch>,
     running: Option<Running>,
@@ -115,6 +121,7 @@ struct Desktop {
 
 impl Desktop {
     fn new(launch: Launch) -> Self {
+        crate::theme::overlay::ext::on_startup();
         let language_preference = Lang::preference();
         let lang = language_preference.unwrap_or_else(Lang::system);
         Self {
@@ -132,6 +139,12 @@ impl Desktop {
             anchor: None,
             scroll_to_row: None,
             preview: QuickPreview::new(),
+            internal_clipboard: None,
+            open_sessions: Vec::new(),
+            archive_columns: ArchiveColumns::default(),
+            archive_sort: (ArchiveSortColumn::Name, true),
+            focus_archive_filter: false,
+            comment_expanded: true,
             fs_browser: FsBrowser::new(),
             launch: Some(launch),
             running: None,
@@ -212,6 +225,8 @@ impl Desktop {
         self.anchor = None;
         self.scroll_to_row = None;
         self.preview.close();
+        self.internal_clipboard = None;
+        self.open_sessions.clear();
         self.archive_drag = None;
         self.sheet = None;
         ctx.send_viewport_cmd(egui::ViewportCommand::Title("MithrilZip".into()));
@@ -301,15 +316,52 @@ impl Desktop {
             self.preview.close();
             return;
         }
-        if !editing && self.archive.is_some() && consume(Modifiers::NONE, Key::Space) {
-            if self.preview.is_open() {
-                self.preview.close();
-            } else if let (Some(archive), Some(entry_id)) =
-                (&self.archive, self.primary_selected_entry())
-            {
-                self.preview
-                    .open_entry(archive, entry_id, self.password.as_deref());
+        if self.archive.is_some() && consume(Modifiers::COMMAND, Key::F) {
+            self.focus_archive_filter = true;
+            return;
+        }
+        if !editing
+            && self.archive.is_some()
+            && (consume(Modifiers::NONE, Key::Space) || consume(Modifiers::COMMAND, Key::P))
+        {
+            if let Some(archive) = self.archive.clone() {
+                let single_file = self
+                    .primary_selected_entry()
+                    .filter(|&id| !archive.entries[id].directory);
+                if self.preview.is_open() || single_file.is_some() {
+                    self.preview
+                        .toggle(&archive, single_file, self.password.as_deref());
+                }
             }
+            return;
+        }
+        if !editing && self.archive.is_some() && consume(Modifiers::NONE, Key::F2) {
+            self.row_action(ctx, RowAction::Rename);
+            return;
+        }
+        if !editing && self.archive.is_some() && consume(Modifiers::ALT, Key::A) {
+            self.pick_and_add_files(ctx);
+            return;
+        }
+        if !editing
+            && !label_selected
+            && self.archive.is_some()
+            && consume(Modifiers::COMMAND, Key::X)
+        {
+            self.row_action(ctx, RowAction::Cut);
+            return;
+        }
+        if !editing
+            && self.archive.is_some()
+            && (consume(Modifiers::COMMAND, Key::V)
+                || ctx.input(|input| {
+                    input
+                        .events
+                        .iter()
+                        .any(|ev| matches!(ev, egui::Event::Paste(_)))
+                }))
+        {
+            self.paste_into_archive(ctx);
             return;
         }
         if !editing && self.archive.is_some() && !self.rows.is_empty() {
@@ -576,72 +628,7 @@ impl Desktop {
                 );
                 interactive.push(settings.rect);
                 chrome::popup(ui, &settings, |ui| {
-                    self.performance_menu(ui, ctx);
-                    chrome::submenu(ui, self.text("Tema", "Theme", "Tema"), |ui| {
-                        for theme in Theme::ALL {
-                            if chrome::menu_option(ui, self.theme == theme, theme.label(self.lang))
-                                .clicked()
-                            {
-                                self.theme = theme;
-                                theme.apply(ctx);
-                                theme.save();
-                                ui.close();
-                            }
-                        }
-                    });
-                    chrome::submenu(ui, self.lang.font_size_menu(), |ui| {
-                        for scale in FontScale::ALL {
-                            if chrome::menu_option(
-                                ui,
-                                self.font_scale == scale,
-                                scale.label(self.lang),
-                            )
-                            .clicked()
-                            {
-                                self.font_scale = scale;
-                                scale.apply(ctx);
-                                scale.save();
-                                ui.close();
-                            }
-                        }
-                    });
-                    if ui
-                        .add_enabled(idle, egui::Button::new(self.lang.assoc_menu_entry()))
-                        .clicked()
-                    {
-                        ui.close();
-                        let focused = ctx.input(|input| input.focused);
-                        self.sheet = Some(Sheet::Associations(AssociationsDialog::open(focused)));
-                    }
-                    #[cfg(not(windows))]
-                    if let Some(notice) = self
-                        .updater
-                        .as_ref()
-                        .and_then(crate::update::Updater::available_notice)
-                        .cloned()
-                    {
-                        ui.separator();
-                        let label = format!(
-                            "{} v{} — {}",
-                            self.lang.update_available_short(),
-                            notice.version,
-                            self.lang.update_open_release_page()
-                        );
-                        if ui.button(label).clicked() {
-                            let _ = platform::open(Path::new(&notice.page_url));
-                            ui.close();
-                        }
-                    }
-                    if ui
-                        .add_enabled(
-                            idle,
-                            egui::Button::new(self.text("Sobre", "About", "Acerca de")),
-                        )
-                        .clicked()
-                    {
-                        ui.close();
-                        self.sheet = Some(Sheet::About);
-                    }
+                    self.settings_menu_contents(ui, ctx, idle);
                 });
 
                 if idle && let Some(updater) = &mut self.updater {
@@ -761,6 +748,74 @@ impl Desktop {
         let _ = drag_rect;
 
         (maximize_rect, interactive)
+    }
+
+    pub(super) fn settings_menu_contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        idle: bool,
+    ) {
+        self.performance_menu(ui, ctx);
+        chrome::submenu(ui, self.text("Tema", "Theme", "Tema"), |ui| {
+            for theme in Theme::all() {
+                if chrome::menu_option(ui, self.theme == theme, theme.label(self.lang)).clicked() {
+                    self.theme = theme;
+                    theme.apply(ctx);
+                    theme.save();
+                    ui.close();
+                }
+            }
+        });
+        chrome::submenu(ui, self.lang.font_size_menu(), |ui| {
+            for scale in FontScale::ALL {
+                if chrome::menu_option(ui, self.font_scale == scale, scale.label(self.lang))
+                    .clicked()
+                {
+                    self.font_scale = scale;
+                    scale.apply(ctx);
+                    scale.save();
+                    ui.close();
+                }
+            }
+        });
+        if ui
+            .add_enabled(idle, egui::Button::new(self.lang.assoc_menu_entry()))
+            .clicked()
+        {
+            ui.close();
+            let focused = ctx.input(|input| input.focused);
+            self.sheet = Some(Sheet::Associations(AssociationsDialog::open(focused)));
+        }
+        #[cfg(not(windows))]
+        if let Some(notice) = self
+            .updater
+            .as_ref()
+            .and_then(crate::update::Updater::available_notice)
+            .cloned()
+        {
+            ui.separator();
+            let label = format!(
+                "{} v{} — {}",
+                self.lang.update_available_short(),
+                notice.version,
+                self.lang.update_open_release_page()
+            );
+            if ui.button(label).clicked() {
+                let _ = platform::open(Path::new(&notice.page_url));
+                ui.close();
+            }
+        }
+        if ui
+            .add_enabled(
+                idle,
+                egui::Button::new(self.text("Sobre", "About", "Acerca de")),
+            )
+            .clicked()
+        {
+            ui.close();
+            self.sheet = Some(Sheet::About);
+        }
     }
 
     fn performance_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -909,6 +964,7 @@ impl eframe::App for Desktop {
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.preview.close();
+        self.open_sessions.clear();
         self.clipboard = None;
         if let Some(running) = &self.running {
             running.stop.store(true, Ordering::Relaxed);
@@ -1024,22 +1080,40 @@ impl eframe::App for Desktop {
             );
         }
         if self.archive.is_some() {
-            egui::Panel::top("toolbar")
+            let toolbar = egui::Panel::top("toolbar")
                 .show_separator_line(false)
                 .frame(bar(6))
                 .show_inside(ui, |ui| {
                     ui.add_enabled_ui(self.running.is_none(), |ui| self.toolbar(ui, &ctx));
                 });
+            if let Some(accent_border) = theme.palette().border_accent {
+                let r = toolbar.response.rect;
+                let color = crate::theme::rgb(accent_border);
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(r.left() + 12.0, r.bottom() - 0.5),
+                        egui::pos2(r.right() - 12.0, r.bottom() - 0.5),
+                    ],
+                    egui::Stroke::new(
+                        1.0_f32,
+                        egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 72),
+                    ),
+                );
+            }
         }
         egui::Panel::bottom("status")
             .show_separator_line(false)
             .frame(bar(8))
             .show_inside(ui, |ui| self.footer(ui));
+        let center_margin = if self.archive.is_some() { 12 } else { 18 };
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().inner_margin(18))
+            .frame(egui::Frame::new().inner_margin(center_margin))
             .show_inside(ui, |ui| {
                 ui.add_enabled_ui(self.running.is_none(), |ui| {
                     if let Some(archive) = self.archive.clone() {
+                        if let Some(comment) = archive.comment.as_deref() {
+                            self.comment_bar(ui, comment, theme);
+                        }
                         let card = ui.painter().add(egui::Shape::Noop);
                         let right_rect = if self.preview.is_open() {
                             let max_preview = (ui.available_width() - 320.0).clamp(250.0, 560.0);
@@ -1059,8 +1133,8 @@ impl eframe::App for Desktop {
                             let info = egui::Panel::right("archive-info")
                                 .show_separator_line(false)
                                 .resizable(false)
-                                .exact_size(222.0)
-                                .frame(egui::Frame::new().inner_margin(15))
+                                .exact_size(226.0)
+                                .frame(egui::Frame::new().inner_margin(14))
                                 .show_inside(ui, |ui| self.info(ui, &archive));
                             info.response.rect
                         };
@@ -1076,9 +1150,9 @@ impl eframe::App for Desktop {
                         );
                         let files =
                             egui::Frame::new()
-                                .inner_margin(12)
+                                .inner_margin(10)
                                 .outer_margin(egui::Margin {
-                                    right: 13,
+                                    right: 11,
                                     ..egui::Margin::ZERO
                                 });
                         let list = ui.painter().add(egui::Shape::Noop);
@@ -1087,7 +1161,7 @@ impl eframe::App for Desktop {
                             .show_inside(ui, |ui| self.contents(ui, &ctx, &archive));
                         let rect = contents.response.rect;
                         let rect =
-                            egui::Rect::from_min_max(rect.min, rect.max - egui::vec2(13.0, 0.0));
+                            egui::Rect::from_min_max(rect.min, rect.max - egui::vec2(11.0, 0.0));
                         ui.painter().set(
                             list,
                             chrome::surface_shape(ui.painter(), rect, 17, theme, Surface::List),
@@ -1097,6 +1171,7 @@ impl eframe::App for Desktop {
                     }
                 });
             });
+        crate::theme::overlay::ext::paint_window_accent(ui, theme);
         self.dialog(
             &ctx,
             chrome::surface_frame(ui).inner_margin(18).corner_radius(17),
@@ -1275,7 +1350,7 @@ mod tests {
         for scale in FontScale::ALL {
             desktop.font_scale = scale;
             scale.apply(&ctx);
-            for theme in Theme::ALL {
+            for theme in Theme::all() {
                 desktop.theme = theme;
                 theme.apply(&ctx);
                 let screen = egui::RawInput {

@@ -37,6 +37,22 @@ pub(super) enum Task {
     Add {
         archive: Arc<Archive>,
         sources: Vec<PathBuf>,
+        folder: String,
+    },
+    Rename {
+        archive: Arc<Archive>,
+        id: usize,
+        new_name: String,
+    },
+    MoveEntries {
+        archive: Arc<Archive>,
+        ids: Vec<usize>,
+        dest_folder: String,
+    },
+    CopyEntries {
+        archive: Arc<Archive>,
+        ids: Vec<usize>,
+        dest_folder: String,
     },
     Delete {
         archive: Arc<Archive>,
@@ -52,6 +68,7 @@ pub(super) enum Task {
     OpenItem {
         archive: Arc<Archive>,
         id: usize,
+        open_with: bool,
     },
     Extract {
         archive: Arc<Archive>,
@@ -82,6 +99,9 @@ impl Task {
             | Self::BatchItem { source: path, .. } => path,
             Self::BatchPair { sources, .. } => &sources[0],
             Self::Add { archive, .. }
+            | Self::Rename { archive, .. }
+            | Self::MoveEntries { archive, .. }
+            | Self::CopyEntries { archive, .. }
             | Self::Delete { archive, .. }
             | Self::Test(archive)
             | Self::OpenItem { archive, .. }
@@ -124,8 +144,48 @@ impl Task {
                     &AtomicBool::new(false),
                 )?))
             }
-            Self::Add { archive, sources } => {
-                engine.add(archive, sources, password, cancel)?;
+            Self::Add {
+                archive,
+                sources,
+                folder,
+            } => {
+                engine.add_in_folder(archive, sources, folder, password, cancel)?;
+                Ok(Answer::Opened(engine.open(
+                    &archive.path,
+                    password,
+                    &AtomicBool::new(false),
+                )?))
+            }
+            Self::Rename {
+                archive,
+                id,
+                new_name,
+            } => {
+                engine.rename(archive, *id, new_name, password, cancel)?;
+                Ok(Answer::Opened(engine.open(
+                    &archive.path,
+                    password,
+                    &AtomicBool::new(false),
+                )?))
+            }
+            Self::MoveEntries {
+                archive,
+                ids,
+                dest_folder,
+            } => {
+                engine.move_entries(archive, ids, dest_folder, password, cancel)?;
+                Ok(Answer::Opened(engine.open(
+                    &archive.path,
+                    password,
+                    &AtomicBool::new(false),
+                )?))
+            }
+            Self::CopyEntries {
+                archive,
+                ids,
+                dest_folder,
+            } => {
+                engine.copy_entries(archive, ids, dest_folder, password, cancel)?;
                 Ok(Answer::Opened(engine.open(
                     &archive.path,
                     password,
@@ -213,7 +273,11 @@ impl Task {
                     )?))
                 }
             }
-            Self::OpenItem { archive, id } => {
+            Self::OpenItem {
+                archive,
+                id,
+                open_with,
+            } => {
                 let engine = engine.with_extract_progress(progress);
                 let storage = platform::staging("open")?;
                 let paths = engine.extract(
@@ -223,7 +287,11 @@ impl Task {
                     password,
                     cancel,
                 )?;
-                Ok(Answer::Transfer { storage, paths })
+                Ok(Answer::Transfer {
+                    storage,
+                    paths,
+                    open_with: *open_with,
+                })
             }
             Self::Extract {
                 archive,
@@ -344,6 +412,7 @@ pub(super) enum Answer {
     Transfer {
         storage: TempDir,
         paths: Vec<PathBuf>,
+        open_with: bool,
     },
 }
 
@@ -741,22 +810,40 @@ impl Desktop {
                     self.preview.reset_contents();
                 } else {
                     self.preview.close();
+                    self.open_sessions.clear();
+                    self.comment_expanded = true;
                 }
+                self.internal_clipboard = None;
+                let redirected_name = archive
+                    .redirected_from
+                    .as_ref()
+                    .map(|_| file_name(&archive.path));
                 self.archive = Some(Arc::new(archive));
                 self.password = password;
                 self.navigate(folder);
                 self.status = match task {
-                    Task::Create { .. } => {
-                        self.text("Arquivo criado", "Archive created", "Archivo creado")
-                    }
-                    Task::Add { .. } | Task::Delete { .. } => self.text(
-                        "Arquivo atualizado",
-                        "Archive updated",
-                        "Archivo actualizado",
-                    ),
-                    _ => self.text("Arquivo aberto", "Archive opened", "Archivo abierto"),
-                }
-                .into();
+                    Task::Create { .. } => self
+                        .text("Arquivo criado", "Archive created", "Archivo creado")
+                        .into(),
+                    Task::Rename { .. } => self.lang.status_renamed().into(),
+                    Task::MoveEntries { .. } => self.lang.status_moved().into(),
+                    Task::CopyEntries { .. } => self.lang.status_duplicated().into(),
+                    Task::Add { .. } | Task::Delete { .. } => self
+                        .text(
+                            "Arquivo atualizado",
+                            "Archive updated",
+                            "Archivo actualizado",
+                        )
+                        .into(),
+                    _ => match redirected_name {
+                        Some(primary_name) => {
+                            self.lang.status_opened_from_volume_one(&primary_name)
+                        }
+                        None => self
+                            .text("Arquivo aberto", "Archive opened", "Archivo abierto")
+                            .into(),
+                    },
+                };
                 if let Task::Open { after, test, .. } = task {
                     if let Some(mode) = after {
                         self.extract(ctx, false, mode);
@@ -826,15 +913,26 @@ impl Desktop {
                     Err(error) => self.error(error),
                 }
             }
-            Answer::Transfer { storage, paths } => match platform::open(&paths[0]) {
-                Ok(()) => {
-                    let _retained_path = storage.keep();
-                    self.status = self
-                        .text("Item aberto", "Item opened", "Elemento abierto")
-                        .into();
+            Answer::Transfer {
+                storage,
+                paths,
+                open_with,
+            } => {
+                let open_result = if open_with {
+                    platform::open_with(&paths[0])
+                } else {
+                    platform::open(&paths[0])
+                };
+                match open_result {
+                    Ok(()) => {
+                        self.open_sessions.push(storage);
+                        self.status = self
+                            .text("Item aberto", "Item opened", "Elemento abierto")
+                            .into();
+                    }
+                    Err(error) => self.error(error),
                 }
-                Err(error) => self.error(error),
-            },
+            }
         }
     }
 
@@ -956,7 +1054,7 @@ impl Desktop {
                 "No se pudo completar la operación",
             )
             .into();
-        self.sheet = Some(Sheet::Error(error.to_string()));
+        self.sheet = Some(Sheet::Error(self.lang.format_archive_error(&error)));
     }
 
     pub(super) fn extract(&mut self, ctx: &egui::Context, selection: bool, mode: Destination) {
