@@ -44,9 +44,19 @@ pub(super) enum Sheet {
         focus: bool,
     },
     Delete(Vec<usize>),
+    Rename {
+        id: usize,
+        original: String,
+        value: String,
+        focus: bool,
+        error: Option<String>,
+    },
     DeleteLocal(Vec<PathBuf>),
     Conflict(ConflictDialog),
-    OpenProgram(usize),
+    OpenProgram {
+        id: usize,
+        open_with: bool,
+    },
     Hash {
         digest: String,
         expected: String,
@@ -264,6 +274,7 @@ impl Desktop {
                         ui,
                         lang,
                         self.archive.as_ref(),
+                        &self.folder,
                         &self.password,
                         form,
                         &mut execute,
@@ -385,7 +396,55 @@ impl Desktop {
                 Sheet::Conflict(dialog) => {
                     render_conflict_sheet(ui, ctx, lang, dialog, &mut conflict_choice);
                 }
-                Sheet::OpenProgram(id) => {
+                Sheet::Rename {
+                    id,
+                    original,
+                    value,
+                    focus,
+                    error,
+                } => {
+                    ui.heading(lang.ark_rename_title());
+                    ui.label(
+                        RichText::new(original.as_str()).color(ui.visuals().weak_text_color()),
+                    );
+                    let input =
+                        ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
+                    if *focus {
+                        input.request_focus();
+                        *focus = false;
+                    }
+                    if input.changed() {
+                        *error = None;
+                    }
+                    if let Some(msg) = error.as_deref() {
+                        ui.colored_label(ui.visuals().error_fg_color, msg);
+                    }
+                    ui.horizontal(|ui| {
+                        close = ui
+                            .button(lang.text("Cancelar", "Cancel", "Cancelar"))
+                            .clicked();
+                        let submit = chrome::primary_text(ui, lang.conflict_rename()).clicked()
+                            || (input.lost_focus()
+                                && ctx.input(|input| input.key_pressed(Key::Enter)));
+                        if submit {
+                            if let Err(err) = platform::validate_entry_name(value) {
+                                *error = Some(err.to_string());
+                            } else if value == original {
+                                close = true;
+                            } else if let Some(archive) = self.archive.clone() {
+                                execute = Some((
+                                    Task::Rename {
+                                        archive,
+                                        id: *id,
+                                        new_name: value.clone(),
+                                    },
+                                    self.password.clone(),
+                                ));
+                            }
+                        }
+                    });
+                }
+                Sheet::OpenProgram { id, open_with } => {
                     ui.heading(lang.text(
                         "Abrir item executável?",
                         "Open executable item?",
@@ -398,8 +457,14 @@ impl Desktop {
                         if ui.button(lang.text("Abrir", "Open", "Abrir")).clicked()
                             && let Some(archive) = self.archive.clone()
                         {
-                            execute =
-                                Some((Task::OpenItem { archive, id: *id }, self.password.clone()));
+                            execute = Some((
+                                Task::OpenItem {
+                                    archive,
+                                    id: *id,
+                                    open_with: *open_with,
+                                },
+                                self.password.clone(),
+                            ));
                         }
                     });
                 }

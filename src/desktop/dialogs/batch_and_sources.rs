@@ -213,10 +213,12 @@ pub(super) fn render_batch_report_sheet(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn render_sources_sheet(
     ui: &mut egui::Ui,
     lang: Lang,
     archive: Option<&Arc<Archive>>,
+    target_folder: &str,
     password: &Option<String>,
     form: &mut Sources,
     execute: &mut Option<(Task, Option<String>)>,
@@ -487,6 +489,7 @@ pub(super) fn render_sources_sheet(
                         Task::Add {
                             archive,
                             sources: form.paths.clone(),
+                            folder: target_folder.to_owned(),
                         },
                         password.clone(),
                     ));

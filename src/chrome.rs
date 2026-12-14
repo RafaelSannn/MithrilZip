@@ -19,6 +19,13 @@ pub enum Icon {
     Trash,
     Shield,
     Eye,
+    ExternalOpen,
+    Scissors,
+    Clipboard,
+    FolderPlus,
+    Menu,
+    Columns,
+    Comment,
     Folder,
     File,
     Archive,
@@ -75,6 +82,13 @@ impl Icon {
             Self::Trash => glyphs::TRASH,
             Self::Shield => glyphs::SHIELD_CHECK,
             Self::Eye => glyphs::EYE,
+            Self::ExternalOpen => glyphs::ARROW_SQUARE_OUT,
+            Self::Scissors => glyphs::SCISSORS,
+            Self::Clipboard => glyphs::CLIPBOARD,
+            Self::FolderPlus => glyphs::FOLDER_PLUS,
+            Self::Menu => glyphs::LIST,
+            Self::Columns => glyphs::COLUMNS,
+            Self::Comment => glyphs::CHAT_TEXT,
             Self::Folder => glyphs::FOLDER,
             Self::File => glyphs::FILE,
             Self::Archive => glyphs::FILE_ARCHIVE,
@@ -1075,6 +1089,78 @@ impl EtaEstimator {
         let secs = ((1.0 - frac) / rate).round().max(1.0) as u64;
         EtaDisplay::Remaining(secs)
     }
+}
+
+pub(crate) fn context_menu_item(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    shortcut: &str,
+    enabled: bool,
+    disabled_reason: Option<&str>,
+) -> Response {
+    let scale = crate::theme::FontScale::current(ui);
+    let height = (28.0 * scale.factor()).round();
+    let width = ui.available_width().max((224.0 * scale.factor()).round());
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(width, height),
+        if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        },
+    );
+    if enabled && response.hovered() {
+        let fill = ui.visuals().selection.bg_fill;
+        ui.painter().rect_filled(rect, 6.0, fill);
+        ui.painter().rect_stroke(
+            rect,
+            6.0,
+            Stroke::new(1.0_f32, ui.visuals().hyperlink_color.gamma_multiply(0.45)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let fg = if enabled {
+        ui.visuals().text_color()
+    } else {
+        ui.visuals().weak_text_color().gamma_multiply(0.6)
+    };
+    let icon_color = if enabled {
+        ui.visuals().text_color().gamma_multiply(0.88)
+    } else {
+        ui.visuals().weak_text_color().gamma_multiply(0.5)
+    };
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.left() + 14.0, rect.center().y),
+        Vec2::splat((15.0 * scale.factor()).round()),
+    );
+    icon.paint(ui.painter(), icon_rect, icon_color);
+    ui.painter().text(
+        pos2(rect.left() + 30.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(scale.size(13.5)),
+        fg,
+    );
+    if !shortcut.is_empty() {
+        ui.painter().text(
+            pos2(rect.right() - 10.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            shortcut,
+            egui::FontId::proportional(scale.size(12.0)),
+            ui.visuals()
+                .weak_text_color()
+                .gamma_multiply(if enabled { 0.9 } else { 0.5 }),
+        );
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
+    if !enabled
+        && let Some(reason) = disabled_reason
+        && !reason.is_empty()
+    {
+        return response.on_hover_text(reason);
+    }
+    response
 }
 
 pub(crate) fn format_eta(seconds: u64) -> String {
