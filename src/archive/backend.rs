@@ -7,9 +7,13 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU8},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8},
+    },
 };
 use tempfile::TempDir;
+use zip::read::ZipArchiveMetadata;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendKind {
@@ -54,6 +58,7 @@ pub struct ArchiveListing {
     pub payload: PathBuf,
     pub wrapper: Option<String>,
     pub temporary: Option<TempDir>,
+    pub zip_meta: Option<Arc<ZipArchiveMetadata>>,
 }
 
 pub struct ExtractRequest<'a> {
@@ -268,6 +273,7 @@ impl ArchiveBackend for SevenZipBackend<'_> {
             payload,
             wrapper,
             temporary: cache,
+            zip_meta: None,
         })
     }
 

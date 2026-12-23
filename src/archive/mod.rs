@@ -1,6 +1,9 @@
+#[forbid(unsafe_code)]
 mod backend;
 mod exec;
 mod listing;
+#[forbid(unsafe_code)]
+mod native_zip;
 mod preview;
 
 pub use self::backend::{
@@ -17,6 +20,7 @@ pub use self::preview::PreviewBytes;
 use self::backend::SevenZipBackend;
 use self::exec::{classify_7z_error, replace, validate_password, zip_password};
 use self::listing::{arg, disk_key, flag, index, inputs, safe_path, verify, write_list};
+use self::native_zip::NativeZipBackend;
 use crate::performance::Controller;
 use std::{
     collections::{HashMap, HashSet},
@@ -375,6 +379,7 @@ pub struct Entry {
     pub encrypted: bool,
     pub(super) stored: Option<String>,
     pub(super) special: bool,
+    pub(crate) native_index: Option<usize>,
 }
 
 impl Entry {
@@ -407,6 +412,7 @@ pub struct Archive {
     stamp: SystemTime,
     headers: bool,
     _temporary: Option<TempDir>,
+    pub(super) zip_meta: Option<Arc<zip::read::ZipArchiveMetadata>>,
 }
 
 impl Archive {
@@ -774,6 +780,7 @@ impl Engine {
             stamp,
             headers: listing.headers,
             _temporary: listing.temporary,
+            zip_meta: listing.zip_meta,
         };
         archive.check()?;
         Ok(archive)
@@ -787,7 +794,8 @@ impl Engine {
         cancel: &AtomicBool,
     ) -> Result<ArchiveListing> {
         let primary = match probed {
-            BackendKind::NativeZip | BackendKind::NativeTar => Err(BackendError::Fallback),
+            BackendKind::NativeZip => NativeZipBackend::new().list(path, password, cancel),
+            BackendKind::NativeTar => Err(BackendError::Fallback),
             BackendKind::SevenZip => SevenZipBackend::new(self).list(path, password, cancel),
         };
         match primary {
@@ -883,7 +891,8 @@ impl Engine {
         };
         let progress = self.extract_progress.as_deref();
         let primary = match archive.backend {
-            BackendKind::NativeZip | BackendKind::NativeTar => Err(BackendError::Fallback),
+            BackendKind::NativeZip => NativeZipBackend::new().extract(&req, progress, cancel),
+            BackendKind::NativeTar => Err(BackendError::Fallback),
             BackendKind::SevenZip => SevenZipBackend::new(self).extract(&req, progress, cancel),
         };
         match primary {
@@ -923,7 +932,10 @@ impl Engine {
         archive.check()?;
         let progress = self.extract_progress.as_deref();
         let primary = match archive.backend {
-            BackendKind::NativeZip | BackendKind::NativeTar => Err(BackendError::Fallback),
+            BackendKind::NativeZip => {
+                NativeZipBackend::new().test_integrity(archive, password, progress, cancel)
+            }
+            BackendKind::NativeTar => Err(BackendError::Fallback),
             BackendKind::SevenZip => {
                 SevenZipBackend::new(self).test_integrity(archive, password, progress, cancel)
             }

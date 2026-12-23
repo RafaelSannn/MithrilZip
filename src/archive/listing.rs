@@ -101,6 +101,7 @@ impl Listing {
             encrypted,
             stored: Some(stored),
             special,
+            native_index: None,
         });
     }
 }
@@ -161,6 +162,7 @@ pub(super) fn index(mut entries: Vec<Entry>) -> Index {
                 encrypted: false,
                 stored: None,
                 special: false,
+                native_index: None,
             });
             folder = parent(&folder).to_owned();
         }
@@ -226,7 +228,7 @@ pub(super) fn is_tar_stream(entry: &Entry, source: &Path) -> bool {
         .any(|suffix| source.ends_with(suffix))
 }
 
-fn normalize(path: &str) -> Option<String> {
+pub(super) fn normalize(path: &str) -> Option<String> {
     if path.starts_with(['/', '\\']) || path.chars().any(char::is_control) {
         return None;
     }

@@ -8,6 +8,7 @@ use super::{
         configure_child_process, extract_7z_error_summary, is_password_error, validate_password,
     },
     listing::stream,
+    native_zip::NativeZipBackend,
 };
 #[cfg(not(windows))]
 use std::time::Duration;
@@ -65,10 +66,11 @@ impl Engine {
         }
 
         let payload = match archive.backend {
-            BackendKind::SevenZip | BackendKind::NativeZip | BackendKind::NativeTar => {
-                SevenZipBackend::new(self)
-                    .preview_entry(archive, entry, password, max_bytes, cancel)
+            BackendKind::NativeZip => {
+                NativeZipBackend::new().preview_entry(archive, entry, password, max_bytes, cancel)
             }
+            BackendKind::SevenZip | BackendKind::NativeTar => SevenZipBackend::new(self)
+                .preview_entry(archive, entry, password, max_bytes, cancel),
         };
         match payload {
             Ok(p) => Ok(PreviewBytes {
