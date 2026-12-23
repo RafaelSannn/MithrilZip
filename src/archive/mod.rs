@@ -1,7 +1,12 @@
+mod backend;
 mod exec;
 mod listing;
 mod preview;
 
+pub use self::backend::{
+    ArchiveBackend, ArchiveListing, BackendError, BackendKind, BackendResult, ExtractReport,
+    ExtractRequest, IntegrityReport, PreviewPayload, probe_backend,
+};
 pub(crate) use self::exec::supports_extract_threads;
 pub use self::exec::{
     extract_7z_error_summary, move_new, read_zone_identifier, write_zone_identifier,
@@ -9,11 +14,9 @@ pub use self::exec::{
 pub use self::listing::valid_name;
 pub use self::preview::PreviewBytes;
 
+use self::backend::SevenZipBackend;
 use self::exec::{classify_7z_error, replace, validate_password, zip_password};
-use self::listing::{
-    Listing, arg, disk_key, flag, index, inputs, is_regular, is_tar_stream, safe_path, stream,
-    verify, write_list,
-};
+use self::listing::{arg, disk_key, flag, index, inputs, safe_path, verify, write_list};
 use crate::performance::Controller;
 use std::{
     collections::{HashMap, HashSet},
@@ -370,8 +373,8 @@ pub struct Entry {
     pub method: String,
     pub mode: String,
     pub encrypted: bool,
-    stored: Option<String>,
-    special: bool,
+    pub(super) stored: Option<String>,
+    pub(super) special: bool,
 }
 
 impl Entry {
@@ -388,6 +391,7 @@ impl Entry {
 pub struct Archive {
     pub path: PathBuf,
     pub redirected_from: Option<PathBuf>,
+    pub backend: BackendKind,
     pub format: String,
     pub bytes: u64,
     pub file_count: usize,
@@ -717,59 +721,17 @@ impl Engine {
         };
         let meta = fs::metadata(&path)?;
         let stamp = meta.modified()?;
-        let args = [arg("-slt"), arg("--"), path.clone().into_os_string()];
-        let outer = Listing::parse(&self.run("l", &args, password, None, cancel)?, &path)?;
-        let mut payload = path.clone();
-        let mut wrapper = None;
-        let mut cache = None;
-        let mut listing = outer;
+        let probed = probe_backend(&path);
+        let listing = self.open_with_backend(&path, probed, password, cancel)?;
 
-        if stream(&listing.format)
-            && let [entry] = listing.entries.as_slice()
-            && !entry.special
-            && !entry.directory
-            && is_tar_stream(entry, &path)
-        {
-            let staging = temporary(None)?;
-            let inner = safe_path(staging.path(), &entry.path)?;
-            self.extract_files(
-                &path,
-                staging.path(),
-                None,
-                &listing.format,
-                password,
-                cancel,
-            )?;
-            if !is_regular(&fs::symlink_metadata(&inner)?) {
-                return Err(Error::new("Unexpected inner TAR item."));
-            }
-            let tar_args = [
-                arg("-slt"),
-                arg("-ttar"),
-                arg("--"),
-                inner.clone().into_os_string(),
-            ];
-            match self.run("l", &tar_args, None, None, cancel) {
-                Ok(data) => {
-                    let tar = Listing::parse(&data, &inner)?;
-                    wrapper = Some(listing.format);
-                    listing = tar;
-                    cache = Some(staging);
-                    payload = inner;
-                }
-                Err(error) if error.canceled => return Err(error),
-                Err(_) => {} // A stream can contain an ordinary file with a TAR-like extension.
-            }
-        }
-
-        let format = match &wrapper {
+        let format = match &listing.wrapper {
             Some(kind) => format!("{} + {kind}", listing.format),
             None => listing.format.clone(),
         };
         let caps = archive_write_capabilities(&path);
         let read_only_reason = if listing.volumes {
             Some(ReadOnlyReason::MultiVolume)
-        } else if wrapper.is_some() {
+        } else if listing.wrapper.is_some() {
             Some(ReadOnlyReason::CompressedTar)
         } else if !caps.editable {
             caps.reason
@@ -796,6 +758,7 @@ impl Engine {
         let archive = Archive {
             path,
             redirected_from,
+            backend: listing.backend,
             format,
             bytes: meta.len(),
             file_count,
@@ -807,13 +770,39 @@ impl Engine {
             entries,
             folders,
             duplicates,
-            payload,
+            payload: listing.payload,
             stamp,
             headers: listing.headers,
-            _temporary: cache,
+            _temporary: listing.temporary,
         };
         archive.check()?;
         Ok(archive)
+    }
+
+    fn open_with_backend(
+        &self,
+        path: &Path,
+        probed: BackendKind,
+        password: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> Result<ArchiveListing> {
+        let primary = match probed {
+            BackendKind::NativeZip | BackendKind::NativeTar => Err(BackendError::Fallback),
+            BackendKind::SevenZip => SevenZipBackend::new(self).list(path, password, cancel),
+        };
+        match primary {
+            Ok(listing) => Ok(listing),
+            Err(BackendError::Fallback) => {
+                match SevenZipBackend::new(self).list(path, password, cancel) {
+                    Ok(listing) => Ok(listing),
+                    Err(BackendError::Fatal(error)) => Err(error),
+                    Err(BackendError::Fallback) => {
+                        Err(Error::new("Failed to list archive with 7-Zip fallback."))
+                    }
+                }
+            }
+            Err(BackendError::Fatal(error)) => Err(error),
+        }
     }
 
     pub fn extract(
@@ -836,7 +825,6 @@ impl Engine {
         let roots = roots.unwrap_or_else(|| archive.children(""));
         let selected = archive.expand(roots)?;
         let mut expected: HashMap<&str, Option<&Entry>> = HashMap::new();
-        let mut names = Vec::new();
         for entry in &selected {
             if entry.special {
                 return Err(Error::new(format!(
@@ -845,9 +833,6 @@ impl Engine {
                 )));
             }
             expected.insert(&entry.path, Some(entry));
-            if !entry.directory {
-                names.extend(entry.stored.as_deref());
-            }
         }
         for entry in &selected {
             let mut path = parent(&entry.path);
@@ -889,17 +874,30 @@ impl Engine {
             Vec::new()
         };
 
-        if !names.is_empty() {
-            let stage = temporary(None)?;
-            let list = write_list(stage.path(), names.into_iter())?;
-            self.extract_files(
-                &archive.payload,
-                destination,
-                Some(&list),
-                &archive.format,
-                password,
-                cancel,
-            )?;
+        let req = ExtractRequest {
+            archive,
+            destination,
+            selected: &selected,
+            password,
+            threads: self.extract_thread_budget(),
+        };
+        let progress = self.extract_progress.as_deref();
+        let primary = match archive.backend {
+            BackendKind::NativeZip | BackendKind::NativeTar => Err(BackendError::Fallback),
+            BackendKind::SevenZip => SevenZipBackend::new(self).extract(&req, progress, cancel),
+        };
+        match primary {
+            Ok(_) => {}
+            Err(BackendError::Fallback) => {
+                match SevenZipBackend::new(self).extract(&req, progress, cancel) {
+                    Ok(_) => {}
+                    Err(BackendError::Fatal(error)) => return Err(error),
+                    Err(BackendError::Fallback) => {
+                        return Err(Error::new("Failed to extract archive with 7-Zip fallback."));
+                    }
+                }
+            }
+            Err(BackendError::Fatal(error)) => return Err(error),
         }
         check(cancel)?;
         archive.check()?;
@@ -923,22 +921,26 @@ impl Engine {
         cancel: &AtomicBool,
     ) -> Result<()> {
         archive.check()?;
-        for path in
-            [&archive.path, &archive.payload]
-                .into_iter()
-                .take(if archive.path == archive.payload {
-                    1
-                } else {
-                    2
-                })
-        {
-            self.run(
-                "t",
-                &[arg("-y"), arg("--"), path.clone().into_os_string()],
-                password,
-                None,
-                cancel,
-            )?;
+        let progress = self.extract_progress.as_deref();
+        let primary = match archive.backend {
+            BackendKind::NativeZip | BackendKind::NativeTar => Err(BackendError::Fallback),
+            BackendKind::SevenZip => {
+                SevenZipBackend::new(self).test_integrity(archive, password, progress, cancel)
+            }
+        };
+        match primary {
+            Ok(_) => {}
+            Err(BackendError::Fallback) => {
+                match SevenZipBackend::new(self).test_integrity(archive, password, progress, cancel)
+                {
+                    Ok(_) => {}
+                    Err(BackendError::Fatal(error)) => return Err(error),
+                    Err(BackendError::Fallback) => {
+                        return Err(Error::new("Failed to test archive with 7-Zip fallback."));
+                    }
+                }
+            }
+            Err(BackendError::Fatal(error)) => return Err(error),
         }
         archive.check()
     }
