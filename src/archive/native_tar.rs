@@ -1,0 +1,1156 @@
+use super::{
+    Archive, Entry, Error, ErrorKind,
+    backend::{
+        ArchiveBackend, ArchiveListing, BackendError, BackendKind, BackendResult, ExtractReport,
+        ExtractRequest, IntegrityReport, PreviewPayload,
+    },
+    check,
+    listing::{disk_key, normalize, safe_path},
+    parent,
+};
+use crc32fast::Hasher as Crc32Hasher;
+use flate2::read::MultiGzDecoder;
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    io::{self, BufReader, Read, Seek, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime},
+};
+
+const CHUNK_SIZE: usize = 64 * 1024;
+const PREVIEW_CHUNK_SIZE: usize = 8 * 1024;
+/// Maximum decompressed bytes scanned inside a compressed TAR stream during Quick Preview
+/// before falling back cleanly so the UI stays responsive on multi-gigabyte `.tar.gz`/`.tar.zst`.
+const TAR_PREVIEW_SCAN_BUDGET: u64 = 128 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TarFlavor {
+    PlainTar,
+    TarGz,
+    TarZst,
+    StandaloneZst,
+}
+
+pub(super) struct NativeTarBackend;
+
+impl NativeTarBackend {
+    pub(super) fn new() -> Self {
+        Self
+    }
+}
+
+impl ArchiveBackend for NativeTarBackend {
+    fn kind(&self) -> BackendKind {
+        BackendKind::NativeTar
+    }
+
+    fn list(
+        &self,
+        path: &Path,
+        _password: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> BackendResult<ArchiveListing> {
+        check(cancel)?;
+        let flavor = detect_flavor(path).ok_or(BackendError::Fallback)?;
+        match flavor {
+            TarFlavor::PlainTar => list_plain_tar(path, cancel),
+            TarFlavor::TarGz => {
+                let file = BufReader::with_capacity(CHUNK_SIZE, File::open(path)?);
+                let decoder = MultiGzDecoder::new(file);
+                list_tar_stream(path, decoder, Some("gzip"), "GZip", cancel)
+            }
+            TarFlavor::TarZst => {
+                let file = BufReader::with_capacity(CHUNK_SIZE, File::open(path)?);
+                let decoder = zstd::stream::read::Decoder::new(file)
+                    .map_err(|e| map_stream_io_error("Zstd", e))?;
+                list_tar_stream(path, decoder, Some("zstd"), "Zstd", cancel)
+            }
+            TarFlavor::StandaloneZst => list_standalone_zst(path, cancel),
+        }
+    }
+
+    fn extract(
+        &self,
+        req: &ExtractRequest<'_>,
+        progress: Option<&AtomicU8>,
+        cancel: &AtomicBool,
+    ) -> BackendResult<ExtractReport> {
+        check(cancel)?;
+        let flavor = detect_flavor(&req.archive.payload).ok_or(BackendError::Fallback)?;
+        let file_size = fs::metadata(&req.archive.payload)?.len();
+        let compressed_read = Arc::new(AtomicU64::new(0));
+        let last_pct = AtomicU8::new(u8::MAX);
+
+        match flavor {
+            TarFlavor::StandaloneZst => extract_standalone_zst(
+                req,
+                file_size,
+                &compressed_read,
+                progress,
+                &last_pct,
+                cancel,
+            ),
+            TarFlavor::PlainTar => {
+                let reader = CountingReader::new(
+                    BufReader::with_capacity(CHUNK_SIZE, File::open(&req.archive.payload)?),
+                    Arc::clone(&compressed_read),
+                );
+                extract_tar_stream(
+                    req,
+                    reader,
+                    false,
+                    file_size,
+                    &compressed_read,
+                    progress,
+                    &last_pct,
+                    cancel,
+                )
+            }
+            TarFlavor::TarGz => {
+                let reader = CountingReader::new(
+                    BufReader::with_capacity(CHUNK_SIZE, File::open(&req.archive.payload)?),
+                    Arc::clone(&compressed_read),
+                );
+                let decoder = MultiGzDecoder::new(reader);
+                extract_tar_stream(
+                    req,
+                    decoder,
+                    true,
+                    file_size,
+                    &compressed_read,
+                    progress,
+                    &last_pct,
+                    cancel,
+                )
+            }
+            TarFlavor::TarZst => {
+                let reader = CountingReader::new(
+                    BufReader::with_capacity(CHUNK_SIZE, File::open(&req.archive.payload)?),
+                    Arc::clone(&compressed_read),
+                );
+                let decoder = zstd::stream::read::Decoder::new(reader)
+                    .map_err(|e| map_stream_io_error("Zstd", e))?;
+                extract_tar_stream(
+                    req,
+                    decoder,
+                    true,
+                    file_size,
+                    &compressed_read,
+                    progress,
+                    &last_pct,
+                    cancel,
+                )
+            }
+        }
+    }
+
+    fn preview_entry(
+        &self,
+        archive: &Archive,
+        entry: &Entry,
+        _password: Option<&str>,
+        max_bytes: usize,
+        cancel: &AtomicBool,
+    ) -> BackendResult<PreviewPayload> {
+        check(cancel)?;
+        let flavor = detect_flavor(&archive.payload).ok_or(BackendError::Fallback)?;
+        match flavor {
+            TarFlavor::StandaloneZst => {
+                let file = BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?);
+                let mut decoder = zstd::stream::read::Decoder::new(file)
+                    .map_err(|e| map_stream_io_error("Zstd", e))?;
+                read_preview_bounded(&mut decoder, max_bytes, cancel)
+            }
+            TarFlavor::PlainTar => {
+                let file = BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?);
+                preview_plain_tar(file, entry, max_bytes, cancel)
+            }
+            TarFlavor::TarGz => {
+                let file = BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?);
+                let decoder = MultiGzDecoder::new(file);
+                preview_tar_stream(decoder, entry, max_bytes, cancel)
+            }
+            TarFlavor::TarZst => {
+                let file = BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?);
+                let decoder = zstd::stream::read::Decoder::new(file)
+                    .map_err(|e| map_stream_io_error("Zstd", e))?;
+                preview_tar_stream(decoder, entry, max_bytes, cancel)
+            }
+        }
+    }
+
+    fn test_integrity(
+        &self,
+        archive: &Archive,
+        _password: Option<&str>,
+        progress: Option<&AtomicU8>,
+        cancel: &AtomicBool,
+    ) -> BackendResult<IntegrityReport> {
+        check(cancel)?;
+        let flavor = detect_flavor(&archive.payload).ok_or(BackendError::Fallback)?;
+        let file_size = fs::metadata(&archive.payload)?.len();
+        let compressed_read = Arc::new(AtomicU64::new(0));
+        let last_pct = AtomicU8::new(u8::MAX);
+
+        let report = match flavor {
+            TarFlavor::StandaloneZst => {
+                let reader = CountingReader::new(
+                    BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?),
+                    Arc::clone(&compressed_read),
+                );
+                let mut decoder = zstd::stream::read::Decoder::new(reader)
+                    .map_err(|e| map_stream_io_error("Zstd", e))?;
+                let bytes = drain_counting(
+                    &mut decoder,
+                    file_size,
+                    &compressed_read,
+                    progress,
+                    &last_pct,
+                    cancel,
+                )
+                .map_err(|e| map_stream_io_error("Zstd", e))?;
+                IntegrityReport {
+                    entries_verified: 1,
+                    bytes_verified: bytes,
+                }
+            }
+            TarFlavor::PlainTar => {
+                let reader = CountingReader::new(
+                    BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?),
+                    Arc::clone(&compressed_read),
+                );
+                verify_tar_stream(
+                    reader,
+                    false,
+                    file_size,
+                    &compressed_read,
+                    progress,
+                    &last_pct,
+                    cancel,
+                )?
+            }
+            TarFlavor::TarGz => {
+                let reader = CountingReader::new(
+                    BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?),
+                    Arc::clone(&compressed_read),
+                );
+                let decoder = MultiGzDecoder::new(reader);
+                verify_tar_stream(
+                    decoder,
+                    true,
+                    file_size,
+                    &compressed_read,
+                    progress,
+                    &last_pct,
+                    cancel,
+                )?
+            }
+            TarFlavor::TarZst => {
+                let reader = CountingReader::new(
+                    BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?),
+                    Arc::clone(&compressed_read),
+                );
+                let decoder = zstd::stream::read::Decoder::new(reader)
+                    .map_err(|e| map_stream_io_error("Zstd", e))?;
+                verify_tar_stream(
+                    decoder,
+                    true,
+                    file_size,
+                    &compressed_read,
+                    progress,
+                    &last_pct,
+                    cancel,
+                )?
+            }
+        };
+
+        if let Some(p) = progress {
+            p.store(100, Ordering::Relaxed);
+        }
+        Ok(report)
+    }
+}
+
+fn detect_flavor(path: &Path) -> Option<TarFlavor> {
+    let name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        Some(TarFlavor::TarGz)
+    } else if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
+        Some(TarFlavor::TarZst)
+    } else if name.ends_with(".tar") {
+        Some(TarFlavor::PlainTar)
+    } else if name.ends_with(".zst") {
+        Some(TarFlavor::StandaloneZst)
+    } else {
+        None
+    }
+}
+
+fn list_plain_tar(path: &Path, cancel: &AtomicBool) -> BackendResult<ArchiveListing> {
+    let file_size = fs::metadata(path)?.len();
+    let file = BufReader::with_capacity(CHUNK_SIZE, File::open(path)?);
+    let mut tar = tar::Archive::new(file);
+    let mut entries = Vec::new();
+    let mut hidden = 0usize;
+    let iter = tar
+        .entries_with_seek()
+        .map_err(|e| map_stream_io_error("TAR", e))?;
+    for (idx, item) in iter.enumerate() {
+        if idx.is_multiple_of(512) {
+            check(cancel)?;
+        }
+        let item = item.map_err(|e| map_stream_io_error("TAR", e))?;
+        if item.raw_file_position().saturating_add(item.size()) > file_size {
+            return Err(unexpected_eof_error(
+                "Unexpected end of TAR archive (entry payload truncated).".to_owned(),
+            )
+            .into());
+        }
+        push_tar_entry(&item, idx, "Tar", &mut entries, &mut hidden);
+    }
+
+    Ok(ArchiveListing {
+        backend: BackendKind::NativeTar,
+        format: "tar".to_owned(),
+        entries,
+        comment: None,
+        encrypted: false,
+        headers: false,
+        volumes: false,
+        hidden,
+        payload: path.to_path_buf(),
+        wrapper: None,
+        temporary: None,
+        zip_meta: None,
+    })
+}
+
+fn list_tar_stream<R: Read>(
+    path: &Path,
+    reader: R,
+    wrapper: Option<&str>,
+    method: &str,
+    cancel: &AtomicBool,
+) -> BackendResult<ArchiveListing> {
+    let mut tar = tar::Archive::new(reader);
+    let mut entries = Vec::new();
+    let mut hidden = 0usize;
+    {
+        let iter = tar.entries().map_err(|e| map_stream_io_error(method, e))?;
+        for (idx, item) in iter.enumerate() {
+            if idx.is_multiple_of(256) {
+                check(cancel)?;
+            }
+            let item = item.map_err(|e| map_stream_io_error(method, e))?;
+            push_tar_entry(&item, idx, method, &mut entries, &mut hidden);
+        }
+    }
+
+    // Drain any trailing compressed bytes so GZIP/ZSTD footer checksums and truncation are verified.
+    let mut inner = tar.into_inner();
+    drain_to_eof(&mut inner, cancel).map_err(|e| map_stream_io_error(method, e))?;
+
+    Ok(ArchiveListing {
+        backend: BackendKind::NativeTar,
+        format: "tar".to_owned(),
+        entries,
+        comment: None,
+        encrypted: false,
+        headers: false,
+        volumes: false,
+        hidden,
+        payload: path.to_path_buf(),
+        wrapper: wrapper.map(str::to_owned),
+        temporary: None,
+        zip_meta: None,
+    })
+}
+
+fn list_standalone_zst(path: &Path, cancel: &AtomicBool) -> BackendResult<ArchiveListing> {
+    let packed_size = fs::metadata(path)?.len();
+    let file = BufReader::with_capacity(CHUNK_SIZE, File::open(path)?);
+    let mut decoder =
+        zstd::stream::read::Decoder::new(file).map_err(|e| map_stream_io_error("Zstd", e))?;
+
+    let mut hasher = Crc32Hasher::new();
+    let mut size = 0u64;
+    let mut buf = [0u8; CHUNK_SIZE];
+    loop {
+        check(cancel)?;
+        let n = decoder
+            .read(&mut buf)
+            .map_err(|e| map_stream_io_error("Zstd", e))?;
+        if n == 0 {
+            break;
+        }
+        size = size.saturating_add(n as u64);
+        hasher.update(&buf[..n]);
+    }
+
+    let raw_name = standalone_zst_entry_name(path);
+    let norm = normalize(&raw_name).unwrap_or_else(|| "data".to_owned());
+    let modified = fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| format_unix_timestamp(d.as_secs()))
+        .unwrap_or_default();
+
+    let entry = Entry {
+        path: norm.clone(),
+        directory: false,
+        size: Some(size),
+        packed_size: Some(packed_size),
+        modified,
+        crc: format!("{:08X}", hasher.finalize()),
+        method: "Zstd".to_owned(),
+        mode: String::new(),
+        encrypted: false,
+        stored: Some(norm),
+        special: false,
+        native_index: Some(0),
+    };
+
+    Ok(ArchiveListing {
+        backend: BackendKind::NativeTar,
+        format: "zstd".to_owned(),
+        entries: vec![entry],
+        comment: None,
+        encrypted: false,
+        headers: false,
+        volumes: false,
+        hidden: 0,
+        payload: path.to_path_buf(),
+        wrapper: None,
+        temporary: None,
+        zip_meta: None,
+    })
+}
+
+fn push_tar_entry<R: Read>(
+    item: &tar::Entry<'_, R>,
+    idx: usize,
+    method: &str,
+    entries: &mut Vec<Entry>,
+    hidden: &mut usize,
+) {
+    let header = item.header();
+    let entry_type = header.entry_type();
+
+    // Safely skip device nodes (char/block) and FIFOs.
+    if entry_type.is_character_special()
+        || entry_type.is_block_special()
+        || entry_type.is_fifo()
+        || entry_type.is_pax_global_extensions()
+        || entry_type.is_pax_local_extensions()
+        || entry_type.is_gnu_longname()
+        || entry_type.is_gnu_longlink()
+    {
+        return;
+    }
+
+    let raw_bytes = item.path_bytes();
+    let raw = String::from_utf8_lossy(&raw_bytes);
+    let directory = entry_type.is_dir() || raw.ends_with(['/', '\\']);
+    let Some(norm_path) = normalize(&raw) else {
+        *hidden += 1;
+        return;
+    };
+    if norm_path.is_empty() {
+        if !directory {
+            *hidden += 1;
+        }
+        return;
+    }
+
+    let is_link = entry_type.is_symlink() || entry_type.is_hard_link();
+    let special =
+        is_link || !(entry_type.is_file() || entry_type.is_dir() || entry_type.is_contiguous());
+    let mode_bits = header.mode().ok();
+    let mtime = header.mtime().ok().filter(|&t| t > 0);
+    let size = if directory { 0 } else { item.size() };
+    let stored = raw.trim_end_matches(['/', '\\']).to_owned();
+
+    entries.push(Entry {
+        path: norm_path,
+        directory,
+        size: Some(size),
+        packed_size: None,
+        modified: mtime.map(format_unix_timestamp).unwrap_or_default(),
+        crc: String::new(),
+        method: method.to_owned(),
+        mode: format_tar_mode(mode_bits, entry_type),
+        encrypted: false,
+        stored: Some(stored),
+        special,
+        native_index: Some(idx),
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_tar_stream<R: Read>(
+    req: &ExtractRequest<'_>,
+    reader: R,
+    drain_trailer: bool,
+    file_size: u64,
+    compressed_read: &AtomicU64,
+    progress: Option<&AtomicU8>,
+    last_pct: &AtomicU8,
+    cancel: &AtomicBool,
+) -> BackendResult<ExtractReport> {
+    // Phase A: validate selected paths and build lookup map.
+    let mut selected_files: HashMap<&str, PathBuf> = HashMap::new();
+    let mut dirs_to_create: HashSet<String> = HashSet::new();
+    let mut expected_kind: HashMap<&str, bool> = HashMap::with_capacity(req.selected.len());
+
+    for entry in req.selected {
+        check(cancel)?;
+        if entry.special {
+            return Err(Error::new(format!(
+                "Links and special items cannot be extracted: {}",
+                entry.path
+            ))
+            .into());
+        }
+        if let Some(&prev) = expected_kind.get(entry.path.as_str())
+            && prev != entry.directory
+        {
+            return Err(
+                Error::new(format!("Path is both a file and a folder: {}", entry.path)).into(),
+            );
+        }
+        expected_kind.insert(&entry.path, entry.directory);
+
+        let mut ancestor = parent(&entry.path);
+        while !ancestor.is_empty() {
+            if expected_kind.get(ancestor) == Some(&false) {
+                return Err(
+                    Error::new(format!("Path is both a file and a folder: {ancestor}")).into(),
+                );
+            }
+            expected_kind.entry(ancestor).or_insert(true);
+            if !dirs_to_create.insert(ancestor.to_owned()) {
+                break;
+            }
+            ancestor = parent(ancestor);
+        }
+
+        let target = safe_path(req.destination, &entry.path)?;
+        if entry.directory {
+            dirs_to_create.insert(entry.path.clone());
+        } else {
+            selected_files.insert(&entry.path, target);
+        }
+    }
+
+    let mut seen_keys = HashSet::with_capacity(expected_kind.len());
+    for rel in expected_kind.keys() {
+        safe_path(req.destination, rel)?;
+        if !seen_keys.insert(disk_key(rel)) {
+            return Err(Error::new(format!("Conflicting output path: {rel}")).into());
+        }
+    }
+
+    let mut sorted_dirs: Vec<String> = dirs_to_create.into_iter().collect();
+    sorted_dirs.sort_unstable_by_key(|d| (d.matches('/').count(), d.len()));
+    for dir in &sorted_dirs {
+        check(cancel)?;
+        fs::create_dir_all(safe_path(req.destination, dir)?)?;
+    }
+
+    // Phase B: single-pass streaming extraction.
+    let mut tar = tar::Archive::new(reader);
+    let mut buf = vec![0u8; CHUNK_SIZE];
+    let mut files_extracted = 0usize;
+    let mut bytes_written = 0u64;
+
+    {
+        let iter = tar.entries().map_err(|e| map_stream_io_error("TAR", e))?;
+        for item in iter {
+            check(cancel)?;
+            let mut item = item.map_err(|e| map_stream_io_error("TAR", e))?;
+            let entry_type = item.header().entry_type();
+
+            // Safely ignore device nodes and FIFOs.
+            if entry_type.is_character_special()
+                || entry_type.is_block_special()
+                || entry_type.is_fifo()
+            {
+                continue;
+            }
+
+            let raw_bytes = item.path_bytes();
+            let raw = String::from_utf8_lossy(&raw_bytes).into_owned();
+            let Some(norm_path) = normalize(&raw) else {
+                return Err(Error::new(format!("Unsafe path in TAR archive: {raw}")).into());
+            };
+            if norm_path.is_empty() {
+                continue;
+            }
+
+            // Strictly block symlinks and hardlinks (especially escaping targets).
+            if entry_type.is_symlink() || entry_type.is_hard_link() {
+                if let Some(link_bytes) = item.link_name_bytes() {
+                    let target = String::from_utf8_lossy(&link_bytes);
+                    if is_link_target_escaping(&norm_path, &target, entry_type.is_hard_link()) {
+                        return Err(Error::new(format!(
+                            "Blocked unsafe link escaping destination: {norm_path} -> {target}"
+                        ))
+                        .into());
+                    }
+                }
+                if expected_kind.contains_key(norm_path.as_str()) {
+                    return Err(Error::new(format!(
+                        "Links and special items cannot be extracted: {norm_path}"
+                    ))
+                    .into());
+                }
+                continue;
+            }
+
+            if entry_type.is_dir() {
+                continue;
+            }
+            if !(entry_type.is_file() || entry_type.is_contiguous()) {
+                continue;
+            }
+
+            let Some(dest_path) = selected_files.get(norm_path.as_str()) else {
+                continue;
+            };
+
+            let mode_bits = item.header().mode().ok();
+            let mtime = item
+                .header()
+                .mtime()
+                .ok()
+                .filter(|&t| t > 0)
+                .and_then(|secs| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs)));
+
+            let declared_size = item.size();
+            let mut entry_written = 0u64;
+            let mut out = File::create(dest_path)?;
+            loop {
+                check(cancel)?;
+                let n = match item.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        drop(out);
+                        let _ = fs::remove_file(dest_path);
+                        return Err(map_stream_io_error("TAR", e));
+                    }
+                };
+                if n == 0 {
+                    break;
+                }
+                if let Err(err) = out.write_all(&buf[..n]) {
+                    drop(out);
+                    let _ = fs::remove_file(dest_path);
+                    return Err(err.into());
+                }
+                entry_written = entry_written.saturating_add(n as u64);
+                bytes_written = bytes_written.saturating_add(n as u64);
+                report_progress(
+                    progress,
+                    last_pct,
+                    compressed_read.load(Ordering::Relaxed),
+                    file_size,
+                );
+            }
+            if entry_written != declared_size {
+                drop(out);
+                let _ = fs::remove_file(dest_path);
+                return Err(unexpected_eof_error(format!(
+                    "Truncated TAR entry {norm_path} (expected {declared_size} bytes, got {entry_written})."
+                ))
+                .into());
+            }
+
+            if let Some(t) = mtime {
+                let _ = out.set_modified(t);
+            }
+            drop(out);
+            apply_safe_unix_permissions(dest_path, mode_bits);
+            files_extracted += 1;
+        }
+    }
+
+    if drain_trailer {
+        let mut inner = tar.into_inner();
+        drain_to_eof(&mut inner, cancel).map_err(|e| map_stream_io_error("TAR", e))?;
+    }
+
+    if let Some(p) = progress {
+        p.store(100, Ordering::Relaxed);
+    }
+
+    Ok(ExtractReport {
+        files_extracted,
+        bytes_written,
+    })
+}
+
+fn extract_standalone_zst(
+    req: &ExtractRequest<'_>,
+    file_size: u64,
+    compressed_read: &Arc<AtomicU64>,
+    progress: Option<&AtomicU8>,
+    last_pct: &AtomicU8,
+    cancel: &AtomicBool,
+) -> BackendResult<ExtractReport> {
+    let Some(entry) = req.selected.iter().copied().find(|e| !e.directory) else {
+        return Ok(ExtractReport::default());
+    };
+    let dest_path = safe_path(req.destination, &entry.path)?;
+    if let Some(dir) = dest_path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+
+    let reader = CountingReader::new(
+        BufReader::with_capacity(CHUNK_SIZE, File::open(&req.archive.payload)?),
+        Arc::clone(compressed_read),
+    );
+    let mut decoder =
+        zstd::stream::read::Decoder::new(reader).map_err(|e| map_stream_io_error("Zstd", e))?;
+    let mut out = File::create(&dest_path)?;
+    let mut buf = vec![0u8; CHUNK_SIZE];
+    let mut bytes_written = 0u64;
+
+    loop {
+        check(cancel)?;
+        let n = decoder
+            .read(&mut buf)
+            .map_err(|e| map_stream_io_error("Zstd", e))?;
+        if n == 0 {
+            break;
+        }
+        if let Err(err) = out.write_all(&buf[..n]) {
+            drop(out);
+            let _ = fs::remove_file(&dest_path);
+            return Err(err.into());
+        }
+        bytes_written = bytes_written.saturating_add(n as u64);
+        report_progress(
+            progress,
+            last_pct,
+            compressed_read.load(Ordering::Relaxed),
+            file_size,
+        );
+    }
+
+    if let Some(p) = progress {
+        p.store(100, Ordering::Relaxed);
+    }
+
+    Ok(ExtractReport {
+        files_extracted: 1,
+        bytes_written,
+    })
+}
+
+fn preview_plain_tar<R: Read + Seek>(
+    reader: R,
+    target: &Entry,
+    max_bytes: usize,
+    cancel: &AtomicBool,
+) -> BackendResult<PreviewPayload> {
+    let mut tar = tar::Archive::new(reader);
+    let iter = tar
+        .entries_with_seek()
+        .map_err(|e| map_stream_io_error("TAR", e))?;
+    for (idx, item) in iter.enumerate() {
+        if idx.is_multiple_of(256) {
+            check(cancel)?;
+        }
+        let mut item = item.map_err(|e| map_stream_io_error("TAR", e))?;
+        if matches_tar_target(&item, idx, target) {
+            return read_preview_bounded(&mut item, max_bytes, cancel);
+        }
+    }
+    Err(Error::new(format!("Entry not found in TAR archive: {}", target.path)).into())
+}
+
+fn preview_tar_stream<R: Read>(
+    reader: R,
+    target: &Entry,
+    max_bytes: usize,
+    cancel: &AtomicBool,
+) -> BackendResult<PreviewPayload> {
+    let mut tar = tar::Archive::new(reader);
+    let iter = tar.entries().map_err(|e| map_stream_io_error("TAR", e))?;
+    let mut scanned_bytes = 0u64;
+
+    for (idx, item) in iter.enumerate() {
+        check(cancel)?;
+        let mut item = item.map_err(|e| map_stream_io_error("TAR", e))?;
+        if matches_tar_target(&item, idx, target) {
+            return read_preview_bounded(&mut item, max_bytes, cancel);
+        }
+        scanned_bytes = scanned_bytes.saturating_add(item.size().saturating_add(512));
+        if scanned_bytes > TAR_PREVIEW_SCAN_BUDGET {
+            return Err(Error::new(
+                "Entry is beyond the quick preview scan limit for compressed TAR streams.",
+            )
+            .into());
+        }
+    }
+
+    Err(Error::new(format!("Entry not found in TAR archive: {}", target.path)).into())
+}
+
+fn verify_tar_stream<R: Read>(
+    reader: R,
+    drain_trailer: bool,
+    file_size: u64,
+    compressed_read: &AtomicU64,
+    progress: Option<&AtomicU8>,
+    last_pct: &AtomicU8,
+    cancel: &AtomicBool,
+) -> BackendResult<IntegrityReport> {
+    let mut tar = tar::Archive::new(reader);
+    let mut buf = vec![0u8; CHUNK_SIZE];
+    let mut entries_verified = 0usize;
+    let mut bytes_verified = 0u64;
+
+    {
+        let iter = tar.entries().map_err(|e| map_stream_io_error("TAR", e))?;
+        for item in iter {
+            check(cancel)?;
+            let mut item = item.map_err(|e| map_stream_io_error("TAR", e))?;
+            let entry_type = item.header().entry_type();
+            if entry_type.is_file() || entry_type.is_contiguous() {
+                let declared = item.size();
+                let mut read_total = 0u64;
+                loop {
+                    check(cancel)?;
+                    let n = item
+                        .read(&mut buf)
+                        .map_err(|e| map_stream_io_error("TAR", e))?;
+                    if n == 0 {
+                        break;
+                    }
+                    read_total = read_total.saturating_add(n as u64);
+                    bytes_verified = bytes_verified.saturating_add(n as u64);
+                    report_progress(
+                        progress,
+                        last_pct,
+                        compressed_read.load(Ordering::Relaxed),
+                        file_size,
+                    );
+                }
+                if read_total != declared {
+                    return Err(unexpected_eof_error(format!(
+                        "Truncated TAR entry (expected {declared} bytes, got {read_total})."
+                    ))
+                    .into());
+                }
+                entries_verified += 1;
+            }
+        }
+    }
+
+    if drain_trailer {
+        let mut inner = tar.into_inner();
+        drain_to_eof(&mut inner, cancel).map_err(|e| map_stream_io_error("TAR", e))?;
+    }
+
+    Ok(IntegrityReport {
+        entries_verified,
+        bytes_verified,
+    })
+}
+
+fn matches_tar_target<R: Read>(item: &tar::Entry<'_, R>, idx: usize, target: &Entry) -> bool {
+    if target.native_index == Some(idx) {
+        return true;
+    }
+    let raw_bytes = item.path_bytes();
+    let raw = String::from_utf8_lossy(&raw_bytes);
+    normalize(&raw).is_some_and(|p| p == target.path)
+}
+
+fn read_preview_bounded(
+    input: &mut impl Read,
+    max_bytes: usize,
+    cancel: &AtomicBool,
+) -> BackendResult<PreviewPayload> {
+    let mut data = Vec::with_capacity(max_bytes.min(64 * 1024));
+    let mut buf = [0u8; PREVIEW_CHUNK_SIZE];
+    let limit = max_bytes.saturating_add(1);
+    let mut truncated = false;
+
+    loop {
+        check(cancel)?;
+        let remaining = limit.saturating_sub(data.len());
+        if remaining == 0 {
+            data.truncate(max_bytes);
+            truncated = true;
+            break;
+        }
+        let to_read = remaining.min(buf.len());
+        let n = input
+            .read(&mut buf[..to_read])
+            .map_err(|e| map_stream_io_error("TAR", e))?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&buf[..n]);
+        if data.len() > max_bytes {
+            data.truncate(max_bytes);
+            truncated = true;
+            break;
+        }
+    }
+
+    Ok(PreviewPayload { data, truncated })
+}
+
+fn drain_to_eof(reader: &mut impl Read, cancel: &AtomicBool) -> io::Result<()> {
+    let mut buf = [0u8; CHUNK_SIZE];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "canceled"));
+        }
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+    }
+}
+
+fn drain_counting(
+    reader: &mut impl Read,
+    file_size: u64,
+    compressed_read: &AtomicU64,
+    progress: Option<&AtomicU8>,
+    last_pct: &AtomicU8,
+    cancel: &AtomicBool,
+) -> io::Result<u64> {
+    let mut buf = [0u8; CHUNK_SIZE];
+    let mut total = 0u64;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "canceled"));
+        }
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            return Ok(total);
+        }
+        total = total.saturating_add(n as u64);
+        report_progress(
+            progress,
+            last_pct,
+            compressed_read.load(Ordering::Relaxed),
+            file_size,
+        );
+    }
+}
+
+/// Checks whether a TAR symlink or hardlink target resolves outside the extraction root.
+/// Hardlinks resolve relative to the archive root; symlinks resolve relative to their parent folder.
+pub(super) fn is_link_target_escaping(
+    entry_rel_path: &str,
+    link_target: &str,
+    is_hard_link: bool,
+) -> bool {
+    if link_target.is_empty()
+        || link_target.starts_with(['/', '\\'])
+        || link_target.chars().any(char::is_control)
+    {
+        return true;
+    }
+    let bytes = link_target.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return true;
+    }
+    let mut depth: isize = if is_hard_link {
+        0
+    } else {
+        entry_rel_path
+            .rsplit_once('/')
+            .map(|(dir, _)| dir.split('/').filter(|p| !p.is_empty()).count() as isize)
+            .unwrap_or(0)
+    };
+    for part in link_target.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                depth -= 1;
+                if depth < 0 {
+                    return true;
+                }
+            }
+            _ => depth += 1,
+        }
+    }
+    false
+}
+
+fn standalone_zst_entry_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let lower = name.to_ascii_lowercase();
+    if let Some(stripped) = lower.strip_suffix(".zst") {
+        let keep = stripped.len();
+        if keep > 0 {
+            return name[..keep].to_owned();
+        }
+    }
+    format!("{name}~")
+}
+
+fn map_stream_io_error(format: &str, err: io::Error) -> BackendError {
+    if err.kind() == io::ErrorKind::Interrupted && err.to_string() == "canceled" {
+        return BackendError::Fatal(Error {
+            detail: String::new(),
+            needs_password: false,
+            canceled: true,
+            kind: ErrorKind::Generic,
+        });
+    }
+    if err.kind() == io::ErrorKind::UnexpectedEof {
+        return BackendError::Fatal(unexpected_eof_error(format!(
+            "Unexpected end of {format} archive: {err}"
+        )));
+    }
+    BackendError::Fatal(Error::new(format!("{format} archive error: {err}")))
+}
+
+fn unexpected_eof_error(detail: String) -> Error {
+    Error {
+        detail,
+        needs_password: false,
+        canceled: false,
+        kind: ErrorKind::UnexpectedEndOfArchive,
+    }
+}
+
+struct CountingReader<R> {
+    inner: R,
+    counter: Arc<AtomicU64>,
+}
+
+impl<R> CountingReader<R> {
+    fn new(inner: R, counter: Arc<AtomicU64>) -> Self {
+        Self { inner, counter }
+    }
+}
+
+impl<R: Read> Read for CountingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.counter.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+#[inline]
+fn report_progress(progress: Option<&AtomicU8>, last_pct: &AtomicU8, done: u64, total: u64) {
+    let Some(target) = progress else {
+        return;
+    };
+    if total == 0 {
+        return;
+    }
+    let pct = ((done.saturating_mul(100)) / total).min(99) as u8;
+    if last_pct.load(Ordering::Relaxed) != pct {
+        last_pct.store(pct, Ordering::Relaxed);
+        target.store(pct, Ordering::Relaxed);
+    }
+}
+
+fn format_unix_timestamp(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let min = (rem % 3_600) / 60;
+    let sec = rem % 60;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02}:{sec:02}")
+}
+
+fn format_tar_mode(mode: Option<u32>, entry_type: tar::EntryType) -> String {
+    let kind = if entry_type.is_dir() {
+        'd'
+    } else if entry_type.is_symlink() {
+        'l'
+    } else if entry_type.is_hard_link() {
+        'h'
+    } else {
+        '-'
+    };
+    let Some(bits) = mode else {
+        return String::new();
+    };
+    let mut s = String::with_capacity(10);
+    s.push(kind);
+    for shift in [6, 3, 0] {
+        let perm = (bits >> shift) & 0o7;
+        s.push(if perm & 4 != 0 { 'r' } else { '-' });
+        s.push(if perm & 2 != 0 { 'w' } else { '-' });
+        s.push(if perm & 1 != 0 { 'x' } else { '-' });
+    }
+    s
+}
+
+#[cfg(unix)]
+fn apply_safe_unix_permissions(path: &Path, unix_mode: Option<u32>) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(mode) = unix_mode {
+        let safe = mode & 0o777;
+        if safe != 0 {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(safe));
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn apply_safe_unix_permissions(_path: &Path, _unix_mode: Option<u32>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_escape_detector_blocks_absolute_and_parent_traversal() {
+        assert!(is_link_target_escaping("out", "/tmp", false));
+        assert!(is_link_target_escaping(
+            "a/b/link",
+            "../../../etc/passwd",
+            false
+        ));
+        assert!(is_link_target_escaping("link", "..", false));
+        assert!(is_link_target_escaping(
+            "link",
+            r"C:\Windows\System32",
+            false
+        ));
+        assert!(!is_link_target_escaping("a/b/link", "../c.txt", false));
+        assert!(!is_link_target_escaping("a/link", "sibling.txt", false));
+        // Hardlinks resolve from archive root, so `../` escapes even from nested folders.
+        assert!(is_link_target_escaping("a/b/hlink", "../outside.txt", true));
+        assert!(!is_link_target_escaping("a/b/hlink", "a/target.txt", true));
+    }
+
+    #[test]
+    fn unix_timestamp_formats_epoch_and_modern_dates() {
+        assert_eq!(format_unix_timestamp(0), "1970-01-01 00:00:00");
+        assert_eq!(format_unix_timestamp(1_700_000_000), "2023-11-14 22:13:20");
+    }
+}

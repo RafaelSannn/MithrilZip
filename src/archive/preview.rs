@@ -8,6 +8,7 @@ use super::{
         configure_child_process, extract_7z_error_summary, is_password_error, validate_password,
     },
     listing::stream,
+    native_tar::NativeTarBackend,
     native_zip::NativeZipBackend,
 };
 #[cfg(not(windows))]
@@ -65,13 +66,15 @@ impl Engine {
             return Err(Error::password());
         }
 
-        let payload = match archive.backend {
-            BackendKind::NativeZip => {
-                NativeZipBackend::new().preview_entry(archive, entry, password, max_bytes, cancel)
-            }
-            BackendKind::SevenZip | BackendKind::NativeTar => SevenZipBackend::new(self)
-                .preview_entry(archive, entry, password, max_bytes, cancel),
-        };
+        let payload =
+            match archive.backend {
+                BackendKind::NativeZip => NativeZipBackend::new()
+                    .preview_entry(archive, entry, password, max_bytes, cancel),
+                BackendKind::NativeTar => NativeTarBackend::new()
+                    .preview_entry(archive, entry, password, max_bytes, cancel),
+                BackendKind::SevenZip => SevenZipBackend::new(self)
+                    .preview_entry(archive, entry, password, max_bytes, cancel),
+            };
         match payload {
             Ok(p) => Ok(PreviewBytes {
                 data: p.data,

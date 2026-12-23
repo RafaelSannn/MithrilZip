@@ -3,6 +3,8 @@ mod backend;
 mod exec;
 mod listing;
 #[forbid(unsafe_code)]
+mod native_tar;
+#[forbid(unsafe_code)]
 mod native_zip;
 mod preview;
 
@@ -20,6 +22,7 @@ pub use self::preview::PreviewBytes;
 use self::backend::SevenZipBackend;
 use self::exec::{classify_7z_error, replace, validate_password, zip_password};
 use self::listing::{arg, disk_key, flag, index, inputs, safe_path, verify, write_list};
+use self::native_tar::NativeTarBackend;
 use self::native_zip::NativeZipBackend;
 use crate::performance::Controller;
 use std::{
@@ -795,7 +798,7 @@ impl Engine {
     ) -> Result<ArchiveListing> {
         let primary = match probed {
             BackendKind::NativeZip => NativeZipBackend::new().list(path, password, cancel),
-            BackendKind::NativeTar => Err(BackendError::Fallback),
+            BackendKind::NativeTar => NativeTarBackend::new().list(path, password, cancel),
             BackendKind::SevenZip => SevenZipBackend::new(self).list(path, password, cancel),
         };
         match primary {
@@ -892,7 +895,7 @@ impl Engine {
         let progress = self.extract_progress.as_deref();
         let primary = match archive.backend {
             BackendKind::NativeZip => NativeZipBackend::new().extract(&req, progress, cancel),
-            BackendKind::NativeTar => Err(BackendError::Fallback),
+            BackendKind::NativeTar => NativeTarBackend::new().extract(&req, progress, cancel),
             BackendKind::SevenZip => SevenZipBackend::new(self).extract(&req, progress, cancel),
         };
         match primary {
@@ -935,7 +938,9 @@ impl Engine {
             BackendKind::NativeZip => {
                 NativeZipBackend::new().test_integrity(archive, password, progress, cancel)
             }
-            BackendKind::NativeTar => Err(BackendError::Fallback),
+            BackendKind::NativeTar => {
+                NativeTarBackend::new().test_integrity(archive, password, progress, cancel)
+            }
             BackendKind::SevenZip => {
                 SevenZipBackend::new(self).test_integrity(archive, password, progress, cancel)
             }
