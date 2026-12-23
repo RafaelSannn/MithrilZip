@@ -1,60 +1,61 @@
 [Desktop Entry]
 Type=Service
 Icon=mithrilzip
-MimeType=application/zip;application/x-7z-compressed;application/vnd.rar;application/x-rar;application/x-tar;application/gzip;application/x-compressed-tar;application/x-bzip2;application/x-bzip;application/x-bzip-compressed-tar;application/x-bzip2-compressed-tar;application/x-xz;application/x-xz-compressed-tar;application/zstd;application/x-zstd-compressed-tar;application/x-iso9660-image;application/x-archive-split;
+MimeType=application/zip;application/x-7z-compressed;application/vnd.rar;application/x-rar;application/x-tar;application/gzip;application/x-compressed-tar;application/x-bzip2;application/x-bzip;application/x-bzip-compressed-tar;application/x-bzip2-compressed-tar;application/x-xz;application/x-xz-compressed-tar;application/zstd;application/x-zstd-compressed-tar;application/x-zipx;application/vnd.ms-cab-compressed;application/x-iso9660-image;application/x-ms-wim;application/x-ms-esd;application/x-lzh-compressed;application/x-arj;application/x-rpm;application/vnd.debian.binary-package;application/x-apple-diskimage;application/x-vhd-disk;application/x-vhdx-disk;application/x-vmdk-disk;application/vnd.squashfs;application/x-archive-split;
+X-KDE-Priority=TopLevel
 X-KDE-Submenu=MithrilZip
-Actions=open;smart;here;folder;extract;batch;test;hash;
+Actions=01-extract-smart;02-extract-here;03-extract-folder;04-extract-to;05-open;06-batch;07-test;08-hash;
 
-[Desktop Action open]
+[Desktop Action 01-extract-smart]
+Name=Extract here (smart)
+Name[pt_BR]=Extrair aqui (inteligente)
+Name[es]=Extraer aquí (inteligente)
+Icon=mithrilzip-action-extract
+Exec=mithrilzip --extract-smart %f
+
+[Desktop Action 02-extract-here]
+Name=Extract here
+Name[pt_BR]=Extrair aqui
+Name[es]=Extraer aquí
+Icon=mithrilzip-action-extract
+Exec=mithrilzip --extract-here %f
+
+[Desktop Action 03-extract-folder]
+Name=Extract to a folder
+Name[pt_BR]=Extrair para uma pasta
+Name[es]=Extraer en una carpeta
+Icon=mithrilzip-action-folder
+Exec=mithrilzip --extract-folder %f
+
+[Desktop Action 04-extract-to]
+Name=Extract to…
+Name[pt_BR]=Extrair para…
+Name[es]=Extraer en…
+Icon=mithrilzip-action-folder
+Exec=mithrilzip --extract %f
+
+[Desktop Action 05-open]
 Name=Open archive
 Name[pt_BR]=Abrir arquivo
 Name[es]=Abrir archivo
 Icon=mithrilzip
 Exec=mithrilzip -- %f
 
-[Desktop Action smart]
-Name=Extract here (smart)
-Name[pt_BR]=Extrair aqui (inteligente)
-Name[es]=Extraer aquí (inteligente)
-Icon=mithrilzip
-Exec=mithrilzip --extract-smart %f
-
-[Desktop Action here]
-Name=Extract here
-Name[pt_BR]=Extrair aqui
-Name[es]=Extraer aquí
-Icon=mithrilzip
-Exec=mithrilzip --extract-here %f
-
-[Desktop Action folder]
-Name=Extract to a folder
-Name[pt_BR]=Extrair para uma pasta
-Name[es]=Extraer en una carpeta
-Icon=mithrilzip
-Exec=mithrilzip --extract-folder %f
-
-[Desktop Action extract]
-Name=Extract to…
-Name[pt_BR]=Extrair para…
-Name[es]=Extraer en…
-Icon=mithrilzip
-Exec=mithrilzip --extract %f
-
-[Desktop Action batch]
+[Desktop Action 06-batch]
 Name=Batch extract…
 Name[pt_BR]=Extrair em lote…
 Name[es]=Extraer en lote…
-Icon=mithrilzip
+Icon=mithrilzip-action-extract
 Exec=mithrilzip --extract-batch -- %F
 
-[Desktop Action test]
+[Desktop Action 07-test]
 Name=Test integrity
 Name[pt_BR]=Testar integridade
 Name[es]=Probar integridad
-Icon=mithrilzip
+Icon=mithrilzip-action-test
 Exec=mithrilzip --test %f
 
-[Desktop Action hash]
+[Desktop Action 08-hash]
 Name=SHA-256
-Icon=mithrilzip
+Icon=mithrilzip-action-hash
 Exec=mithrilzip --hash %f

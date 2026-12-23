@@ -125,6 +125,52 @@ def render_badge_icon(template: Image.Image, label: str, font_path: str) -> Imag
     return img
 
 
+def render_action_icon(app_icon: Image.Image, kind: str) -> Image.Image:
+    """Render a 256x256 MithrilZip cube with a crisp, high-contrast corner action badge."""
+    base = app_icon.resize((256, 256), LANCZOS) if app_icon.size != (256, 256) else app_icon.copy()
+    overlay = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    # Bottom-right circular badge with dark outer halo so it stays crisp down to 16x16px.
+    fills = {
+        "extract": (20, 154, 114, 255),
+        "folder": (27, 126, 168, 255),
+        "test": (31, 157, 85, 255),
+        "hash": (59, 104, 168, 255),
+        "compress": (14, 138, 106, 255),
+    }
+    fill = fills[kind]
+    halo = (7, 22, 17, 245)
+    fg = (244, 255, 250, 255)
+
+    draw.ellipse((116, 116, 252, 252), fill=halo)
+    draw.ellipse((126, 126, 242, 242), fill=fill)
+
+    if kind == "extract":
+        # Upward extraction arrow + base tray
+        draw.polygon([(184, 142), (154, 174), (173, 174), (173, 206), (195, 206), (195, 174), (214, 174)], fill=fg)
+        draw.rounded_rectangle((152, 212, 216, 226), radius=5, fill=fg)
+    elif kind == "folder":
+        # Clean folder silhouette
+        draw.rounded_rectangle((148, 154, 184, 174), radius=6, fill=fg)
+        draw.rounded_rectangle((148, 164, 220, 216), radius=8, fill=fg)
+    elif kind == "test":
+        # Bold checkmark
+        draw.line([(152, 186), (175, 210), (218, 158)], fill=fg, width=18, joint="curve")
+    elif kind == "hash":
+        # Bold '#' hash symbol
+        draw.rounded_rectangle((164, 148, 178, 220), radius=4, fill=fg)
+        draw.rounded_rectangle((190, 148, 204, 220), radius=4, fill=fg)
+        draw.rounded_rectangle((148, 166, 220, 180), radius=4, fill=fg)
+        draw.rounded_rectangle((148, 190, 220, 204), radius=4, fill=fg)
+    elif kind == "compress":
+        # Bold '+' symbol
+        draw.rounded_rectangle((174, 146, 194, 222), radius=6, fill=fg)
+        draw.rounded_rectangle((146, 174, 222, 194), radius=6, fill=fg)
+
+    return Image.alpha_composite(base, overlay)
+
+
 LANCZOS = getattr(Image, "Resampling", Image).LANCZOS
 
 
@@ -168,6 +214,10 @@ def main() -> int:
     font_path = find_bold_font()
 
     save_sized(app_icon, out_dir / "apps", (48, 128, 256), "mithrilzip.png")
+    action_kinds = ("extract", "folder", "test", "hash", "compress")
+    for kind in action_kinds:
+        action_img = render_action_icon(app_icon, kind)
+        save_sized(action_img, out_dir / "apps", (48, 128, 256), f"mithrilzip-action-{kind}.png")
 
     mime_dir = out_dir / "mimetypes"
     for slug, label, _mimes, _extra in FORMATS:

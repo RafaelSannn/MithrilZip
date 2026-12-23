@@ -184,9 +184,12 @@ ln -sfn "$LIB_DIR/mithrilzip" "$BIN_DIR/mithrilzip"
 # Install icons BEFORE .desktop files so desktop watchers (e.g. KDE Plasma KDirWatch)
 # never cache a missing icon lookup on first detection.
 for size in 48x48 128x128 256x256; do
-    if [[ -f "$SRC_DIR/apps/$size/mithrilzip.png" ]]; then
+    if [[ -d "$SRC_DIR/apps/$size" ]]; then
         mkdir -p "$HICOLOR_DIR/$size/apps"
-        install -m 0644 "$SRC_DIR/apps/$size/mithrilzip.png" "$HICOLOR_DIR/$size/apps/mithrilzip.png"
+        for icon in "$SRC_DIR/apps/$size"/mithrilzip*.png; do
+            [[ -f "$icon" ]] || continue
+            install -m 0644 "$icon" "$HICOLOR_DIR/$size/apps/$(basename "$icon")"
+        done
     fi
 done
 if [[ ! -f "$HICOLOR_DIR/256x256/apps/mithrilzip.png" ]]; then
@@ -274,7 +277,7 @@ if [[ -d "$LIB_DIR" ]]; then
 fi
 rm -f "$DESKTOP_FILE" "$DOLPHIN_FILE" "$DOLPHIN_COMPRESS_FILE" "$MIME_XML"
 for size in 48x48 128x128 256x256; do
-    rm -f "$HICOLOR_DIR/$size/apps/mithrilzip.png"
+    rm -f "$HICOLOR_DIR/$size/apps"/mithrilzip*.png
 done
 for size in 48x48 256x256; do
     rm -f "$HICOLOR_DIR/$size/mimetypes"/mithrilzip-*.png

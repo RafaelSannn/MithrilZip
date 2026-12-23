@@ -1090,21 +1090,54 @@ mod tests {
         assert!(desktop.contains("application/zip;"));
 
         let dolphin = render_dolphin_service_menu(Path::new("/home/alice/bin/mithrilzip"));
+        assert!(dolphin.contains("X-KDE-Priority=TopLevel"));
+        assert!(dolphin.contains(
+            "Actions=01-extract-smart;02-extract-here;03-extract-folder;04-extract-to;05-open;06-batch;07-test;08-hash;"
+        ));
         assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --extract-smart %f"));
         assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --extract-here %f"));
         assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --extract-folder %f"));
         assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --extract-batch -- %F"));
+        assert!(dolphin.contains("Icon=mithrilzip-action-extract"));
+        assert!(dolphin.contains("Icon=mithrilzip-action-folder"));
+        assert!(dolphin.contains("Icon=mithrilzip-action-test"));
+        assert!(dolphin.contains("Icon=mithrilzip-action-hash"));
         assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --test %f"));
+        assert!(dolphin.contains("Exec=/home/alice/bin/mithrilzip --hash %f"));
         assert!(!dolphin.contains("--quick-zip"));
         assert!(!dolphin.contains("--quick-7z"));
 
         let dolphin_compress =
             render_dolphin_compress_service_menu(Path::new("/home/alice/bin/mithrilzip"));
         assert!(dolphin_compress.contains("MimeType=all/all;"));
+        assert!(dolphin_compress.contains("X-KDE-Priority=TopLevel"));
         assert!(dolphin_compress.contains("X-KDE-Submenu=MithrilZip"));
+        assert!(dolphin_compress.contains("Icon=mithrilzip-action-compress"));
+        assert!(
+            dolphin_compress.contains("Actions=20-compress-zip;21-compress-7z;22-compress-custom;")
+        );
         assert!(dolphin_compress.contains("Exec=/home/alice/bin/mithrilzip --add -- %F"));
         assert!(dolphin_compress.contains("Exec=/home/alice/bin/mithrilzip --quick-zip -- %F"));
         assert!(dolphin_compress.contains("Exec=/home/alice/bin/mithrilzip --quick-7z -- %F"));
+
+        // Verify merged KIO alphabetical action-ID order keeps Extract first, Test+SHA-256 together, and Compress last.
+        let extract_actions = |src: &str| -> Vec<String> {
+            src.lines()
+                .find_map(|line| line.strip_prefix("Actions="))
+                .unwrap()
+                .split(';')
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut merged = extract_actions(&dolphin);
+        merged.extend(extract_actions(&dolphin_compress));
+        let mut sorted = merged.clone();
+        sorted.sort();
+        assert_eq!(merged, sorted);
+        let test_idx = merged.iter().position(|id| id == "07-test").unwrap();
+        let hash_idx = merged.iter().position(|id| id == "08-hash").unwrap();
+        assert_eq!(hash_idx, test_idx + 1);
 
         // AppImage path must win over the ephemeral /tmp/.mount_* current_exe().
         assert_eq!(
