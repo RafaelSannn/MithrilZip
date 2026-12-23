@@ -1064,6 +1064,20 @@ impl Lang {
             ErrorKind::Generic => error.to_string(),
         }
     }
+
+    pub fn engine_label(self) -> &'static str {
+        self.text("Motor", "Engine", "Motor")
+    }
+
+    pub fn engine_backend_name(self, kind: mithrilzip::archive::BackendKind) -> &'static str {
+        match kind {
+            mithrilzip::archive::BackendKind::NativeZip
+            | mithrilzip::archive::BackendKind::NativeTar => {
+                self.text("Rust nativo", "Native Rust", "Rust nativo")
+            }
+            mithrilzip::archive::BackendKind::SevenZip => "7-Zip",
+        }
+    }
 }
 
 #[cfg(windows)]

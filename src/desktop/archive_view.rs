@@ -838,6 +838,12 @@ impl Desktop {
                         if let Some(date) = entry.modified.get(..16).filter(|s| !s.is_empty()) {
                             inspector_row(ui, scale, lang.preview_meta_modified(), date);
                         }
+                        inspector_row(
+                            ui,
+                            scale,
+                            lang.engine_label(),
+                            lang.engine_backend_name(archive.backend),
+                        );
                     });
                 }
             });
@@ -891,6 +897,10 @@ impl Desktop {
                     "Archivos en el paquete",
                 ),
                 archive.file_count.to_string(),
+            ),
+            (
+                lang.engine_label(),
+                lang.engine_backend_name(archive.backend).to_owned(),
             ),
         ] {
             inspector_row(ui, scale, caption, &value);
