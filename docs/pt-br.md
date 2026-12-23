@@ -4,7 +4,7 @@
 
 Gerenciador de arquivos compactados escrito em Rust para Windows e Linux. Abra um arquivo, selecione o que precisa e cole com `Ctrl+V` no Explorer ou no gerenciador de arquivos do Linux.
 
-[Página do projeto](https://rafaelsannn.github.io/MithrilZip/pt-br.html) · [English](../README.md) · [Español](es.md) · [Arquitetura e contribuição](dev.md)
+[Página do projeto](https://rafaelsannn.github.io/MithrilZip/pt-br.html) · [English](../README.md) · [Español](es.md) · [Benchmarks](benchmarks.md) · [Arquitetura e contribuição](dev.md)
 
 ## Baixar para Windows x64
 
@@ -65,6 +65,7 @@ A desinstalação remove o submenu. Os rótulos seguem o idioma selecionado no i
 
 ## Formatos e senhas
 
+- **Motor Híbrido (0.9.0)** — arquivos `.zip` de volume único e fluxos `.tar`, `.tar.gz`/`.tgz`, `.tar.zst`/`.tzst` e `.zst` usam um fast-path 100% Rust (zero `unsafe`) com extração paralela (`rayon` + `flate2`/`zlib-rs` + `crc32fast`), leitura instantânea do Central Directory e Quick Preview sem *spawn* de subprocesso, com fallback automático invisível para o `7zz`/`7z` em pacotes criptografados, métodos exóticos (`LZMA`, `Deflate64`), volumes divididos, `.7z`, `.rar`, `.iso` e edições internas. Veja os [benchmarks reproduzíveis](benchmarks.md).
 - **Criar** — ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ e WIM.
 - **Abrir, testar e extrair** — ZIP/ZIPX, 7z, RAR/RAR5, TAR e variantes compactadas, GZIP, BZIP2, XZ, Zstandard, CAB, ISO, WIM e outros formatos reconhecidos pelo 7-Zip. Para arquivos em vários volumes, selecione o primeiro e mantenha todos na mesma pasta. [Formatos do 7-Zip](https://www.7-zip.org/)
 - **Senhas** — a janela de criação permite criptografar ZIP e 7z. Com 7z também é possível esconder os nomes dos arquivos. A criação de ZIP com senha usa caracteres ASCII imprimíveis.

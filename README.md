@@ -4,7 +4,7 @@
 
 MithrilZip is a Rust archive manager for Windows and Linux. Open an archive, select the files you need, and paste them straight into File Explorer or your Linux file manager.
 
-[Project website](https://rafaelsannn.github.io/MithrilZip/) · [User guide](docs/en.md) · [Português (Brasil)](docs/pt-br.md) · [Español](docs/es.md) · [Build and contribute](docs/dev.md) · [Support on Ko-fi](https://ko-fi.com/rafaelsannn)
+[Project website](https://rafaelsannn.github.io/MithrilZip/) · [User guide](docs/en.md) · [Português (Brasil)](docs/pt-br.md) · [Español](docs/es.md) · [Benchmarks](docs/benchmarks.md) · [Build and contribute](docs/dev.md) · [Support on Ko-fi](https://ko-fi.com/rafaelsannn)
 
 ## Download for Windows
 
@@ -60,6 +60,7 @@ Select **Add the MithrilZip submenu to Explorer** in Setup. On Windows 11, right
 
 ## Formats and passwords
 
+- **Hybrid Engine (0.9.0):** Single-volume `.zip` archives and `.tar` / `.tar.gz` / `.tgz` / `.tar.zst` / `.tzst` / `.zst` streams run on a pure-Rust, zero-`unsafe` fast-path (`rayon` + `flate2`/`zlib-rs` + `crc32fast` + `tar` + `zstd`) for instant Central Directory listing, lock-free parallel extraction, and zero-spawn Quick Preview — with invisible automatic fallback to bundled `7zz`/`7z` for encrypted ZIPs, exotic methods (`LZMA`, `Deflate64`, `PPMd`), split volumes, `.7z`, `.rar`, `.iso`, and all in-archive mutations. See [reproducible benchmarks](docs/benchmarks.md).
 - **Create:** ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, and WIM.
 - **Open, test, and extract:** ZIP/ZIPX, 7z, RAR/RAR5, TAR and compressed TAR variants, GZIP, BZIP2, XZ, Zstandard, CAB, ISO, WIM, and other formats supported by 7-Zip. Keep all parts of a split archive together and open the first volume.
 - **Encrypt:** ZIP and 7z support password protection. 7z also supports encrypted file names. Use printable ASCII for passwords when creating a ZIP.

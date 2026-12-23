@@ -1,6 +1,6 @@
 # Using MithrilZip
 
-[English README](../README.md) · [Português (Brasil)](pt-br.md) · [Español](es.md) · [Developer guide](dev.md)
+[English README](../README.md) · [Português (Brasil)](pt-br.md) · [Español](es.md) · [Benchmarks](benchmarks.md) · [Developer guide](dev.md)
 
 ## Install and open an archive
 
@@ -25,7 +25,7 @@ On Windows, download and run the Windows x64 Setup, then open **MithrilZip** fro
 | `Alt+↑` | Browse to the parent folder in the archive. |
 | `Delete` | Remove selected entries from an editable archive after confirmation. |
 
-Right-click any entry (or empty area) inside an open archive for the full context menu (**Preview**, **Open in External Application**, **Open With…**, **Rename…**, **Remove from Archive**, **Extract**, **Cut / Copy / Paste**, **Add Files / Folder…**). Read-only formats (`.rar`, `.iso`, `.cab`, `.rpm`, `.deb`, `.dmg`, compressed `.tar.*`, and multi-volume archives) keep write actions visible but disabled with an explanatory tooltip. Click the **Columns** button (or right-click the table header) to toggle optional technical columns (**Compressed**, **Rate %**, **CRC**, **Method**, **Mode**). Archives that contain a header comment automatically show a collapsible **Comment** panel at the bottom. Run `mithrilzip --version` (`-V`) or `mithrilzip --help` (`-h`) from the command line without launching the GUI.
+Right-click any entry (or empty area) inside an open archive for the full context menu (**Preview**, **Open in External Application**, **Open With…**, **Rename…**, **Remove from Archive**, **Extract**, **Cut / Copy / Paste**, **Add Files / Folder…**). Read-only formats (`.rar`, `.iso`, `.cab`, `.rpm`, `.deb`, `.dmg`, compressed `.tar.*`, and multi-volume archives) keep write actions visible but disabled with an explanatory tooltip. Click the **Columns** button (or right-click the table header) to toggle optional technical columns (**Compressed**, **Rate %**, **CRC**, **Method**, **Mode**). Archives that contain a header comment automatically show a collapsible **Comment** panel at the bottom. The archive inspector also indicates which backend opened the archive (**Native Rust** for the pure-Rust parallel `.zip` and single-pass `.tar`/`.tar.gz`/`.tar.zst`/`.zst` fast-path, or **7-Zip** for `.7z`, `.rar`, `.iso`, multi-volume, encrypted, or exotic-method archives; see [benchmarks](benchmarks.md)). Run `mithrilzip --version` (`-V`) or `mithrilzip --help` (`-h`) from the command line without launching the GUI.
 
 ## Customize MithrilZip
 
