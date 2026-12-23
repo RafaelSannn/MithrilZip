@@ -120,7 +120,6 @@ if ($Action -eq 'InstallerEntries') {
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "Icon"; ValueData: "{{app}}\mithrilzip.ico"; Tasks: explorer' -f $key
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "Position"; ValueData: "Top"; Tasks: explorer' -f $key
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "ExtendedSubCommandsKey"; ValueData: "{1}"; Tasks: explorer' -f $key, $installed
-        'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "Icon"; ValueData: "{{app}}\{1}"; Tasks: explorer' -f $key, $verbIcons[$index]
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"; Tasks: explorer' -f $key
     }
     'Root: HKCU; Subkey: "{0}\{1}"; Flags: uninsdeletekey; Tasks: explorer' -f $classes, $installed
