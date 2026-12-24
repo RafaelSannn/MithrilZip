@@ -2,7 +2,7 @@
 
 use flate2::{Compression, write::GzEncoder};
 use mithrilzip::archive::{
-    BackendKind, CreateOptions, CreateSettings, Engine, FORMATS, ReadOnlyReason,
+    BackendKind, CreateOptions, CreateSettings, Engine, FORMATS, PROGRESS_UNKNOWN, ReadOnlyReason,
     archive_write_capabilities, temporary,
 };
 use std::{
@@ -519,6 +519,71 @@ fn invisible_fallback_handles_encrypted_zip_and_lzma_zip_and_multivolume_7z() {
     let opened_vol = engine.open(&vol2, None, &stop).unwrap();
     assert_eq!(opened_vol.backend, BackendKind::SevenZip);
     assert_eq!(opened_vol.redirected_from.as_deref(), Some(vol2.as_path()));
+}
+
+#[test]
+fn live_percentage_progress_updates_on_open_test_hash_and_create() {
+    let Ok(base) = Engine::discover() else {
+        return;
+    };
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    // 1. Create a ZIP via 7zz with progress attached.
+    let src = work.path().join("payload.bin");
+    fs::write(&src, vec![0x42u8; 256 * 1024]).unwrap();
+    let zip_path = work.path().join("prog.zip");
+    let p_create = Arc::new(AtomicU8::new(PROGRESS_UNKNOWN));
+    let eng_create = base.clone().with_extract_progress(Arc::clone(&p_create));
+    eng_create
+        .create(
+            &zip_path,
+            std::slice::from_ref(&src),
+            CreateOptions {
+                format: FORMATS[0],
+                level: 1,
+                password: None,
+                headers: false,
+            },
+            &stop,
+        )
+        .unwrap();
+    assert_eq!(p_create.load(Ordering::Relaxed), 100);
+
+    // 2. Open via NativeZip reports percentage completion.
+    let p_open = Arc::new(AtomicU8::new(PROGRESS_UNKNOWN));
+    let eng_open = base.clone().with_extract_progress(Arc::clone(&p_open));
+    let arc = eng_open.open(&zip_path, None, &stop).unwrap();
+    assert_eq!(arc.backend, BackendKind::NativeZip);
+    assert_eq!(p_open.load(Ordering::Relaxed), 100);
+
+    // 3. Test integrity reports percentage completion.
+    let p_test = Arc::new(AtomicU8::new(PROGRESS_UNKNOWN));
+    let eng_test = base.clone().with_extract_progress(Arc::clone(&p_test));
+    eng_test.test(&arc, None, &stop).unwrap();
+    assert_eq!(p_test.load(Ordering::Relaxed), 100);
+
+    // 4. SHA-256 hash reports percentage completion via -bsp2 without polluting stdout.
+    let p_hash = Arc::new(AtomicU8::new(PROGRESS_UNKNOWN));
+    let eng_hash = base.clone().with_extract_progress(Arc::clone(&p_hash));
+    let digest = eng_hash.hash(&zip_path, &stop).unwrap();
+    assert_eq!(digest.len(), 64);
+    assert_eq!(p_hash.load(Ordering::Relaxed), 100);
+
+    // 5. Open a .tar.zst via NativeTar reports percentage completion.
+    let tzst_path = work.path().join("prog.tar.zst");
+    let tar_bytes = build_tar_bytes(&[("payload.bin", &vec![0x5Au8; 64 * 1024])]);
+    {
+        let mut enc =
+            zstd::stream::write::Encoder::new(File::create(&tzst_path).unwrap(), 1).unwrap();
+        enc.write_all(&tar_bytes).unwrap();
+        enc.finish().unwrap();
+    }
+    let p_tar = Arc::new(AtomicU8::new(PROGRESS_UNKNOWN));
+    let eng_tar = base.with_extract_progress(Arc::clone(&p_tar));
+    let tar_arc = eng_tar.open(&tzst_path, None, &stop).unwrap();
+    assert_eq!(tar_arc.backend, BackendKind::NativeTar);
+    assert_eq!(p_tar.load(Ordering::Relaxed), 100);
 }
 
 #[test]

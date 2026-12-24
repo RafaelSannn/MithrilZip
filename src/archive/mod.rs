@@ -796,15 +796,22 @@ impl Engine {
         password: Option<&str>,
         cancel: &AtomicBool,
     ) -> Result<ArchiveListing> {
+        let progress = self.extract_progress.as_deref();
         let primary = match probed {
-            BackendKind::NativeZip => NativeZipBackend::new().list(path, password, cancel),
-            BackendKind::NativeTar => NativeTarBackend::new().list(path, password, cancel),
-            BackendKind::SevenZip => SevenZipBackend::new(self).list(path, password, cancel),
+            BackendKind::NativeZip => {
+                NativeZipBackend::new().list(path, password, progress, cancel)
+            }
+            BackendKind::NativeTar => {
+                NativeTarBackend::new().list(path, password, progress, cancel)
+            }
+            BackendKind::SevenZip => {
+                SevenZipBackend::new(self).list(path, password, progress, cancel)
+            }
         };
         match primary {
             Ok(listing) => Ok(listing),
             Err(BackendError::Fallback) => {
-                match SevenZipBackend::new(self).list(path, password, cancel) {
+                match SevenZipBackend::new(self).list(path, password, progress, cancel) {
                     Ok(listing) => Ok(listing),
                     Err(BackendError::Fatal(error)) => Err(error),
                     Err(BackendError::Fallback) => {

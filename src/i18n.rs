@@ -615,10 +615,6 @@ impl Lang {
         )
     }
 
-    pub fn eta_calculating(self) -> &'static str {
-        self.text("Calculando…", "Calculating…", "Calculando…")
-    }
-
     fn from_locale(locale: &str) -> Option<Self> {
         let language = locale
             .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')

@@ -915,16 +915,15 @@ impl Desktop {
                     let metric_text = if let Some(frac) = fraction {
                         let pct = (frac * 100.0).round() as u8;
                         match running.eta.update(frac, std::time::Instant::now()) {
-                            chrome::EtaDisplay::Calculating => {
-                                format!("{pct:>3}% · {}", self.lang.eta_calculating())
+                            chrome::EtaDisplay::Calculating | chrome::EtaDisplay::Remaining(0) => {
+                                format!("{pct:>3}%")
                             }
-                            chrome::EtaDisplay::Remaining(0) => format!("{pct:>3}%"),
                             chrome::EtaDisplay::Remaining(secs) => {
                                 format!("{pct:>3}% · {}", chrome::format_eta(secs))
                             }
                         }
                     } else {
-                        self.lang.eta_calculating().to_owned()
+                        String::new()
                     };
                     // Fixed reserved width keeps the Cancel button completely steady as numbers update.
                     let metric_width = (144.0 * scale.factor()).round();

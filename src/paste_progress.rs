@@ -411,10 +411,9 @@ impl eframe::App for ProgressWindow {
                 };
                 ui.label(egui::RichText::new(title).size(scale.size(16.0)).strong());
                 let eta_label = match eta_display {
-                    chrome::EtaDisplay::Calculating => {
-                        format!("{percent:>3}% · {}", self.lang.eta_calculating())
+                    chrome::EtaDisplay::Calculating | chrome::EtaDisplay::Remaining(0) => {
+                        format!("{percent:>3}%")
                     }
-                    chrome::EtaDisplay::Remaining(0) => format!("{percent:>3}%"),
                     chrome::EtaDisplay::Remaining(secs) => {
                         format!("{percent:>3}% · {}", chrome::format_eta(secs))
                     }

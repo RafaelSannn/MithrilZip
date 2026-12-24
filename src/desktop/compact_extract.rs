@@ -736,6 +736,12 @@ impl eframe::App for CompactExtractApp {
                                     "Comprimiendo archivos…",
                                 )
                             }
+                        } else if current_phase == PHASE_OPENING {
+                            self.lang.text(
+                                "Abrindo arquivo…",
+                                "Opening archive…",
+                                "Abriendo archivo…",
+                            )
                         } else if current_phase == PHASE_FINALIZING {
                             self.lang.text(
                                 "Finalizando extração…",
@@ -750,13 +756,11 @@ impl eframe::App for CompactExtractApp {
                             )
                         };
                         ui.label(egui::RichText::new(title).size(scale.size(15.5)).strong());
-                        let eta_label = match (current_phase, known_percent) {
-                            (PHASE_OPENING, _) | (_, None) => String::new(),
-                            _ => match eta_display {
-                                chrome::EtaDisplay::Calculating => {
-                                    format!("{percent:>3}% · {}", self.lang.eta_calculating())
-                                }
-                                chrome::EtaDisplay::Remaining(0) => format!("{percent:>3}%"),
+                        let eta_label = match known_percent {
+                            None => String::new(),
+                            Some(_) => match eta_display {
+                                chrome::EtaDisplay::Calculating
+                                | chrome::EtaDisplay::Remaining(0) => format!("{percent:>3}%"),
                                 chrome::EtaDisplay::Remaining(secs) => {
                                     format!("{percent:>3}% · {}", chrome::format_eta(secs))
                                 }

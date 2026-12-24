@@ -48,6 +48,7 @@ impl ArchiveBackend for NativeZipBackend {
         &self,
         path: &Path,
         _password: Option<&str>,
+        progress: Option<&AtomicU8>,
         cancel: &AtomicBool,
     ) -> BackendResult<ArchiveListing> {
         check(cancel)?;
@@ -64,10 +65,12 @@ impl ArchiveBackend for NativeZipBackend {
         let len = zip.len();
         let mut entries = Vec::with_capacity(len);
         let mut hidden = 0usize;
+        let last_pct = AtomicU8::new(u8::MAX);
 
         for idx in 0..len {
             if idx % 1024 == 0 {
                 check(cancel)?;
+                report_progress(progress, &last_pct, idx as u64, len as u64);
             }
             let zf = zip.by_index_data(idx).map_err(|_| BackendError::Fallback)?;
 
@@ -123,6 +126,9 @@ impl ArchiveBackend for NativeZipBackend {
         }
 
         let zip_meta = zip.metadata();
+        if let Some(p) = progress {
+            p.store(100, Ordering::Relaxed);
+        }
         Ok(ArchiveListing {
             backend: BackendKind::NativeZip,
             format: "zip".to_owned(),

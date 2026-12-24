@@ -94,6 +94,7 @@ pub trait ArchiveBackend {
         &self,
         path: &Path,
         password: Option<&str>,
+        progress: Option<&AtomicU8>,
         cancel: &AtomicBool,
     ) -> BackendResult<ArchiveListing>;
 
@@ -214,6 +215,7 @@ impl ArchiveBackend for SevenZipBackend<'_> {
         &self,
         path: &Path,
         password: Option<&str>,
+        _progress: Option<&AtomicU8>,
         cancel: &AtomicBool,
     ) -> BackendResult<ArchiveListing> {
         let args = [arg("-slt"), arg("--"), path.to_path_buf().into_os_string()];
