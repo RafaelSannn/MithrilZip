@@ -84,6 +84,7 @@ Name: "{usersendto}\{cm:Quick7zSendTo}"; Filename: "{app}\MithrilZip.exe"; Param
 
 [Run]
 Filename: "{app}\MithrilZip.exe"; Description: "MithrilZip"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\MithrilZip.exe"; Flags: nowait skipifnotsilent; Check: HasRelaunchParam
 
 [Code]
 function OpenProcess(DesiredAccess: Cardinal; InheritHandle: Boolean; ProcessId: Cardinal): THandle;
@@ -92,6 +93,21 @@ function WaitForSingleObject(Handle: THandle; Milliseconds: Cardinal): Cardinal;
   external 'WaitForSingleObject@kernel32.dll stdcall';
 function CloseHandle(Handle: THandle): Boolean;
   external 'CloseHandle@kernel32.dll stdcall';
+
+function HasRelaunchParam(): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+  begin
+    if UpperCase(ParamStr(I)) = '/RELAUNCH' then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
 
 function InitializeSetup(): Boolean;
 var

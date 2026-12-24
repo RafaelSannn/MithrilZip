@@ -528,7 +528,6 @@ impl Lang {
         )
     }
 
-    #[cfg(any(not(windows), test))]
     pub fn update_check_auto(self) -> &'static str {
         self.text(
             "Verificar atualizações automaticamente",
@@ -537,16 +536,66 @@ impl Lang {
         )
     }
 
-    #[cfg(any(not(windows), test))]
-    pub fn update_ready_restart(self) -> &'static str {
+    pub fn update_now(self) -> &'static str {
+        self.text("Atualizar agora", "Update now", "Actualizar ahora")
+    }
+
+    pub fn update_downloading(self) -> &'static str {
         self.text(
-            "Atualização aplicada — reinicie para usar a versão",
-            "Update applied — restart to use version",
-            "Actualización aplicada — reinicia para usar la versión",
+            "Baixando atualização…",
+            "Downloading update…",
+            "Descargando actualización…",
         )
     }
 
-    #[cfg(any(not(windows), test))]
+    pub fn update_verifying(self) -> &'static str {
+        self.text(
+            "Verificando integridade (SHA-256)…",
+            "Verifying integrity (SHA-256)…",
+            "Verificando integridad (SHA-256)…",
+        )
+    }
+
+    pub fn update_applying(self) -> &'static str {
+        self.text(
+            "Aplicando atualização…",
+            "Applying update…",
+            "Aplicando actualización…",
+        )
+    }
+
+    pub fn update_restarting(self) -> &'static str {
+        self.text(
+            "Atualização aplicada! Reiniciando MithrilZip…",
+            "Update applied! Restarting MithrilZip…",
+            "¡Actualización aplicada! Reiniciando MithrilZip…",
+        )
+    }
+
+    pub fn update_busy_wait(self) -> &'static str {
+        self.text(
+            "Aguarde a conclusão da operação em andamento para atualizar.",
+            "Wait for the active operation to finish before updating.",
+            "Espera a que termine la operación actual antes de actualizar.",
+        )
+    }
+
+    pub fn update_readonly_hint(self) -> &'static str {
+        self.text(
+            "Instalação gerenciada pelo sistema (somente leitura). Baixe pela página da release ou use seu gerenciador de pacotes.",
+            "System-managed (read-only) installation. Download from the release page or use your package manager.",
+            "Instalación gestionada por el sistema (solo lectura). Descarga desde la página de la versión o usa tu gestor de paquetes.",
+        )
+    }
+
+    pub fn update_ready_restart(self) -> &'static str {
+        self.text(
+            "Atualização aplicada — reiniciando para a versão",
+            "Update applied — restarting into version",
+            "Actualización aplicada — reiniciando a la versión",
+        )
+    }
+
     pub fn update_restart_now(self) -> &'static str {
         self.text("Reiniciar agora", "Restart now", "Reiniciar ahora")
     }

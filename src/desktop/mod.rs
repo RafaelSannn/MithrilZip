@@ -632,7 +632,7 @@ impl Desktop {
                 });
 
                 if idle && let Some(updater) = &mut self.updater {
-                    let update_btn = updater.ui(ui, ctx, self.lang, utility);
+                    let update_btn = updater.ui(ui, ctx, self.lang, utility, !idle);
                     interactive.push(update_btn.rect);
                 }
 
@@ -787,12 +787,10 @@ impl Desktop {
             let focused = ctx.input(|input| input.focused);
             self.sheet = Some(Sheet::Associations(AssociationsDialog::open(focused)));
         }
-        #[cfg(not(windows))]
         if let Some(notice) = self
             .updater
             .as_ref()
             .and_then(crate::update::Updater::available_notice)
-            .cloned()
         {
             ui.separator();
             let label = format!(
@@ -967,11 +965,6 @@ impl eframe::App for Desktop {
         self.clipboard = None;
         if let Some(running) = &self.running {
             running.stop.store(true, Ordering::Relaxed);
-        } else {
-            #[cfg(windows)]
-            if let Some(updater) = &mut self.updater {
-                updater.start_install();
-            }
         }
     }
 
@@ -1046,6 +1039,10 @@ impl eframe::App for Desktop {
                 _ => self.sheet = Some(Sheet::Sources(Sources::new(drops, false))),
             }
         }
+        if let Some(updater) = &mut self.updater {
+            updater.tick(&ctx);
+        }
+        let update_busy = self.running.is_some() || self.batch.is_some() || clipboard_active;
         chrome::backdrop(ui, self.acrylic);
         let theme = Theme::current(ui);
         #[cfg(windows)]
@@ -1070,13 +1067,21 @@ impl eframe::App for Desktop {
         #[cfg(windows)]
         if let Some(window_chrome) = &self.window_chrome {
             let (maximize_rect, interactive_rects) = header.inner;
-            let blocked = egui::Popup::is_any_open(&ctx) || self.sheet.is_some();
+            let blocked = egui::Popup::is_any_open(&ctx)
+                || self.sheet.is_some()
+                || self
+                    .updater
+                    .as_ref()
+                    .is_some_and(crate::update::Updater::is_modal_open);
             window_chrome.update_header(
                 header.response.rect.bottom(),
                 maximize_rect,
                 interactive_rects,
                 blocked,
             );
+        }
+        if let Some(updater) = &mut self.updater {
+            updater.banner_ui(ui, &ctx, self.lang, update_busy, theme);
         }
         if self.archive.is_some() {
             let toolbar = egui::Panel::top("toolbar")
@@ -1171,17 +1176,10 @@ impl eframe::App for Desktop {
                 });
             });
         crate::theme::overlay::ext::paint_window_accent(ui, theme);
-        self.dialog(
-            &ctx,
-            chrome::surface_frame(ui).inner_margin(18).corner_radius(17),
-        );
-        #[cfg(windows)]
+        let dialog_frame = chrome::surface_frame(ui).inner_margin(18).corner_radius(17);
+        self.dialog(&ctx, dialog_frame);
         if let Some(updater) = &mut self.updater {
-            let idle = self.running.is_none()
-                && self.batch.is_none()
-                && self.sheet.is_none()
-                && !clipboard_active;
-            updater.close_to_update(&ctx, idle);
+            updater.modal_ui(&ctx, self.lang, theme, dialog_frame);
         }
     }
 }
