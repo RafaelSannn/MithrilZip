@@ -27,10 +27,18 @@ pub fn thread_budget(requested: Option<usize>) -> usize {
 pub fn extraction_name(path: &Path) -> String {
     let name = path.file_stem().unwrap_or_default().to_string_lossy();
     let lower = name.to_ascii_lowercase();
-    let stem = [".tar", ".7z", ".zip"]
-        .into_iter()
-        .find(|suffix| lower.ends_with(suffix))
-        .map_or(name.as_ref(), |suffix| &name[..name.len() - suffix.len()]);
+    let stem = if let Some((prefix, digits)) = lower.rsplit_once(".part")
+        && !prefix.is_empty()
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        &name[..prefix.len()]
+    } else {
+        [".tar", ".7z", ".zip", ".rar"]
+            .into_iter()
+            .find(|suffix| lower.ends_with(suffix))
+            .map_or(name.as_ref(), |suffix| &name[..name.len() - suffix.len()])
+    };
     if archive::valid_name(stem) {
         stem.to_owned()
     } else {
@@ -357,4 +365,17 @@ fn extract_pair_runs_two_workers_within_one_thread_budget() {
             "parallel extraction"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn extraction_name_strips_composite_and_multivolume_suffixes() {
+    assert_eq!(extraction_name(Path::new("/tmp/app.tar.gz")), "app");
+    assert_eq!(extraction_name(Path::new("/tmp/backup.tar.zst")), "backup");
+    assert_eq!(extraction_name(Path::new("/tmp/Game.part1.rar")), "Game");
+    assert_eq!(extraction_name(Path::new("/tmp/Mod.PART001.RAR")), "Mod");
+    assert_eq!(extraction_name(Path::new("/tmp/bundle.7z.001")), "bundle");
+    assert_eq!(extraction_name(Path::new("/tmp/pack.zip.001")), "pack");
+    assert_eq!(extraction_name(Path::new("/tmp/set.rar.001")), "set");
+    assert_eq!(extraction_name(Path::new("/tmp/plain.zip")), "plain");
 }

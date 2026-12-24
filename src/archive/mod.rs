@@ -460,10 +460,34 @@ impl Archive {
         )
     }
 
-    /// Smart extraction avoids creating a duplicate wrapper folder (`Game/Game`) when the archive
-    /// already has a single root entry, and wraps multi-item roots in a dedicated subfolder.
+    /// Smart extraction decides dynamically whether to wrap the archive in a dedicated subfolder:
+    /// - Ignores OS metadata noise at the root (`__MACOSX`, `.DS_Store`, `Thumbs.db`, `desktop.ini`).
+    /// - `0` or `1` useful root item (file or folder) -> extract directly (`false`).
+    /// - `2` loose files at root (no directories) -> extract directly (`false`).
+    /// - `2` root items where at least `1` is a directory -> create wrapper folder (`true`).
+    /// - `3+` useful root items -> create wrapper folder (`true`).
     pub fn smart_needs_subfolder(&self) -> bool {
-        self.children("").len() > 1
+        let mut useful_files = 0usize;
+        let mut useful_dirs = 0usize;
+        for &id in self.children("") {
+            let Some(entry) = self.entries.get(id) else {
+                continue;
+            };
+            if is_os_metadata_root(entry.name()) {
+                continue;
+            }
+            if entry.directory {
+                useful_dirs += 1;
+            } else {
+                useful_files += 1;
+            }
+        }
+        let total = useful_files + useful_dirs;
+        match total {
+            0 | 1 => false,
+            2 => useful_dirs > 0,
+            _ => true,
+        }
     }
 
     /// Returns direct children of `folder` when `query` is empty, or recursively searches
@@ -635,6 +659,13 @@ pub struct CreateSettings {
 
 pub fn parent(path: &str) -> &str {
     path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("")
+}
+
+fn is_os_metadata_root(name: &str) -> bool {
+    name.eq_ignore_ascii_case("__MACOSX")
+        || name.eq_ignore_ascii_case(".DS_Store")
+        || name.eq_ignore_ascii_case("Thumbs.db")
+        || name.eq_ignore_ascii_case("desktop.ini")
 }
 
 pub fn temporary(parent: Option<&Path>) -> Result<TempDir> {
@@ -1824,16 +1855,36 @@ mod tests {
         assert!(names.contains(&"readme.txt"));
         assert!(!names.contains(&"mod.ini"));
 
-        // Archive 2: multiple loose items at root (smart extract -> creates subfolder).
+        // Archive 2: two loose files at root -> smart extract keeps them organic (NO extra folder).
         let loose_a = work.path().join("a.txt");
         let loose_b = work.path().join("b.txt");
+        let loose_c = work.path().join("c.txt");
         fs::write(&loose_a, b"a").unwrap();
         fs::write(&loose_b, b"b").unwrap();
+        fs::write(&loose_c, b"c").unwrap();
+        let pair_zip = work.path().join("pair.zip");
+        engine
+            .create(
+                &pair_zip,
+                &[loose_a.clone(), loose_b.clone()],
+                CreateOptions {
+                    format: FORMATS[0],
+                    level: 1,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+        let opened_pair = engine.open(&pair_zip, None, &stop).unwrap();
+        assert!(!opened_pair.smart_needs_subfolder());
+
+        // Archive 3: three loose files at root -> smart extract creates a wrapper subfolder.
         let multi_zip = work.path().join("multi.zip");
         engine
             .create(
                 &multi_zip,
-                &[loose_a, loose_b],
+                &[loose_a, loose_b, loose_c],
                 CreateOptions {
                     format: FORMATS[0],
                     level: 1,
@@ -1845,6 +1896,118 @@ mod tests {
             .unwrap();
         let opened_multi = engine.open(&multi_zip, None, &stop).unwrap();
         assert!(opened_multi.smart_needs_subfolder());
+    }
+
+    #[test]
+    fn smart_needs_subfolder_covers_all_root_shapes_and_os_metadata_noise() {
+        let make_archive = |items: &[(&str, bool)]| -> Archive {
+            let raw: Vec<Entry> = items
+                .iter()
+                .map(|&(path, directory)| Entry {
+                    path: path.to_owned(),
+                    directory,
+                    size: Some(if directory { 0 } else { 12 }),
+                    packed_size: Some(if directory { 0 } else { 12 }),
+                    modified: String::new(),
+                    crc: String::new(),
+                    method: String::new(),
+                    mode: String::new(),
+                    encrypted: false,
+                    stored: Some(path.to_owned()),
+                    special: false,
+                    native_index: None,
+                })
+                .collect();
+            let file_count = raw.iter().filter(|e| !e.directory).count();
+            let (entries, folders, duplicates) = index(raw);
+            Archive {
+                path: PathBuf::from("sample.zip"),
+                redirected_from: None,
+                backend: BackendKind::NativeZip,
+                format: "zip".to_owned(),
+                bytes: 0,
+                file_count,
+                encrypted: false,
+                editable: true,
+                read_only_reason: None,
+                comment: None,
+                hidden: 0,
+                entries,
+                folders,
+                duplicates,
+                payload: PathBuf::from("sample.zip"),
+                stamp: SystemTime::UNIX_EPOCH,
+                headers: false,
+                _temporary: None,
+                zip_meta: None,
+            }
+        };
+
+        // Empty archive -> false (no panic)
+        assert!(!make_archive(&[]).smart_needs_subfolder());
+
+        // Only OS metadata noise -> false (no panic)
+        assert!(
+            !make_archive(&[
+                ("__MACOSX", true),
+                ("__MACOSX/._foo", false),
+                (".DS_Store", false),
+                ("thumbs.db", false),
+                ("DESKTOP.INI", false),
+            ])
+            .smart_needs_subfolder()
+        );
+
+        // 1 file -> false
+        assert!(!make_archive(&[("single.iso", false)]).smart_needs_subfolder());
+
+        // 1 folder -> false
+        assert!(!make_archive(&[("MyGame/data.bin", false)]).smart_needs_subfolder());
+
+        // 1 folder + macOS/Windows metadata noise (mixed case) -> false
+        assert!(
+            !make_archive(&[
+                ("MyGame/data.bin", false),
+                ("__macosx/._MyGame", false),
+                (".ds_store", false),
+                ("Thumbs.DB", false),
+                ("desktop.ini", false),
+            ])
+            .smart_needs_subfolder()
+        );
+
+        // 2 loose files -> false
+        assert!(
+            !make_archive(&[("movie.mkv", false), ("movie.srt", false)]).smart_needs_subfolder()
+        );
+
+        // 2 loose files + OS metadata -> still false
+        assert!(
+            !make_archive(&[
+                ("movie.mkv", false),
+                ("movie.srt", false),
+                (".DS_Store", false),
+                ("__MACOSX/._movie.mkv", false),
+            ])
+            .smart_needs_subfolder()
+        );
+
+        // 2 items where 1 is a folder -> true
+        assert!(
+            make_archive(&[("assets/logo.png", false), ("readme.txt", false)])
+                .smart_needs_subfolder()
+        );
+
+        // 2 folders -> true
+        assert!(
+            make_archive(&[("bin/app", false), ("docs/guide.md", false)]).smart_needs_subfolder()
+        );
+
+        // 3 loose files -> true
+        assert!(
+            make_archive(&[("a.txt", false), ("b.txt", false), ("c.txt", false)])
+                .smart_needs_subfolder()
+        );
     }
 
     #[cfg(windows)]
