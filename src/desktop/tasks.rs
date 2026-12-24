@@ -117,7 +117,8 @@ impl Task {
         performance: Controller,
         progress: Arc<AtomicU8>,
     ) -> Result<Answer> {
-        let engine = Engine::discover()?.with_performance(performance.clone());
+        let base_engine = Engine::discover()?.with_performance(performance.clone());
+        let engine = base_engine.clone().with_extract_progress(progress.clone());
         match self {
             Self::Open { path, .. } => Ok(Answer::Opened(engine.open(path, password, cancel)?)),
             Self::Create { path, form } => {
@@ -138,7 +139,7 @@ impl Task {
                     },
                     cancel,
                 )?;
-                Ok(Answer::Opened(engine.open(
+                Ok(Answer::Opened(base_engine.open(
                     &output,
                     password,
                     &AtomicBool::new(false),
@@ -150,7 +151,7 @@ impl Task {
                 folder,
             } => {
                 engine.add_in_folder(archive, sources, folder, password, cancel)?;
-                Ok(Answer::Opened(engine.open(
+                Ok(Answer::Opened(base_engine.open(
                     &archive.path,
                     password,
                     &AtomicBool::new(false),
@@ -162,7 +163,7 @@ impl Task {
                 new_name,
             } => {
                 engine.rename(archive, *id, new_name, password, cancel)?;
-                Ok(Answer::Opened(engine.open(
+                Ok(Answer::Opened(base_engine.open(
                     &archive.path,
                     password,
                     &AtomicBool::new(false),
@@ -174,7 +175,7 @@ impl Task {
                 dest_folder,
             } => {
                 engine.move_entries(archive, ids, dest_folder, password, cancel)?;
-                Ok(Answer::Opened(engine.open(
+                Ok(Answer::Opened(base_engine.open(
                     &archive.path,
                     password,
                     &AtomicBool::new(false),
@@ -186,7 +187,7 @@ impl Task {
                 dest_folder,
             } => {
                 engine.copy_entries(archive, ids, dest_folder, password, cancel)?;
-                Ok(Answer::Opened(engine.open(
+                Ok(Answer::Opened(base_engine.open(
                     &archive.path,
                     password,
                     &AtomicBool::new(false),
@@ -194,7 +195,7 @@ impl Task {
             }
             Self::Delete { archive, ids } => {
                 engine.delete(archive, ids, password, cancel)?;
-                Ok(Answer::Opened(engine.open(
+                Ok(Answer::Opened(base_engine.open(
                     &archive.path,
                     password,
                     &AtomicBool::new(false),
@@ -212,7 +213,6 @@ impl Task {
                 overwrite,
                 threads,
             } => {
-                let engine = engine.with_extract_progress(progress);
                 let engine = if let Some(threads) = threads {
                     engine.with_extract_threads(*threads)
                 } else {
@@ -235,16 +235,13 @@ impl Task {
             Self::BatchPair {
                 sources,
                 destination,
-            } => {
-                let engine = engine.with_extract_progress(progress);
-                Ok(Answer::BatchPair(batch::extract_pair(
-                    &engine,
-                    [&sources[0], &sources[1]],
-                    destination,
-                    &performance,
-                    cancel,
-                )))
-            }
+            } => Ok(Answer::BatchPair(batch::extract_pair(
+                &engine,
+                [&sources[0], &sources[1]],
+                destination,
+                &performance,
+                cancel,
+            ))),
             Self::Copy {
                 archive,
                 ids,
@@ -253,7 +250,7 @@ impl Task {
                 #[cfg(windows)]
                 {
                     Ok(Answer::Clipboard(crate::clipboard::Selection::new(
-                        engine,
+                        base_engine,
                         archive.clone(),
                         ids.clone(),
                         folder,
@@ -263,7 +260,7 @@ impl Task {
                 #[cfg(not(windows))]
                 {
                     Ok(Answer::Clipboard(crate::clipboard::Selection::stage(
-                        engine,
+                        base_engine,
                         archive.clone(),
                         ids.clone(),
                         folder,
@@ -278,7 +275,6 @@ impl Task {
                 id,
                 open_with,
             } => {
-                let engine = engine.with_extract_progress(progress);
                 let storage = platform::staging("open")?;
                 let paths = engine.extract(
                     archive,
@@ -300,7 +296,6 @@ impl Task {
                 folder,
                 post,
             } => {
-                let engine = engine.with_extract_progress(progress);
                 let stage = archive::temporary(if *folder {
                     to.parent()
                 } else {
@@ -457,7 +452,40 @@ impl Desktop {
             let _ = send.send(result);
             ctx.request_repaint();
         });
-        self.status = self.text("Processando…", "Working…", "Procesando…").into();
+        self.status = match &task {
+            Task::Open { .. } => {
+                self.text("Abrindo arquivo…", "Opening archive…", "Abriendo archivo…")
+            }
+            Task::Create { .. } => self.text("Compactando…", "Compressing…", "Comprimiendo…"),
+            Task::Add { .. }
+            | Task::Rename { .. }
+            | Task::MoveEntries { .. }
+            | Task::CopyEntries { .. }
+            | Task::Delete { .. } => self.text(
+                "Atualizando arquivo…",
+                "Updating archive…",
+                "Actualizando archivo…",
+            ),
+            Task::Test(_) => self.text(
+                "Testando integridade…",
+                "Testing integrity…",
+                "Probando integridad…",
+            ),
+            Task::Hash(_) => self.text(
+                "Calculando SHA-256…",
+                "Computing SHA-256…",
+                "Calculando SHA-256…",
+            ),
+            Task::Extract { .. } | Task::BatchItem { .. } | Task::BatchPair { .. } => {
+                self.text("Extraindo…", "Extracting…", "Extrayendo…")
+            }
+            Task::Copy { .. } | Task::OpenItem { .. } => self.text(
+                "Preparando itens…",
+                "Preparing items…",
+                "Preparando elementos…",
+            ),
+        }
+        .into();
         self.running = Some(Running {
             task,
             password,

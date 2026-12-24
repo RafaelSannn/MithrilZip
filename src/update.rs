@@ -1,7 +1,8 @@
 use crate::{
-    chrome::{self, ButtonStyle, Icon},
+    chrome::{self, ButtonStyle, Icon, Surface},
     i18n::Lang,
     platform,
+    theme::{FontScale, Theme},
 };
 use eframe::egui;
 use semver::Version;
@@ -12,32 +13,36 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Command,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 #[cfg(windows)]
 use std::{
     fs::File,
     os::windows::{ffi::OsStrExt, process::CommandExt},
     process,
-    time::Instant,
 };
-#[cfg(windows)]
-use tempfile::TempDir;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 #[cfg(windows)]
 use windows_sys::{Win32::System::Threading::CreateMutexW, w};
 
 #[cfg(windows)]
 const SETUP: &str = "MithrilZip-Setup-win-x64.exe";
-const MAX_SETUP: u64 = 64 * 1024 * 1024;
-#[cfg(windows)]
-const AUTO_CLOSE_DELAY: Duration = Duration::from_secs(15);
-#[cfg(not(windows))]
-const DEFAULT_REPOSITORY: &str = "RafaelSannn/MithrilZip";
-#[cfg(not(windows))]
+const MAX_ASSET_BYTES: u64 = 96 * 1024 * 1024;
 const MAX_SHA256SUMS: u64 = 64 * 1024;
+const DEFAULT_REPOSITORY: &str = "RafaelSannn/MithrilZip";
+const AUTO_CHECK_TTL_SECS: u64 = 6 * 3600;
+const RESTART_BANNER_DELAY: Duration = Duration::from_millis(850);
+
+const PHASE_DOWNLOADING: u8 = 0;
+const PHASE_VERIFYING: u8 = 1;
+const PHASE_APPLYING: u8 = 2;
+const PHASE_RESTARTING: u8 = 3;
 
 #[cfg(windows)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,8 +60,6 @@ impl AuthenticityPolicy {
         )
     }
 
-    // Strict Authenticode enforcement activates in 0.8.0 once SignPath signing is enabled.
-    // Leaving it off unless opted in avoids blocking upgrades from unsigned 0.6.x releases.
     fn from_env_values(require: Option<&str>, publisher: Option<&'static str>) -> Self {
         let enabled = require.is_some_and(|v| {
             let trimmed = v.trim();
@@ -116,12 +119,90 @@ pub(crate) struct ReleaseNotice {
     pub(crate) page_url: String,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct Candidate {
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InstallMethod {
+    #[cfg(not(windows))]
+    AppImage {
+        appimage_path: PathBuf,
+    },
+    #[cfg(not(windows))]
+    LocalTarball {
+        install_dir: PathBuf,
+        relaunch_bin: PathBuf,
+    },
+    #[cfg(windows)]
+    WindowsSetup {
+        install_dir: PathBuf,
+    },
+    OpenPageOnly,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AvailableUpdate {
     version: Version,
-    url: String,
-    sha: String,
-    size: u64,
+    page_url: String,
+    method: InstallMethod,
+    asset_name: Option<String>,
+    download_url: Option<String>,
+    sums_url: Option<String>,
+    api_sha: Option<String>,
+    expected_size: u64,
+    readonly_fallback: bool,
+}
+
+impl AvailableUpdate {
+    fn can_self_update(&self) -> bool {
+        !matches!(self.method, InstallMethod::OpenPageOnly) && self.download_url.is_some()
+    }
+
+    fn notice(&self) -> ReleaseNotice {
+        ReleaseNotice {
+            version: self.version.clone(),
+            page_url: self.page_url.clone(),
+        }
+    }
+}
+
+struct ProgressTracker {
+    phase: AtomicU8,
+    downloaded: AtomicU64,
+    total: AtomicU64,
+    cancel: AtomicBool,
+}
+
+impl ProgressTracker {
+    fn new(total: u64) -> Self {
+        Self {
+            phase: AtomicU8::new(PHASE_DOWNLOADING),
+            downloaded: AtomicU64::new(0),
+            total: AtomicU64::new(total),
+            cancel: AtomicBool::new(false),
+        }
+    }
+
+    fn fraction(&self) -> Option<f32> {
+        match self.phase.load(Ordering::Relaxed) {
+            PHASE_DOWNLOADING => {
+                let total = self.total.load(Ordering::Relaxed);
+                if total == 0 {
+                    None
+                } else {
+                    let dl = self.downloaded.load(Ordering::Relaxed).min(total);
+                    Some((dl as f32 / total as f32) * 0.85)
+                }
+            }
+            PHASE_VERIFYING => Some(0.90),
+            PHASE_APPLYING => Some(0.96),
+            PHASE_RESTARTING => Some(1.0),
+            _ => None,
+        }
+    }
+}
+
+enum UpdateOutcome {
+    Applied { relaunch_path: Option<PathBuf> },
+    Canceled,
+    Failed(String),
 }
 
 fn valid_sha256_hex(hash: &str) -> bool {
@@ -170,7 +251,6 @@ fn redirect_notice(
     })
 }
 
-#[cfg(any(not(windows), test))]
 fn release_notice(repo: &str, current: &Version, release: &Release) -> Option<ReleaseNotice> {
     if !valid_repo(repo) {
         return None;
@@ -185,61 +265,78 @@ fn release_notice(repo: &str, current: &Version, release: &Release) -> Option<Re
     })
 }
 
-#[cfg(windows)]
-fn candidate(repo: &str, current: &Version, release: Release) -> Result<Option<Candidate>, String> {
-    let Some(next) = parse_newer_stable_version(current, &release) else {
+fn parse_sha256sums(contents: &str, asset_name: &str) -> Option<String> {
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let hash = parts.next()?;
+        let name = parts.next()?.trim_start_matches('*');
+        if name == asset_name && valid_sha256_hex(hash) {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn find_release_asset<'a>(
+    repo: &str,
+    release: &'a Release,
+    asset_name: &str,
+    max_size: u64,
+) -> Result<Option<&'a Asset>, String> {
+    let expected_url = format!(
+        "https://github.com/{repo}/releases/download/{}/{asset_name}",
+        release.tag_name
+    );
+    let Some(asset) = release
+        .assets
+        .iter()
+        .find(|a| a.name == asset_name && a.state == "uploaded")
+    else {
         return Ok(None);
     };
-    let tag = &release.tag_name;
-    let expected_url = format!("https://github.com/{repo}/releases/download/{tag}/{SETUP}");
-    let asset = release
-        .assets
-        .into_iter()
-        .find(|asset| asset.name == SETUP && asset.state == "uploaded")
-        .ok_or("Installer missing from the release")?;
-    let hash = asset
-        .digest
-        .as_deref()
-        .and_then(|digest| digest.strip_prefix("sha256:"))
-        .filter(|hash| valid_sha256_hex(hash))
-        .ok_or("Missing SHA-256 digest")?;
     if !asset
         .browser_download_url
         .eq_ignore_ascii_case(&expected_url)
-        || !(1..=MAX_SETUP).contains(&asset.size)
+        || !(1..=max_size).contains(&asset.size)
     {
-        return Err("Unexpected installer URL or size".into());
+        return Err(format!("Unexpected download URL or size for {asset_name}"));
     }
-    Ok(Some(Candidate {
-        version: next,
-        url: expected_url,
-        sha: hash.to_ascii_lowercase(),
-        size: asset.size,
-    }))
+    Ok(Some(asset))
 }
 
-#[cfg(windows)]
-struct Pending {
-    candidate: Candidate,
-    files: TempDir,
+fn extract_api_sha(asset: &Asset) -> Option<String> {
+    asset
+        .digest
+        .as_deref()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .filter(|h| valid_sha256_hex(h))
+        .map(|h| h.to_ascii_lowercase())
 }
 
-#[cfg(not(windows))]
-enum LinuxUpdate {
-    Notice(ReleaseNotice),
-    ReadyToRestart { version: Version, appimage: PathBuf },
+fn resolve_expected_sha(
+    sums_text: Option<&str>,
+    asset_name: &str,
+    api_sha: Option<&str>,
+) -> Result<String, String> {
+    if let Some(text) = sums_text {
+        let from_sums = parse_sha256sums(text, asset_name)
+            .ok_or_else(|| format!("SHA-256 for {asset_name} missing from SHA256SUMS.txt"))?;
+        if let Some(api) = api_sha
+            && !api.eq_ignore_ascii_case(&from_sums)
+        {
+            return Err("Release API digest does not match SHA256SUMS.txt".into());
+        }
+        return Ok(from_sums);
+    }
+    if let Some(api) = api_sha.filter(|h| valid_sha256_hex(h)) {
+        return Ok(api.to_ascii_lowercase());
+    }
+    Err("SHA256SUMS.txt and release digest are both unavailable".into())
 }
-
-#[cfg(windows)]
-enum WindowsUpdate {
-    Pending(Pending),
-    Redirect(ReleaseNotice),
-}
-
-#[cfg(windows)]
-type Check = Result<Option<WindowsUpdate>, String>;
-#[cfg(not(windows))]
-type Check = Result<Option<LinuxUpdate>, String>;
 
 fn build_agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
@@ -280,118 +377,25 @@ fn fetch_latest_release(agent: &ureq::Agent, repo: &str) -> Result<Option<Releas
     Ok(Some(release))
 }
 
-#[cfg(windows)]
-fn fetch(repo: &str) -> Check {
-    let agent = build_agent(Duration::from_secs(75));
-    let Some(release) = fetch_latest_release(&agent, repo)? else {
-        return Ok(None);
-    };
-    let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version");
-    if let Some(redirect) = crate::theme::overlay::UPDATE_REDIRECT_URL {
-        return Ok(redirect_notice(Some(redirect), &current, &release).map(WindowsUpdate::Redirect));
-    }
-    let Some(next) = candidate(repo, &current, release)? else {
-        return Ok(None);
-    };
-    let stage = platform::staging("update").map_err(|e| e.to_string())?;
-    let staged_path = stage.path().join(SETUP);
-    let mut download = agent.get(&next.url).call().map_err(|e| e.to_string())?;
-    let mut output = File::create_new(&staged_path).map_err(|e| e.to_string())?;
-    verify_stream(download.body_mut().as_reader(), &mut output, &next)
-        .map_err(|e| e.to_string())?;
-    output.sync_all().map_err(|e| e.to_string())?;
-    verify_authenticode(&staged_path, AuthenticityPolicy::configured())
-        .map_err(|e| e.to_string())?;
-    Ok(Some(WindowsUpdate::Pending(Pending {
-        candidate: next,
-        files: stage,
-    })))
-}
-
-#[cfg(not(windows))]
-fn parse_sha256sums(contents: &str, asset_name: &str) -> Option<String> {
-    for line in contents.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let mut parts = trimmed.split_whitespace();
-        let hash = parts.next()?;
-        let name = parts.next()?.trim_start_matches('*');
-        if name == asset_name && valid_sha256_hex(hash) {
-            return Some(hash.to_ascii_lowercase());
-        }
-    }
-    None
-}
-
 #[cfg(not(windows))]
 fn linux_appimage_asset_name(version: &Version) -> String {
     format!("MithrilZip-{version}-linux-x64.AppImage")
 }
 
 #[cfg(not(windows))]
-fn linux_appimage_candidate<F>(
-    repo: &str,
-    current: &Version,
-    release: &Release,
-    fetch_sums: F,
-) -> Result<Option<Candidate>, String>
-where
-    F: FnOnce(&str) -> Result<String, String>,
-{
-    if !valid_repo(repo) {
-        return Ok(None);
+fn linux_tarball_asset_name(version: &Version) -> String {
+    format!("MithrilZip-{version}-linux-x64.tar.gz")
+}
+
+#[cfg(not(windows))]
+fn can_write_dir(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
     }
-    let Some(next) = parse_newer_stable_version(current, release) else {
-        return Ok(None);
-    };
-    let tag = &release.tag_name;
-    let asset_name = linux_appimage_asset_name(&next);
-    let expected_url = format!("https://github.com/{repo}/releases/download/{tag}/{asset_name}");
-    let Some(asset) = release
-        .assets
-        .iter()
-        .find(|asset| asset.name == asset_name && asset.state == "uploaded")
-    else {
-        return Ok(None);
-    };
-    if !asset
-        .browser_download_url
-        .eq_ignore_ascii_case(&expected_url)
-        || !(1..=MAX_SETUP).contains(&asset.size)
-    {
-        return Err("Unexpected AppImage URL or size".into());
-    }
-    let sha = if let Some(hash) = asset
-        .digest
-        .as_deref()
-        .and_then(|digest| digest.strip_prefix("sha256:"))
-        .filter(|hash| valid_sha256_hex(hash))
-    {
-        hash.to_ascii_lowercase()
-    } else {
-        let sums_url = format!("https://github.com/{repo}/releases/download/{tag}/SHA256SUMS.txt");
-        let Some(sums_asset) = release.assets.iter().find(|item| {
-            item.name == "SHA256SUMS.txt"
-                && item.state == "uploaded"
-                && (1..=MAX_SHA256SUMS).contains(&item.size)
-                && item.browser_download_url.eq_ignore_ascii_case(&sums_url)
-        }) else {
-            return Ok(None);
-        };
-        let sums_text = fetch_sums(&sums_asset.browser_download_url)?;
-        let Some(hash) = parse_sha256sums(&sums_text, &asset_name) else {
-            return Err("AppImage SHA-256 missing from SHA256SUMS.txt".into());
-        };
-        hash
-    };
-    Ok(Some(Candidate {
-        version: next,
-        url: expected_url,
-        sha,
-        size: asset.size,
-    }))
+    tempfile::Builder::new()
+        .prefix(".mithrilzip-probe-")
+        .tempfile_in(dir)
+        .is_ok()
 }
 
 #[cfg(not(windows))]
@@ -399,13 +403,7 @@ fn can_write_appimage_dir(target: &Path) -> bool {
     let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) else {
         return false;
     };
-    if !target.is_file() || !parent.is_dir() {
-        return false;
-    }
-    tempfile::Builder::new()
-        .prefix(".mithrilzip-probe-")
-        .tempfile_in(parent)
-        .is_ok()
+    target.is_file() && can_write_dir(parent)
 }
 
 #[cfg(not(windows))]
@@ -416,42 +414,412 @@ fn detect_writable_appimage() -> Option<PathBuf> {
 }
 
 #[cfg(not(windows))]
-fn atomic_replace_appimage(
-    target: &Path,
-    candidate: &Candidate,
-    reader: impl Read,
-) -> io::Result<()> {
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| io::Error::other("AppImage path has no parent directory"))?;
-    let mut temp = tempfile::Builder::new()
-        .prefix(".mithrilzip-update-")
-        .tempfile_in(parent)?;
-    verify_stream(reader, temp.as_file_mut(), candidate)?;
-    temp.as_file().sync_all()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o755))?;
+fn detect_local_tarball_install(
+    exe_path: &Path,
+    home_dir: Option<&Path>,
+) -> Option<(PathBuf, PathBuf)> {
+    let install_dir = exe_path.parent()?.to_path_buf();
+    // Require bundled `engine/7zz` next to the binary so dev builds (`target/...`) or system
+    // packages (`/usr/bin/mithrilzip`) are never treated as user tarball installs.
+    if !install_dir.join("engine").join("7zz").is_file() {
+        return None;
     }
-    temp.persist(target).map_err(|err| err.error)?;
+    if !can_write_dir(&install_dir) || !can_write_dir(&install_dir.join("engine")) {
+        return None;
+    }
+    let relaunch_bin = home_dir
+        .map(|h| h.join(".local").join("bin").join("mithrilzip"))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| install_dir.join("mithrilzip"));
+    Some((install_dir, relaunch_bin))
+}
+
+#[cfg(not(windows))]
+fn is_readonly_system_install(exe_path: &Path) -> bool {
+    if let Some(raw) = env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        return !can_write_appimage_dir(Path::new(&raw));
+    }
+    exe_path
+        .parent()
+        .is_some_and(|parent| !can_write_dir(parent))
+}
+
+fn plan_update_from_release(
+    repo: &str,
+    current: &Version,
+    release: &Release,
+    redirect_url: Option<&str>,
+) -> Result<Option<AvailableUpdate>, String> {
+    if let Some(notice) = redirect_notice(redirect_url, current, release) {
+        return Ok(Some(AvailableUpdate {
+            version: notice.version,
+            page_url: notice.page_url,
+            method: InstallMethod::OpenPageOnly,
+            asset_name: None,
+            download_url: None,
+            sums_url: None,
+            api_sha: None,
+            expected_size: 0,
+            readonly_fallback: false,
+        }));
+    }
+    let Some(notice) = release_notice(repo, current, release) else {
+        return Ok(None);
+    };
+
+    let sums_url = find_release_asset(repo, release, "SHA256SUMS.txt", MAX_SHA256SUMS)?
+        .map(|a| a.browser_download_url.clone());
+
+    #[cfg(windows)]
+    {
+        let Some(install_dir) = installation() else {
+            return Ok(Some(AvailableUpdate {
+                version: notice.version,
+                page_url: notice.page_url,
+                method: InstallMethod::OpenPageOnly,
+                asset_name: None,
+                download_url: None,
+                sums_url: None,
+                api_sha: None,
+                expected_size: 0,
+                readonly_fallback: true,
+            }));
+        };
+        let Some(asset) = find_release_asset(repo, release, SETUP, MAX_ASSET_BYTES)? else {
+            return Ok(Some(AvailableUpdate {
+                version: notice.version,
+                page_url: notice.page_url,
+                method: InstallMethod::OpenPageOnly,
+                asset_name: None,
+                download_url: None,
+                sums_url: None,
+                api_sha: None,
+                expected_size: 0,
+                readonly_fallback: false,
+            }));
+        };
+        Ok(Some(AvailableUpdate {
+            version: notice.version,
+            page_url: notice.page_url,
+            method: InstallMethod::WindowsSetup { install_dir },
+            asset_name: Some(SETUP.to_owned()),
+            download_url: Some(asset.browser_download_url.clone()),
+            sums_url,
+            api_sha: extract_api_sha(asset),
+            expected_size: asset.size,
+            readonly_fallback: false,
+        }))
+    }
+
+    #[cfg(not(windows))]
+    {
+        let exe_path = env::current_exe().unwrap_or_default();
+        let home = env::var_os("HOME").map(PathBuf::from);
+        let (method, asset_name) = if let Some(appimage_path) = detect_writable_appimage() {
+            (
+                InstallMethod::AppImage { appimage_path },
+                Some(linux_appimage_asset_name(&notice.version)),
+            )
+        } else if let Some((install_dir, relaunch_bin)) =
+            detect_local_tarball_install(&exe_path, home.as_deref())
+        {
+            (
+                InstallMethod::LocalTarball {
+                    install_dir,
+                    relaunch_bin,
+                },
+                Some(linux_tarball_asset_name(&notice.version)),
+            )
+        } else {
+            return Ok(Some(AvailableUpdate {
+                version: notice.version,
+                page_url: notice.page_url,
+                method: InstallMethod::OpenPageOnly,
+                asset_name: None,
+                download_url: None,
+                sums_url: None,
+                api_sha: None,
+                expected_size: 0,
+                readonly_fallback: is_readonly_system_install(&exe_path),
+            }));
+        };
+
+        let Some(name) = asset_name else {
+            return Ok(None);
+        };
+        let Some(asset) = find_release_asset(repo, release, &name, MAX_ASSET_BYTES)? else {
+            return Ok(Some(AvailableUpdate {
+                version: notice.version,
+                page_url: notice.page_url,
+                method: InstallMethod::OpenPageOnly,
+                asset_name: None,
+                download_url: None,
+                sums_url: None,
+                api_sha: None,
+                expected_size: 0,
+                readonly_fallback: false,
+            }));
+        };
+
+        Ok(Some(AvailableUpdate {
+            version: notice.version,
+            page_url: notice.page_url,
+            method,
+            asset_name: Some(name),
+            download_url: Some(asset.browser_download_url.clone()),
+            sums_url,
+            api_sha: extract_api_sha(asset),
+            expected_size: asset.size,
+            readonly_fallback: false,
+        }))
+    }
+}
+
+fn check_release_metadata(repo: &str) -> Result<Option<AvailableUpdate>, String> {
+    let agent = build_agent(Duration::from_secs(20));
+    let Some(release) = fetch_latest_release(&agent, repo)? else {
+        return Ok(None);
+    };
+    let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version");
+    plan_update_from_release(
+        repo,
+        &current,
+        &release,
+        crate::theme::overlay::UPDATE_REDIRECT_URL,
+    )
+}
+
+fn stream_download_with_progress(
+    mut source: impl Read,
+    mut destination: impl Write,
+    max_bytes: u64,
+    tracker: &ProgressTracker,
+) -> Result<(u64, String), UpdateStreamError> {
+    let mut hasher = Sha256::new();
+    let mut bytes = 0u64;
+    let mut chunk = [0u8; 32 * 1024];
+    loop {
+        if tracker.cancel.load(Ordering::Relaxed) {
+            return Err(UpdateStreamError::Canceled);
+        }
+        let n = source
+            .read(&mut chunk)
+            .map_err(|e| UpdateStreamError::Failed(e.to_string()))?;
+        if n == 0 {
+            break;
+        }
+        bytes = bytes.saturating_add(n as u64);
+        if bytes > max_bytes {
+            return Err(UpdateStreamError::Failed(
+                "Downloaded update exceeded safety size limit".into(),
+            ));
+        }
+        hasher.update(&chunk[..n]);
+        destination
+            .write_all(&chunk[..n])
+            .map_err(|e| UpdateStreamError::Failed(e.to_string()))?;
+        tracker.downloaded.store(bytes, Ordering::Relaxed);
+    }
+    Ok((bytes, format!("{:x}", hasher.finalize())))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum UpdateStreamError {
+    Canceled,
+    Failed(String),
+}
+
+fn verify_stream_sha(
+    bytes: u64,
+    actual_sha: &str,
+    expected_size: u64,
+    expected_sha: &str,
+) -> Result<(), String> {
+    if expected_size > 0 && bytes != expected_size {
+        return Err(format!(
+            "Downloaded size mismatch (expected {expected_size} bytes, got {bytes})"
+        ));
+    }
+    if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+        return Err("SHA-256 checksum verification failed".into());
+    }
     Ok(())
 }
 
 #[cfg(not(windows))]
-fn is_permission_or_readonly(err: &io::Error) -> bool {
-    matches!(
-        err.kind(),
-        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
-    ) || matches!(err.raw_os_error(), Some(13 | 30)) // EACCES / EROFS
+fn atomic_replace_file_from_bytes(
+    target: &Path,
+    mut source: impl Read,
+    executable: bool,
+) -> io::Result<()> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| io::Error::other("Target path has no parent directory"))?;
+    fs::create_dir_all(parent)?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".mithrilzip-update-")
+        .tempfile_in(parent)?;
+    io::copy(&mut source, temp.as_file_mut())?;
+    temp.as_file().sync_all()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if executable { 0o755 } else { 0o644 };
+        fs::set_permissions(temp.path(), fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
+    // Atomic rename replaces the directory entry without ETXTBSY even while the old binary runs.
+    temp.persist(target).map_err(|e| e.error)?;
+    Ok(())
 }
 
 #[cfg(not(windows))]
-fn spawn_detached_appimage(appimage: &Path) -> io::Result<()> {
+fn atomic_replace_appimage(
+    target: &Path,
+    expected_size: u64,
+    expected_sha: &str,
+    reader: impl Read,
+    tracker: &ProgressTracker,
+) -> Result<(), UpdateStreamError> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| UpdateStreamError::Failed("AppImage path has no parent directory".into()))?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".mithrilzip-update-")
+        .tempfile_in(parent)
+        .map_err(|e| UpdateStreamError::Failed(e.to_string()))?;
+
+    let (bytes, actual_sha) =
+        stream_download_with_progress(reader, temp.as_file_mut(), MAX_ASSET_BYTES, tracker)?;
+
+    tracker.phase.store(PHASE_VERIFYING, Ordering::Relaxed);
+    verify_stream_sha(bytes, &actual_sha, expected_size, expected_sha)
+        .map_err(UpdateStreamError::Failed)?;
+
+    if tracker.cancel.load(Ordering::Relaxed) {
+        return Err(UpdateStreamError::Canceled);
+    }
+
+    tracker.phase.store(PHASE_APPLYING, Ordering::Relaxed);
+    temp.as_file()
+        .sync_all()
+        .map_err(|e| UpdateStreamError::Failed(e.to_string()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o755))
+            .map_err(|e| UpdateStreamError::Failed(e.to_string()))?;
+    }
+    temp.persist(target)
+        .map_err(|e| UpdateStreamError::Failed(e.error.to_string()))?;
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn safe_tar_extract_regular_files(tar_gz_path: &Path, dest: &Path) -> Result<(), String> {
+    let file = fs::File::open(tar_gz_path).map_err(|e| e.to_string())?;
+    let decoder = flate2::read::MultiGzDecoder::new(io::BufReader::new(file));
+    let mut archive = tar::Archive::new(decoder);
+    let entries = archive.entries().map_err(|e| e.to_string())?;
+    for entry in entries {
+        let mut entry = entry.map_err(|e| e.to_string())?;
+        let etype = entry.header().entry_type();
+        if etype.is_symlink() || etype.is_hard_link() {
+            return Err("Blocked unexpected link inside update tarball".into());
+        }
+        if !(etype.is_file() || etype.is_dir()) {
+            continue;
+        }
+        let raw_bytes = entry.path_bytes();
+        let raw = String::from_utf8_lossy(&raw_bytes);
+        if raw.starts_with(['/', '\\']) || raw.chars().any(char::is_control) {
+            return Err(format!("Blocked unsafe path in update tarball: {raw}"));
+        }
+        let mut out = dest.to_path_buf();
+        for part in raw.split(['/', '\\']) {
+            if part == ".." {
+                return Err(format!("Blocked path traversal in update tarball: {raw}"));
+            }
+            if !part.is_empty() && part != "." {
+                out.push(part);
+            }
+        }
+        if out == dest {
+            continue;
+        }
+        if etype.is_dir() {
+            fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+        } else {
+            if let Some(parent) = out.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mut f = fs::File::create(&out).map_err(|e| e.to_string())?;
+            io::copy(&mut entry, &mut f).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn apply_local_tarball_update(tar_gz_path: &Path, install_dir: &Path) -> Result<(), String> {
+    let stage = tempfile::Builder::new()
+        .prefix("mithrilzip-tarball-")
+        .tempdir()
+        .map_err(|e| e.to_string())?;
+    safe_tar_extract_regular_files(tar_gz_path, stage.path())?;
+
+    // Locate the extracted root directory containing `mithrilzip` and `engine/7zz`.
+    let mut payload_root: Option<PathBuf> = None;
+    if stage.path().join("mithrilzip").is_file() {
+        payload_root = Some(stage.path().to_path_buf());
+    } else if let Ok(entries) = fs::read_dir(stage.path()) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() && p.join("mithrilzip").is_file() {
+                payload_root = Some(p);
+                break;
+            }
+        }
+    }
+    let root = payload_root
+        .ok_or_else(|| "Update tarball does not contain the mithrilzip binary".to_owned())?;
+
+    // Atomic replacement of binary and bundled 7zz in their destination directories (avoids ETXTBSY).
+    let new_bin = fs::File::open(root.join("mithrilzip")).map_err(|e| e.to_string())?;
+    atomic_replace_file_from_bytes(&install_dir.join("mithrilzip"), new_bin, true)
+        .map_err(|e| e.to_string())?;
+
+    let staged_7zz = root.join("engine").join("7zz");
+    if staged_7zz.is_file() {
+        let f = fs::File::open(&staged_7zz).map_err(|e| e.to_string())?;
+        atomic_replace_file_from_bytes(&install_dir.join("engine").join("7zz"), f, true)
+            .map_err(|e| e.to_string())?;
+    }
+    let staged_license = root.join("engine").join("License.txt");
+    if staged_license.is_file() {
+        let f = fs::File::open(&staged_license).map_err(|e| e.to_string())?;
+        let _ = atomic_replace_file_from_bytes(
+            &install_dir.join("engine").join("License.txt"),
+            f,
+            false,
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn spawn_detached_linux(executable: &Path) -> io::Result<()> {
     use std::process::Stdio;
-    let mut cmd = Command::new(appimage);
-    cmd.stdin(Stdio::null())
+    let mut cmd = Command::new(executable);
+    // Clear ephemeral AppImage mount variables from the exiting instance so the new binary/AppImage
+    // mounts cleanly while preserving WAYLAND_DISPLAY, DISPLAY, and XDG_RUNTIME_DIR.
+    cmd.env_remove("APPDIR")
+        .env_remove("ARGV0")
+        .env_remove("OWD")
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(unix)]
@@ -460,7 +828,7 @@ fn spawn_detached_appimage(appimage: &Path) -> io::Result<()> {
         unsafe extern "C" {
             fn setsid() -> i32;
         }
-        // SAFETY: setsid() is async-signal-safe and detaches the relaunched AppImage from
+        // SAFETY: setsid() is async-signal-safe and detaches the relaunched instance from
         // the exiting process group/session.
         unsafe {
             cmd.pre_exec(|| {
@@ -473,73 +841,191 @@ fn spawn_detached_appimage(appimage: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
-fn fetch(repo: &str) -> Check {
-    let agent = build_agent(Duration::from_secs(75));
-    let Some(release) = fetch_latest_release(&agent, repo)? else {
-        return Ok(None);
+fn execute_interactive_update(
+    update: &AvailableUpdate,
+    tracker: &ProgressTracker,
+) -> UpdateOutcome {
+    let Some(download_url) = update.download_url.as_deref() else {
+        return UpdateOutcome::Failed("No downloadable update asset available".into());
     };
-    let current = Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version");
-    if let Some(redirect) = crate::theme::overlay::UPDATE_REDIRECT_URL {
-        return Ok(redirect_notice(Some(redirect), &current, &release).map(LinuxUpdate::Notice));
-    }
-    let Some(notice) = release_notice(repo, &current, &release) else {
-        return Ok(None);
+    let Some(asset_name) = update.asset_name.as_deref() else {
+        return UpdateOutcome::Failed("Missing update asset name".into());
     };
-    let Some(appimage_path) = detect_writable_appimage() else {
-        return Ok(Some(LinuxUpdate::Notice(notice)));
-    };
-    let candidate = linux_appimage_candidate(repo, &current, &release, |sums_url| {
-        let mut resp = agent.get(sums_url).call().map_err(|e| e.to_string())?;
-        resp.body_mut()
-            .with_config()
-            .limit(MAX_SHA256SUMS)
-            .read_to_string()
-            .map_err(|e| e.to_string())
-    })?;
-    let Some(candidate) = candidate else {
-        return Ok(Some(LinuxUpdate::Notice(notice)));
-    };
-    let mut download = agent
-        .get(&candidate.url)
-        .call()
-        .map_err(|e| e.to_string())?;
-    match atomic_replace_appimage(&appimage_path, &candidate, download.body_mut().as_reader()) {
-        Ok(()) => Ok(Some(LinuxUpdate::ReadyToRestart {
-            version: candidate.version,
-            appimage: appimage_path,
-        })),
-        Err(err) if is_permission_or_readonly(&err) => Ok(Some(LinuxUpdate::Notice(notice))),
-        Err(err) => Err(err.to_string()),
-    }
-}
 
-fn verify_stream(
-    mut source: impl Read,
-    mut destination: impl Write,
-    candidate: &Candidate,
-) -> io::Result<()> {
-    let mut hasher = Sha256::new();
-    let mut bytes = 0;
-    let mut chunk = [0; 32 * 1024];
-    loop {
-        let n = source.read(&mut chunk)?;
-        if n == 0 {
-            break;
-        }
-        bytes += n as u64;
-        if bytes > candidate.size {
-            return Err(io::Error::other("Unexpected installer length"));
-        }
-        hasher.update(&chunk[..n]);
-        destination.write_all(&chunk[..n])?;
+    let agent = build_agent(Duration::from_secs(180));
+
+    // Fetch SHA256SUMS.txt before trusting any downloaded bytes.
+    let sums_text = match update.sums_url.as_deref() {
+        Some(url) => match agent.get(url).call() {
+            Ok(mut resp) => match resp
+                .body_mut()
+                .with_config()
+                .limit(MAX_SHA256SUMS)
+                .read_to_string()
+            {
+                Ok(text) => Some(text),
+                Err(e) => {
+                    return UpdateOutcome::Failed(format!("Failed reading SHA256SUMS.txt: {e}"));
+                }
+            },
+            Err(e) => {
+                return UpdateOutcome::Failed(format!("Failed downloading SHA256SUMS.txt: {e}"));
+            }
+        },
+        None => None,
+    };
+    let expected_sha =
+        match resolve_expected_sha(sums_text.as_deref(), asset_name, update.api_sha.as_deref()) {
+            Ok(sha) => sha,
+            Err(e) => return UpdateOutcome::Failed(e),
+        };
+
+    if tracker.cancel.load(Ordering::Relaxed) {
+        return UpdateOutcome::Canceled;
     }
-    if bytes != candidate.size || format!("{:x}", hasher.finalize()) != candidate.sha {
-        return Err(io::Error::other(
-            "SHA-256 or installer size did not match the release",
-        ));
+
+    let mut response = match agent.get(download_url).call() {
+        Ok(resp) => resp,
+        Err(e) => return UpdateOutcome::Failed(e.to_string()),
+    };
+
+    // Prefer HTTP Content-Length when available; fall back to release metadata size (or 0 if unknown).
+    let http_len = response
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|&len| len > 0 && len <= MAX_ASSET_BYTES);
+    let total = http_len.unwrap_or(update.expected_size);
+    tracker.total.store(total, Ordering::Relaxed);
+
+    match &update.method {
+        #[cfg(not(windows))]
+        InstallMethod::AppImage { appimage_path } => {
+            match atomic_replace_appimage(
+                appimage_path,
+                update.expected_size,
+                &expected_sha,
+                response.body_mut().as_reader(),
+                tracker,
+            ) {
+                Ok(()) => {
+                    tracker.phase.store(PHASE_RESTARTING, Ordering::Relaxed);
+                    UpdateOutcome::Applied {
+                        relaunch_path: Some(appimage_path.clone()),
+                    }
+                }
+                Err(UpdateStreamError::Canceled) => UpdateOutcome::Canceled,
+                Err(UpdateStreamError::Failed(e)) => UpdateOutcome::Failed(e),
+            }
+        }
+        #[cfg(not(windows))]
+        InstallMethod::LocalTarball {
+            install_dir,
+            relaunch_bin,
+        } => {
+            let mut temp = match tempfile::Builder::new().prefix("mithrilzip-dl-").tempfile() {
+                Ok(t) => t,
+                Err(e) => return UpdateOutcome::Failed(e.to_string()),
+            };
+            let (bytes, actual_sha) = match stream_download_with_progress(
+                response.body_mut().as_reader(),
+                temp.as_file_mut(),
+                MAX_ASSET_BYTES,
+                tracker,
+            ) {
+                Ok(res) => res,
+                Err(UpdateStreamError::Canceled) => return UpdateOutcome::Canceled,
+                Err(UpdateStreamError::Failed(e)) => return UpdateOutcome::Failed(e),
+            };
+            tracker.phase.store(PHASE_VERIFYING, Ordering::Relaxed);
+            if let Err(e) =
+                verify_stream_sha(bytes, &actual_sha, update.expected_size, &expected_sha)
+            {
+                return UpdateOutcome::Failed(e);
+            }
+            if tracker.cancel.load(Ordering::Relaxed) {
+                return UpdateOutcome::Canceled;
+            }
+            tracker.phase.store(PHASE_APPLYING, Ordering::Relaxed);
+            if let Err(e) = temp.as_file().sync_all() {
+                return UpdateOutcome::Failed(e.to_string());
+            }
+            if let Err(e) = apply_local_tarball_update(temp.path(), install_dir) {
+                return UpdateOutcome::Failed(e);
+            }
+            tracker.phase.store(PHASE_RESTARTING, Ordering::Relaxed);
+            UpdateOutcome::Applied {
+                relaunch_path: Some(relaunch_bin.clone()),
+            }
+        }
+        #[cfg(windows)]
+        InstallMethod::WindowsSetup { install_dir } => {
+            let stage = match platform::staging("update") {
+                Ok(s) => s,
+                Err(e) => return UpdateOutcome::Failed(e.to_string()),
+            };
+            let staged_path = stage.path().join(SETUP);
+            let mut output = match File::create_new(&staged_path) {
+                Ok(f) => f,
+                Err(e) => return UpdateOutcome::Failed(e.to_string()),
+            };
+            let (bytes, actual_sha) = match stream_download_with_progress(
+                response.body_mut().as_reader(),
+                &mut output,
+                MAX_ASSET_BYTES,
+                tracker,
+            ) {
+                Ok(res) => res,
+                Err(UpdateStreamError::Canceled) => return UpdateOutcome::Canceled,
+                Err(UpdateStreamError::Failed(e)) => return UpdateOutcome::Failed(e),
+            };
+            tracker.phase.store(PHASE_VERIFYING, Ordering::Relaxed);
+            if let Err(e) =
+                verify_stream_sha(bytes, &actual_sha, update.expected_size, &expected_sha)
+            {
+                return UpdateOutcome::Failed(e);
+            }
+            if let Err(e) = output.sync_all() {
+                return UpdateOutcome::Failed(e.to_string());
+            }
+            drop(output);
+            if let Err(e) = verify_authenticode(&staged_path, AuthenticityPolicy::configured()) {
+                return UpdateOutcome::Failed(e.to_string());
+            }
+            if tracker.cancel.load(Ordering::Relaxed) {
+                return UpdateOutcome::Canceled;
+            }
+            tracker.phase.store(PHASE_APPLYING, Ordering::Relaxed);
+            let mut dir = std::ffi::OsString::from("/DIR=");
+            dir.push(install_dir);
+            let spawn = Command::new(&staged_path)
+                .creation_flags(0x0800_0000)
+                .args([
+                    "/VERYSILENT",
+                    "/SUPPRESSMSGBOXES",
+                    "/NORESTART",
+                    "/RELAUNCH",
+                    "/LOG",
+                ])
+                .arg(dir)
+                .arg(format!("/MITHRILZIPWAIT={}", process::id()))
+                .spawn();
+            match spawn {
+                Ok(_) => {
+                    let _keep_until_setup_finishes = stage.keep();
+                    tracker.phase.store(PHASE_RESTARTING, Ordering::Relaxed);
+                    UpdateOutcome::Applied {
+                        relaunch_path: None,
+                    }
+                }
+                Err(e) => UpdateOutcome::Failed(e.to_string()),
+            }
+        }
+        InstallMethod::OpenPageOnly => {
+            UpdateOutcome::Failed("Automatic installation is unavailable for this install".into())
+        }
     }
-    Ok(())
 }
 
 #[cfg(windows)]
@@ -720,76 +1206,120 @@ fn verify_authenticode(path: &Path, policy: AuthenticityPolicy) -> io::Result<()
     check
 }
 
+fn should_auto_check_now(stamp_path: Option<&Path>, now_secs: u64) -> bool {
+    let Some(path) = stamp_path else {
+        return true;
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return true;
+    };
+    let Ok(last) = text.trim().parse::<u64>() else {
+        return true;
+    };
+    now_secs.saturating_sub(last) >= AUTO_CHECK_TTL_SECS
+}
+
+fn record_check_timestamp(stamp_path: Option<&Path>, now_secs: u64) {
+    let Some(path) = stamp_path else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, now_secs.to_string());
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn format_mib(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
 #[derive(Default)]
 enum State {
     #[default]
     Idle,
-    Checking(Receiver<Check>),
+    Checking(Receiver<Result<Option<AvailableUpdate>, String>>),
     Current,
-    #[cfg(windows)]
-    Pending(Pending),
-    #[cfg(windows)]
-    Installing,
-    Available(ReleaseNotice),
-    #[cfg(not(windows))]
-    ReadyToRestart {
-        version: Version,
-        appimage: PathBuf,
+    Available {
+        update: AvailableUpdate,
+        dismissed: bool,
+        busy_warning: bool,
     },
-    Failed(String),
+    Updating {
+        update: AvailableUpdate,
+        tracker: Arc<ProgressTracker>,
+        receiver: Receiver<UpdateOutcome>,
+    },
+    Restarting {
+        version: Version,
+        relaunch_path: Option<PathBuf>,
+        ready_at: Instant,
+        triggered: bool,
+    },
+    Failed {
+        message: String,
+        retry_update: Option<AvailableUpdate>,
+    },
 }
 
 pub struct Updater {
     repo: &'static str,
-    #[cfg(windows)]
-    dir: PathBuf,
     disabled: Option<PathBuf>,
+    last_check_stamp: Option<PathBuf>,
+    auto_check_attempted: bool,
     state: State,
-    #[cfg(windows)]
-    idle_since: Option<Instant>,
 }
 
 impl Updater {
     pub fn configured() -> Option<Self> {
+        if cfg!(test) {
+            return None;
+        }
+        let repo = option_env!("MITHRILZIP_RELEASE_REPOSITORY")
+            .filter(|repo| valid_repo(repo))
+            .unwrap_or(DEFAULT_REPOSITORY);
+        let settings = crate::i18n::settings_dir();
         #[cfg(windows)]
-        {
-            let repo =
-                option_env!("MITHRILZIP_RELEASE_REPOSITORY").filter(|repo| valid_repo(repo))?;
-            let dir = installation()?;
-            let disabled = Some(dir.join("updates-disabled"));
-            Some(Self {
-                repo,
-                dir,
-                disabled,
-                state: State::Idle,
-                idle_since: None,
-            })
-        }
+        let disabled = installation()
+            .map(|dir| dir.join("updates-disabled"))
+            .or_else(|| settings.as_ref().map(|d| d.join("updates-disabled")));
         #[cfg(not(windows))]
-        {
-            if cfg!(test) {
-                return None;
-            }
-            let repo = option_env!("MITHRILZIP_RELEASE_REPOSITORY")
-                .filter(|repo| valid_repo(repo))
-                .unwrap_or(DEFAULT_REPOSITORY);
-            let disabled = crate::i18n::settings_dir().map(|dir| dir.join("updates-disabled"));
-            Some(Self {
-                repo,
-                disabled,
-                state: State::Idle,
-            })
-        }
+        let disabled = settings.as_ref().map(|d| d.join("updates-disabled"));
+        let last_check_stamp = settings.map(|d| d.join("last-update-check"));
+        Some(Self {
+            repo,
+            disabled,
+            last_check_stamp,
+            auto_check_attempted: false,
+            state: State::Idle,
+        })
     }
 
     fn auto_enabled(&self) -> bool {
         self.disabled.as_ref().is_none_or(|path| !path.exists())
     }
 
-    #[cfg(not(windows))]
-    pub(crate) fn available_notice(&self) -> Option<&ReleaseNotice> {
+    pub(crate) fn is_modal_open(&self) -> bool {
+        matches!(
+            self.state,
+            State::Updating { .. }
+                | State::Restarting { .. }
+                | State::Failed {
+                    retry_update: Some(_),
+                    ..
+                }
+        )
+    }
+
+    pub(crate) fn available_notice(&self) -> Option<ReleaseNotice> {
         match &self.state {
-            State::Available(notice) => Some(notice),
+            State::Available { update, .. } => Some(update.notice()),
             _ => None,
         }
     }
@@ -797,16 +1327,437 @@ impl Updater {
     fn check(&mut self, ctx: &egui::Context) {
         let repo = self.repo;
         let ctx = ctx.clone();
+        record_check_timestamp(self.last_check_stamp.as_deref(), unix_now_secs());
         let (tx, rx) = mpsc::channel();
-        #[cfg(windows)]
-        {
-            self.idle_since = None;
-        }
         self.state = State::Checking(rx);
         thread::spawn(move || {
-            let _ = tx.send(fetch(repo));
+            let _ = tx.send(check_release_metadata(repo));
             ctx.request_repaint();
         });
+    }
+
+    fn begin_update(&mut self, ctx: &egui::Context, update: AvailableUpdate, busy: bool) -> bool {
+        if busy {
+            if let State::Available { busy_warning, .. } = &mut self.state {
+                *busy_warning = true;
+            }
+            return false;
+        }
+        if !update.can_self_update() {
+            let _ = platform::open(Path::new(&update.page_url));
+            return false;
+        }
+        let tracker = Arc::new(ProgressTracker::new(update.expected_size));
+        let worker_tracker = Arc::clone(&tracker);
+        let worker_update = update.clone();
+        let worker_ctx = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        self.state = State::Updating {
+            update,
+            tracker,
+            receiver: rx,
+        };
+        thread::spawn(move || {
+            let outcome = execute_interactive_update(&worker_update, &worker_tracker);
+            let _ = tx.send(outcome);
+            worker_ctx.request_repaint();
+        });
+        true
+    }
+
+    pub(crate) fn tick(&mut self, ctx: &egui::Context) {
+        if self.auto_enabled() && !self.auto_check_attempted && matches!(self.state, State::Idle) {
+            self.auto_check_attempted = true;
+            if should_auto_check_now(self.last_check_stamp.as_deref(), unix_now_secs()) {
+                self.check(ctx);
+            }
+        }
+
+        if let State::Checking(rx) = &self.state {
+            match rx.try_recv() {
+                Ok(Ok(Some(update))) => {
+                    self.state = State::Available {
+                        update,
+                        dismissed: false,
+                        busy_warning: false,
+                    };
+                }
+                Ok(Ok(None)) => self.state = State::Current,
+                Ok(Err(err)) => {
+                    self.state = State::Failed {
+                        message: err,
+                        retry_update: None,
+                    };
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.state = State::Failed {
+                        message: "Update worker disconnected".into(),
+                        retry_update: None,
+                    };
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+
+        let mut next_state: Option<State> = None;
+        if let State::Updating {
+            update, receiver, ..
+        } = &self.state
+        {
+            ctx.request_repaint_after(Duration::from_millis(80));
+            match receiver.try_recv() {
+                Ok(UpdateOutcome::Applied { relaunch_path }) => {
+                    next_state = Some(State::Restarting {
+                        version: update.version.clone(),
+                        relaunch_path,
+                        ready_at: Instant::now() + RESTART_BANNER_DELAY,
+                        triggered: false,
+                    });
+                }
+                Ok(UpdateOutcome::Canceled) => {
+                    next_state = Some(State::Available {
+                        update: update.clone(),
+                        dismissed: false,
+                        busy_warning: false,
+                    });
+                }
+                Ok(UpdateOutcome::Failed(message)) => {
+                    next_state = Some(State::Failed {
+                        message,
+                        retry_update: Some(update.clone()),
+                    });
+                }
+                Err(TryRecvError::Disconnected) => {
+                    next_state = Some(State::Failed {
+                        message: "Update download worker ended unexpectedly".into(),
+                        retry_update: Some(update.clone()),
+                    });
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+        if let Some(state) = next_state {
+            self.state = state;
+        }
+
+        if let State::Restarting {
+            relaunch_path,
+            ready_at,
+            triggered,
+            ..
+        } = &mut self.state
+            && !*triggered
+        {
+            let now = Instant::now();
+            if now >= *ready_at {
+                *triggered = true;
+                Self::trigger_relaunch_and_close(ctx, relaunch_path.as_deref());
+            } else {
+                ctx.request_repaint_after(ready_at.saturating_duration_since(now));
+            }
+        }
+    }
+
+    fn trigger_relaunch_and_close(ctx: &egui::Context, relaunch_path: Option<&Path>) {
+        #[cfg(not(windows))]
+        if let Some(path) = relaunch_path {
+            let _ = spawn_detached_linux(path);
+        }
+        #[cfg(windows)]
+        let _ = relaunch_path;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    pub(crate) fn banner_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        lang: Lang,
+        busy: bool,
+        theme: Theme,
+    ) {
+        let State::Available {
+            update,
+            dismissed,
+            busy_warning,
+        } = &self.state
+        else {
+            return;
+        };
+        if *dismissed {
+            return;
+        }
+        let update = update.clone();
+        let show_busy_warning = *busy_warning && busy;
+        let mut clicked_update = false;
+        let mut clicked_dismiss = false;
+        let scale = FontScale::current(ui);
+
+        let slot = ui.painter().add(egui::Shape::Noop);
+        let panel = egui::Panel::top("update-banner")
+            .show_separator_line(false)
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 7)))
+            .show_inside(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+                    Icon::Update.paint(ui.painter(), icon_rect, ui.visuals().hyperlink_color);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} MithrilZip v{}",
+                            lang.update_available_label(),
+                            update.version
+                        ))
+                        .size(scale.size(13.0))
+                        .strong(),
+                    );
+                    if show_busy_warning {
+                        ui.label(
+                            egui::RichText::new(format!("— {}", lang.update_busy_wait()))
+                                .size(scale.size(12.0))
+                                .color(ui.visuals().warn_fg_color),
+                        );
+                    } else if update.readonly_fallback {
+                        ui.label(
+                            egui::RichText::new(format!("— {}", lang.update_readonly_hint()))
+                                .size(scale.size(12.0))
+                                .color(ui.visuals().weak_text_color()),
+                        );
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let close_btn = ui.add(
+                            egui::Button::new(egui::RichText::new("×").size(scale.size(15.0)))
+                                .frame_when_inactive(false),
+                        );
+                        if close_btn.clicked() {
+                            clicked_dismiss = true;
+                        }
+                        let action_label = if update.can_self_update() {
+                            lang.update_now()
+                        } else {
+                            lang.update_open_release_page()
+                        };
+                        let btn = chrome::primary_text(ui, action_label);
+                        if busy && update.can_self_update() {
+                            btn.clone().on_hover_text(lang.update_busy_wait());
+                        }
+                        if btn.clicked() {
+                            clicked_update = true;
+                        }
+                    });
+                });
+            });
+        ui.painter().set(
+            slot,
+            chrome::surface_shape(ui.painter(), panel.response.rect, 0, theme, Surface::Card),
+        );
+
+        if clicked_dismiss {
+            if let State::Available { dismissed, .. } = &mut self.state {
+                *dismissed = true;
+            }
+        } else if clicked_update {
+            self.begin_update(ctx, update, busy);
+        } else if !busy && let State::Available { busy_warning, .. } = &mut self.state {
+            *busy_warning = false;
+        }
+    }
+
+    pub(crate) fn modal_ui(
+        &mut self,
+        ctx: &egui::Context,
+        lang: Lang,
+        theme: Theme,
+        frame: egui::Frame,
+    ) {
+        if !self.is_modal_open() {
+            return;
+        }
+        let mut cancel_clicked = false;
+        let mut restart_now_clicked = false;
+        let mut close_error = false;
+        let mut retry_target: Option<AvailableUpdate> = None;
+        let mut open_page_url: Option<String> = None;
+
+        egui::Window::new("update-progress-modal")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .fixed_size(egui::vec2(420.0, 0.0))
+            .frame(chrome::overlay_frame(theme, frame))
+            .show(ctx, |ui| {
+                let scale = FontScale::current(ui);
+                match &self.state {
+                    State::Updating {
+                        update, tracker, ..
+                    } => {
+                        let phase = tracker.phase.load(Ordering::Relaxed);
+                        let downloaded = tracker.downloaded.load(Ordering::Relaxed);
+                        let total = tracker.total.load(Ordering::Relaxed);
+                        let canceled = tracker.cancel.load(Ordering::Relaxed);
+                        let frac = tracker.fraction();
+
+                        ui.horizontal(|ui| {
+                            chrome::brand(ui, (26.0 * scale.factor()).round());
+                            ui.add_space(4.0);
+                            let heading = if canceled {
+                                lang.text("Cancelando…", "Canceling…", "Cancelando…")
+                            } else {
+                                match phase {
+                                    PHASE_VERIFYING => lang.update_verifying(),
+                                    PHASE_APPLYING => lang.update_applying(),
+                                    PHASE_RESTARTING => lang.update_restarting(),
+                                    _ => lang.update_downloading(),
+                                }
+                            };
+                            ui.label(egui::RichText::new(heading).size(scale.size(15.0)).strong());
+                        });
+                        ui.add_space(4.0);
+                        let detail = if phase == PHASE_DOWNLOADING {
+                            if total > 0 {
+                                let pct = frac.map(|f| (f * 100.0).round() as u8).unwrap_or(0);
+                                format!(
+                                    "MithrilZip v{} · {} / {} ({pct}%)",
+                                    update.version,
+                                    format_mib(downloaded),
+                                    format_mib(total)
+                                )
+                            } else {
+                                format!(
+                                    "MithrilZip v{} · {}",
+                                    update.version,
+                                    format_mib(downloaded)
+                                )
+                            }
+                        } else {
+                            let pct = frac.map(|f| (f * 100.0).round() as u8).unwrap_or(95);
+                            format!("MithrilZip v{} · {pct}%", update.version)
+                        };
+                        ui.label(
+                            egui::RichText::new(detail)
+                                .size(scale.size(12.5))
+                                .color(ui.visuals().weak_text_color()),
+                        );
+                        ui.add_space(10.0);
+                        chrome::progress_width(ui, frac, ui.available_width());
+                        ui.add_space(12.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let can_cancel = phase == PHASE_DOWNLOADING && !canceled;
+                            if ui
+                                .add_enabled(
+                                    can_cancel,
+                                    egui::Button::new(lang.text("Cancelar", "Cancel", "Cancelar")),
+                                )
+                                .clicked()
+                            {
+                                cancel_clicked = true;
+                            }
+                        });
+                    }
+                    State::Restarting { version, .. } => {
+                        ui.horizontal(|ui| {
+                            chrome::brand(ui, (26.0 * scale.factor()).round());
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(lang.update_restarting())
+                                    .size(scale.size(15.0))
+                                    .strong(),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} v{version}",
+                                lang.update_ready_restart()
+                            ))
+                            .size(scale.size(12.5))
+                            .color(ui.visuals().weak_text_color()),
+                        );
+                        ui.add_space(10.0);
+                        chrome::progress_width(ui, Some(1.0), ui.available_width());
+                        ui.add_space(12.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if chrome::primary_text(ui, lang.update_restart_now()).clicked() {
+                                restart_now_clicked = true;
+                            }
+                        });
+                    }
+                    State::Failed {
+                        message,
+                        retry_update,
+                    } => {
+                        ui.label(
+                            egui::RichText::new(lang.text(
+                                "Falha na atualização",
+                                "Update failed",
+                                "Error de actualización",
+                            ))
+                            .size(scale.size(15.0))
+                            .strong()
+                            .color(ui.visuals().error_fg_color),
+                        );
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new(message).size(scale.size(12.5)));
+                        ui.add_space(12.0);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button(lang.text("Fechar", "Close", "Cerrar")).clicked() {
+                                close_error = true;
+                            }
+                            if let Some(upd) = retry_update {
+                                if ui.button(lang.update_open_release_page()).clicked() {
+                                    open_page_url = Some(upd.page_url.clone());
+                                }
+                                if upd.can_self_update()
+                                    && chrome::primary_text(
+                                        ui,
+                                        lang.text("Tentar novamente", "Try again", "Reintentar"),
+                                    )
+                                    .clicked()
+                                {
+                                    retry_target = Some(upd.clone());
+                                }
+                            }
+                        });
+                    }
+                    _ => {}
+                }
+            });
+
+        if cancel_clicked && let State::Updating { tracker, .. } = &self.state {
+            tracker.cancel.store(true, Ordering::Relaxed);
+        }
+        if restart_now_clicked
+            && let State::Restarting {
+                relaunch_path,
+                triggered,
+                ..
+            } = &mut self.state
+            && !*triggered
+        {
+            *triggered = true;
+            Self::trigger_relaunch_and_close(ctx, relaunch_path.as_deref());
+        }
+        if let Some(url) = open_page_url {
+            let _ = platform::open(Path::new(&url));
+        }
+        if let Some(upd) = retry_target {
+            self.begin_update(ctx, upd, false);
+        } else if close_error {
+            if let State::Failed {
+                retry_update: Some(upd),
+                ..
+            } = std::mem::take(&mut self.state)
+            {
+                self.state = State::Available {
+                    update: upd,
+                    dismissed: false,
+                    busy_warning: false,
+                };
+            } else {
+                self.state = State::Idle;
+            }
+        }
     }
 
     pub fn ui(
@@ -815,58 +1766,13 @@ impl Updater {
         ctx: &egui::Context,
         lang: Lang,
         style: ButtonStyle,
+        busy: bool,
     ) -> egui::Response {
         let t = |pt, en, es| lang.text(pt, en, es);
         let active = self.auto_enabled();
-        if active && matches!(self.state, State::Idle) {
-            self.check(ctx);
-        }
-        if let State::Checking(rx) = &self.state {
-            match rx.try_recv() {
-                #[cfg(windows)]
-                Ok(Ok(Some(WindowsUpdate::Pending(update)))) => self.state = State::Pending(update),
-                #[cfg(windows)]
-                Ok(Ok(Some(WindowsUpdate::Redirect(notice)))) => {
-                    self.state = State::Available(notice);
-                }
-                #[cfg(not(windows))]
-                Ok(Ok(Some(LinuxUpdate::Notice(notice)))) => self.state = State::Available(notice),
-                #[cfg(not(windows))]
-                Ok(Ok(Some(LinuxUpdate::ReadyToRestart { version, appimage }))) => {
-                    self.state = State::ReadyToRestart { version, appimage };
-                }
-                Ok(Ok(None)) => self.state = State::Current,
-                Ok(Err(err)) => self.state = State::Failed(err),
-                Err(TryRecvError::Disconnected) => {
-                    self.state = State::Failed("Update worker disconnected".into())
-                }
-                Err(TryRecvError::Empty) => {}
-            }
-        }
-        #[cfg(windows)]
-        let has_notice = active && matches!(self.state, State::Pending(_) | State::Available(_));
-        #[cfg(not(windows))]
-        let has_notice = matches!(
-            self.state,
-            State::Available(_) | State::ReadyToRestart { .. }
-        );
+        let has_notice = matches!(self.state, State::Available { .. });
         let label = if has_notice {
-            #[cfg(windows)]
-            {
-                if matches!(self.state, State::Available(_)) {
-                    lang.update_available_short()
-                } else {
-                    t("Atualização pronta", "Update ready", "Actualización lista")
-                }
-            }
-            #[cfg(not(windows))]
-            {
-                if matches!(self.state, State::ReadyToRestart { .. }) {
-                    t("Atualização pronta", "Update ready", "Actualización lista")
-                } else {
-                    lang.update_available_short()
-                }
-            }
+            lang.update_available_short()
         } else {
             t("Atualizações", "Updates", "Actualizaciones")
         };
@@ -878,29 +1784,17 @@ impl Updater {
                 ui.visuals().hyperlink_color,
             );
         }
+
+        let mut start_now: Option<AvailableUpdate> = None;
         chrome::popup(ui, &button, |ui| {
             ui.label(format!("MithrilZip {}", env!("CARGO_PKG_VERSION")));
             if let Some(disabled_path) = self.disabled.clone() {
                 let mut enable = active;
-                let toggle_label = {
-                    #[cfg(windows)]
-                    {
-                        t(
-                            "Fechar e atualizar automaticamente",
-                            "Close and update automatically",
-                            "Cerrar y actualizar automáticamente",
-                        )
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        lang.update_check_auto()
-                    }
-                };
-                if ui.checkbox(&mut enable, toggle_label).changed() {
+                if ui.checkbox(&mut enable, lang.update_check_auto()).changed() {
                     let result = if enable {
                         match fs::remove_file(&disabled_path) {
                             Ok(()) => Ok(()),
-                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
                             Err(err) => Err(err),
                         }
                     } else {
@@ -909,15 +1803,16 @@ impl Updater {
                         }
                         fs::write(&disabled_path, b"")
                     };
-                    self.state = result
-                        .err()
-                        .map_or(State::Idle, |e| State::Failed(e.to_string()));
+                    self.state = result.err().map_or(State::Idle, |e| State::Failed {
+                        message: e.to_string(),
+                        retry_update: None,
+                    });
                 }
             }
-            #[cfg(windows)]
-            let can_check = active && !matches!(self.state, State::Checking(_) | State::Installing);
-            #[cfg(not(windows))]
-            let can_check = !matches!(self.state, State::Checking(_));
+            let can_check = !matches!(
+                self.state,
+                State::Checking(_) | State::Updating { .. } | State::Restarting { .. }
+            );
             if ui
                 .add_enabled(
                     can_check,
@@ -942,130 +1837,62 @@ impl Updater {
                         "No hay actualizaciones",
                     ));
                 }
-                #[cfg(windows)]
-                State::Pending(pending) => {
-                    ui.label(format!(
-                        "{} {}",
-                        t(
-                            "O app fecha quando estiver ocioso para instalar a versão",
-                            "The app will close when idle to install version",
-                            "La aplicación se cerrará cuando esté inactiva para instalar la versión"
-                        ),
-                        pending.candidate.version
-                    ));
-                }
-                State::Available(notice) => {
+                State::Available { update, .. } => {
                     ui.label(format!(
                         "{} v{}",
                         lang.update_available_label(),
-                        notice.version
+                        update.version
                     ));
-                    if chrome::primary_text(ui, lang.update_open_release_page()).clicked() {
-                        let _ = platform::open(Path::new(&notice.page_url));
-                        ui.close();
-                    }
-                }
-                #[cfg(not(windows))]
-                State::ReadyToRestart { version, appimage } => {
-                    let version = version.clone();
-                    let appimage = appimage.clone();
-                    ui.label(format!("{} v{version}", lang.update_ready_restart()));
-                    if chrome::primary_text(ui, lang.update_restart_now()).clicked() {
-                        match spawn_detached_appimage(&appimage) {
-                            Ok(()) => {
-                                ui.close();
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                            }
-                            Err(err) => {
-                                self.state = State::Failed(err.to_string());
-                            }
+                    if update.can_self_update() {
+                        if busy {
+                            ui.label(
+                                egui::RichText::new(lang.update_busy_wait())
+                                    .small()
+                                    .color(ui.visuals().warn_fg_color),
+                            );
+                        }
+                        if ui
+                            .add_enabled(!busy, egui::Button::new(lang.update_now()))
+                            .clicked()
+                        {
+                            start_now = Some(update.clone());
+                            ui.close();
+                        }
+                    } else {
+                        if update.readonly_fallback {
+                            ui.label(
+                                egui::RichText::new(lang.update_readonly_hint())
+                                    .small()
+                                    .color(ui.visuals().weak_text_color()),
+                            );
+                        }
+                        if chrome::primary_text(ui, lang.update_open_release_page()).clicked() {
+                            let _ = platform::open(Path::new(&update.page_url));
+                            ui.close();
                         }
                     }
                 }
-                State::Failed(err) => {
+                State::Updating { .. } => {
+                    ui.label(lang.update_downloading());
+                }
+                State::Restarting { .. } => {
+                    ui.label(lang.update_restarting());
+                }
+                State::Failed { message, .. } => {
                     ui.label(t(
                         "Falha na atualização",
                         "Update failed",
                         "Error de actualización",
                     ))
-                    .on_hover_text(err);
+                    .on_hover_text(message);
                 }
-                _ => {}
+                State::Idle => {}
             }
         });
+        if let Some(upd) = start_now {
+            self.begin_update(ctx, upd, busy);
+        }
         button
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn close_to_update(&mut self, ctx: &egui::Context, idle: bool) {
-        let ready = idle && !egui::Popup::is_any_open(ctx);
-        let input_active = ctx.input(|input| !input.events.is_empty() || input.pointer.any_down());
-        if let Some(delay) = self.time_until_update(ready, input_active, Instant::now()) {
-            if delay.is_zero() {
-                if self.start_install() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                } else {
-                    ctx.request_repaint();
-                }
-            } else {
-                ctx.request_repaint_after(delay);
-            }
-        }
-    }
-
-    #[cfg(windows)]
-    fn time_until_update(
-        &mut self,
-        ready: bool,
-        input_active: bool,
-        now: Instant,
-    ) -> Option<Duration> {
-        if !ready || !matches!(self.state, State::Pending(_)) || !self.auto_enabled() {
-            self.idle_since = None;
-            return None;
-        }
-        if input_active {
-            self.idle_since = Some(now);
-        }
-        let since = *self.idle_since.get_or_insert(now);
-        Some(AUTO_CLOSE_DELAY.saturating_sub(now.saturating_duration_since(since)))
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn start_install(&mut self) -> bool {
-        if !self.auto_enabled() || !matches!(self.state, State::Pending(_)) {
-            return false;
-        }
-        let State::Pending(pending) = std::mem::take(&mut self.state) else {
-            unreachable!("pending installation");
-        };
-        let path = pending.files.path().join(SETUP);
-        if let Err(error) = crate::platform::open_shared_read(&path)
-            .and_then(|file| verify_stream(file, io::sink(), &pending.candidate))
-            .and_then(|()| verify_authenticode(&path, AuthenticityPolicy::configured()))
-        {
-            self.state = State::Failed(error.to_string());
-            return false;
-        }
-        let mut dir = std::ffi::OsString::from("/DIR=");
-        dir.push(&self.dir);
-        let result = Command::new(path)
-            .creation_flags(0x0800_0000)
-            .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG"])
-            .arg(dir)
-            .arg(format!("/MITHRILZIPWAIT={}", process::id()))
-            .spawn();
-        match result {
-            Ok(_) => {
-                let _saved_until_setup_exits = pending.files.keep();
-                self.state = State::Installing;
-                true
-            }
-            Err(error) => {
-                self.state = State::Failed(error.to_string());
-                false
-            }
-        }
     }
 }
 
@@ -1150,72 +1977,318 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
-    fn automatic_close_waits_for_continuous_idle_after_a_verified_download() {
-        let dir = tempfile::tempdir().unwrap();
-        let files = tempfile::tempdir().unwrap();
-        fs::write(files.path().join(SETUP), b"abc").unwrap();
-        let mut updater = Updater {
-            repo: "publisher/product",
-            dir: dir.path().to_owned(),
-            disabled: Some(dir.path().join("updates-disabled")),
-            state: State::Idle,
-            idle_since: None,
-        };
-        let now = Instant::now();
-        let delay = AUTO_CLOSE_DELAY;
-        assert_eq!(updater.time_until_update(true, false, now), None);
-        updater.state = State::Pending(Pending {
-            candidate: Candidate {
-                version: Version::new(9, 0, 0),
-                url: String::new(),
-                size: 3,
-                sha: format!("{:x}", Sha256::digest(b"abc")),
-            },
-            files,
-        });
-        assert_eq!(updater.time_until_update(true, false, now), Some(delay));
-        assert_eq!(updater.time_until_update(false, false, now + delay), None);
-        assert_eq!(
-            updater.time_until_update(true, false, now + delay),
-            Some(delay)
+    fn resolves_and_validates_sha256sums_strictly() {
+        let good_sha = format!("{:x}", Sha256::digest(b"mithrilzip-payload"));
+        let sums = format!(
+            "{}  MithrilZip-Setup-win-x64.exe\n{good_sha}  MithrilZip-0.9.1-linux-x64.AppImage\n",
+            "11".repeat(32)
         );
         assert_eq!(
-            updater.time_until_update(true, true, now + delay * 2),
-            Some(delay)
+            resolve_expected_sha(
+                Some(&sums),
+                "MithrilZip-0.9.1-linux-x64.AppImage",
+                Some(&good_sha)
+            )
+            .unwrap(),
+            good_sha
         );
-        assert_eq!(
-            updater.time_until_update(true, false, now + delay * 3),
-            Some(Duration::ZERO)
+        // Mismatch between API digest and SHA256SUMS.txt must fail.
+        assert!(
+            resolve_expected_sha(
+                Some(&sums),
+                "MithrilZip-0.9.1-linux-x64.AppImage",
+                Some(&"ff".repeat(32))
+            )
+            .is_err()
         );
-        let disabled = updater.disabled.clone().unwrap();
-        fs::write(&disabled, b"").unwrap();
-        assert_eq!(
-            updater.time_until_update(true, false, now + delay * 4),
-            None
-        );
-        assert!(!updater.start_install());
-        fs::remove_file(&disabled).unwrap();
-        // A verified file that cannot be launched must leave the app open.
-        assert!(!updater.start_install());
-        assert!(matches!(updater.state, State::Failed(_)));
+        // Missing asset in SHA256SUMS.txt must fail.
+        assert!(resolve_expected_sha(Some(&sums), "missing.tar.gz", None).is_err());
+        // Missing both SHA256SUMS.txt and API digest must fail.
+        assert!(resolve_expected_sha(None, "missing.tar.gz", None).is_err());
     }
 
-    #[cfg(windows)]
     #[test]
-    fn verifies_size_and_sha256() {
-        let mut archive = Candidate {
-            version: Version::new(1, 0, 0),
-            url: "".into(),
-            size: 3,
-            sha: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+    fn stream_download_reports_progress_and_supports_cancellation() {
+        let payload = vec![0xABu8; 256 * 1024];
+        let expected_sha = format!("{:x}", Sha256::digest(&payload));
+
+        // 1. Complete download updates downloaded bytes and computes exact SHA-256.
+        let tracker = ProgressTracker::new(payload.len() as u64);
+        let mut sink = Vec::new();
+        let (n, sha) =
+            stream_download_with_progress(payload.as_slice(), &mut sink, MAX_ASSET_BYTES, &tracker)
+                .unwrap();
+        assert_eq!(n, payload.len() as u64);
+        assert_eq!(tracker.downloaded.load(Ordering::Relaxed), n);
+        assert_eq!(sha, expected_sha);
+        assert!(verify_stream_sha(n, &sha, payload.len() as u64, &expected_sha).is_ok());
+        assert!(verify_stream_sha(n, &sha, payload.len() as u64, &"00".repeat(32)).is_err());
+
+        // 2. Unknown Content-Length (total == 0) returns None fraction (indeterminate) while tracking bytes.
+        let unknown_len_tracker = ProgressTracker::new(0);
+        assert_eq!(unknown_len_tracker.fraction(), None);
+
+        // 3. Cancellation mid-download aborts cleanly without error.
+        let cancel_tracker = ProgressTracker::new(payload.len() as u64);
+        cancel_tracker.cancel.store(true, Ordering::Relaxed);
+        let mut partial = Vec::new();
+        let res = stream_download_with_progress(
+            payload.as_slice(),
+            &mut partial,
+            MAX_ASSET_BYTES,
+            &cancel_tracker,
+        );
+        assert_eq!(res, Err(UpdateStreamError::Canceled));
+        assert!(partial.is_empty());
+    }
+
+    #[test]
+    fn auto_check_ttl_skips_recent_checks_and_allows_expired_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let stamp = dir.path().join("last-update-check");
+        assert!(should_auto_check_now(Some(&stamp), 100_000));
+        record_check_timestamp(Some(&stamp), 100_000);
+        assert!(!should_auto_check_now(Some(&stamp), 100_000 + 60));
+        assert!(should_auto_check_now(
+            Some(&stamp),
+            100_000 + AUTO_CHECK_TTL_SECS
+        ));
+    }
+
+    #[test]
+    fn busy_operation_blocks_starting_update_and_sets_warning() {
+        let ctx = egui::Context::default();
+        let mut updater = Updater {
+            repo: DEFAULT_REPOSITORY,
+            disabled: None,
+            last_check_stamp: None,
+            auto_check_attempted: true,
+            state: State::Available {
+                update: AvailableUpdate {
+                    version: Version::new(9, 9, 9),
+                    page_url: "https://github.com/RafaelSannn/MithrilZip/releases/tag/v9.9.9"
+                        .into(),
+                    method: InstallMethod::OpenPageOnly,
+                    asset_name: Some("dummy".into()),
+                    download_url: Some(
+                        "https://github.com/RafaelSannn/MithrilZip/releases/download/v9.9.9/dummy"
+                            .into(),
+                    ),
+                    sums_url: None,
+                    api_sha: None,
+                    expected_size: 100,
+                    readonly_fallback: false,
+                },
+                dismissed: false,
+                busy_warning: false,
+            },
         };
-        assert!(verify_stream(&b"abc"[..], io::sink(), &archive).is_ok());
-        assert!(verify_stream(&b"xyc"[..], io::sink(), &archive).is_err());
-        assert!(verify_stream(&b"abcd"[..], io::sink(), &archive).is_err());
-        archive.size = 4;
-        assert!(verify_stream(&b"abc"[..], io::sink(), &archive).is_err());
+        let upd = match &updater.state {
+            State::Available { update, .. } => update.clone(),
+            _ => unreachable!(),
+        };
+        assert!(!updater.begin_update(&ctx, upd, true));
+        assert!(matches!(
+            updater.state,
+            State::Available {
+                busy_warning: true,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn overlay_update_redirect_never_enables_auto_download() {
+        let current = Version::new(0, 9, 0);
+        let newer = Release {
+            tag_name: "v0.9.1".into(),
+            draft: false,
+            prerelease: false,
+            assets: vec![Asset {
+                name: "MithrilZip-0.9.1-linux-x64.AppImage".into(),
+                state: "uploaded".into(),
+                size: 4096,
+                digest: Some(format!("sha256:{}", "ab".repeat(32))),
+                browser_download_url:
+                    "https://github.com/RafaelSannn/MithrilZip/releases/download/v0.9.1/MithrilZip-0.9.1-linux-x64.AppImage"
+                        .into(),
+            }],
+        };
+        let plan = plan_update_from_release(
+            DEFAULT_REPOSITORY,
+            &current,
+            &newer,
+            Some("https://ko-fi.com/rafaelsannn"),
+        )
+        .unwrap()
+        .expect("overlay should still notify of newer version");
+        assert_eq!(plan.version, Version::new(0, 9, 1));
+        assert_eq!(plan.page_url, "https://ko-fi.com/rafaelsannn");
+        assert!(!plan.can_self_update());
+        assert!(plan.download_url.is_none());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn atomic_appimage_replace_verifies_hash_and_preserves_target_on_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("MithrilZip-0.9.0-linux-x64.AppImage");
+        let original = b"ORIGINAL-APPIMAGE-BYTES";
+        fs::write(&target, original).unwrap();
+
+        let new_bytes = b"NEW-0.9.1-APPIMAGE-PAYLOAD";
+        let good_sha = format!("{:x}", Sha256::digest(new_bytes));
+
+        // Bad SHA-256 must fail, leave original target untouched, and clean up temp files.
+        let bad_tracker = ProgressTracker::new(new_bytes.len() as u64);
+        assert!(
+            atomic_replace_appimage(
+                &target,
+                new_bytes.len() as u64,
+                &"00".repeat(32),
+                &new_bytes[..],
+                &bad_tracker,
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&target).unwrap(), original);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        // Matching SHA-256 atomically replaces target in same dir and sets 0o755.
+        let good_tracker = ProgressTracker::new(new_bytes.len() as u64);
+        atomic_replace_appimage(
+            &target,
+            new_bytes.len() as u64,
+            &good_sha,
+            &new_bytes[..],
+            &good_tracker,
+        )
+        .unwrap();
+        assert_eq!(fs::read(&target).unwrap(), new_bytes);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn atomic_local_tarball_update_replaces_binary_and_7zz_and_blocks_traversal() {
+        let dir = tempfile::tempdir().unwrap();
+        let install_dir = dir.path().join("install");
+        fs::create_dir_all(install_dir.join("engine")).unwrap();
+        fs::write(install_dir.join("mithrilzip"), b"OLD-BIN").unwrap();
+        fs::write(install_dir.join("engine").join("7zz"), b"OLD-7ZZ").unwrap();
+
+        // Build a valid .tar.gz update payload.
+        let tgz_path = dir.path().join("MithrilZip-0.9.1-linux-x64.tar.gz");
+        {
+            let enc = flate2::write::GzEncoder::new(
+                fs::File::create(&tgz_path).unwrap(),
+                flate2::Compression::fast(),
+            );
+            let mut tb = tar::Builder::new(enc);
+            for (rel, data) in [
+                (
+                    "MithrilZip-0.9.1-linux-x64/mithrilzip",
+                    &b"NEW-0.9.1-BIN"[..],
+                ),
+                ("MithrilZip-0.9.1-linux-x64/engine/7zz", &b"NEW-7ZZ"[..]),
+            ] {
+                let mut hdr = tar::Header::new_gnu();
+                hdr.set_size(data.len() as u64);
+                hdr.set_mode(0o755);
+                hdr.set_cksum();
+                tb.append_data(&mut hdr, rel, data).unwrap();
+            }
+            let enc = tb.into_inner().unwrap();
+            enc.finish().unwrap();
+        }
+
+        apply_local_tarball_update(&tgz_path, &install_dir).unwrap();
+        assert_eq!(
+            fs::read(install_dir.join("mithrilzip")).unwrap(),
+            b"NEW-0.9.1-BIN"
+        );
+        assert_eq!(
+            fs::read(install_dir.join("engine").join("7zz")).unwrap(),
+            b"NEW-7ZZ"
+        );
+
+        // Local install detection resolves ~/.local/bin/mithrilzip when present.
+        let fake_home = dir.path().join("home");
+        fs::create_dir_all(fake_home.join(".local/bin")).unwrap();
+        let stable_link = fake_home.join(".local/bin/mithrilzip");
+        fs::write(&stable_link, b"link").unwrap();
+        let detected =
+            detect_local_tarball_install(&install_dir.join("mithrilzip"), Some(&fake_home))
+                .expect("should detect writable local install");
+        assert_eq!(detected, (install_dir.clone(), stable_link));
+
+        // Traversal path inside update tarball must be rejected without touching install_dir.
+        let evil_tgz = dir.path().join("evil.tar.gz");
+        {
+            let mut raw_tar = Vec::new();
+            let mut hdr = [0u8; 512];
+            let name = b"../escape.bin";
+            hdr[..name.len()].copy_from_slice(name);
+            hdr[100..108].copy_from_slice(b"0000644\0");
+            hdr[108..116].copy_from_slice(b"0000000\0");
+            hdr[116..124].copy_from_slice(b"0000000\0");
+            hdr[124..136].copy_from_slice(b"00000000004\0");
+            hdr[136..148].copy_from_slice(b"14524702000\0");
+            hdr[148..156].copy_from_slice(b"        ");
+            hdr[156] = b'0';
+            hdr[257..263].copy_from_slice(b"ustar\0");
+            hdr[263..265].copy_from_slice(b"00");
+            let sum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+            hdr[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+            raw_tar.extend_from_slice(&hdr);
+            raw_tar.extend_from_slice(b"evil");
+            raw_tar.resize(raw_tar.len() + 508 + 1024, 0);
+            let mut enc = flate2::write::GzEncoder::new(
+                fs::File::create(&evil_tgz).unwrap(),
+                flate2::Compression::fast(),
+            );
+            enc.write_all(&raw_tar).unwrap();
+            enc.finish().unwrap();
+        }
+        assert!(apply_local_tarball_update(&evil_tgz, &install_dir).is_err());
+        assert!(!dir.path().join("escape.bin").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readonly_directory_is_detected_before_download() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let ro_dir = dir.path().join("readonly");
+        fs::create_dir_all(&ro_dir).unwrap();
+        let target = ro_dir.join("MithrilZip.AppImage");
+        fs::write(&target, b"appimage").unwrap();
+        assert!(can_write_appimage_dir(&target));
+
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let writable = can_write_appimage_dir(&target);
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let is_root = fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|s| {
+                s.lines()
+                    .find_map(|l| l.strip_prefix("Uid:"))
+                    .and_then(|rest| rest.split_whitespace().nth(1))
+                    .map(|euid| euid == "0")
+            })
+            .unwrap_or(false);
+        if !is_root {
+            assert!(!writable);
+        }
     }
 
     #[cfg(windows)]
@@ -1245,231 +2318,5 @@ mod tests {
         assert!(
             verify_authenticode(Path::new("unsigned.exe"), AuthenticityPolicy::Disabled).is_ok()
         );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn rejects_foreign_installers_and_downgrades() {
-        let release = |url: String| Release {
-            tag_name: "v1.3.0".into(),
-            draft: false,
-            prerelease: false,
-            assets: vec![Asset {
-                name: SETUP.into(),
-                state: "uploaded".into(),
-                size: 500,
-                digest: Some(format!("sha256:{}", "ab".repeat(32))),
-                browser_download_url: url,
-            }],
-        };
-        let allowed =
-            format!("https://github.com/publisher/product/releases/download/v1.3.0/{SETUP}");
-        assert!(
-            candidate(
-                "publisher/product",
-                &Version::new(1, 0, 0),
-                release(allowed.clone())
-            )
-            .unwrap()
-            .is_some()
-        );
-        assert!(
-            candidate(
-                "publisher/product",
-                &Version::new(1, 4, 0),
-                release(allowed)
-            )
-            .unwrap()
-            .is_none()
-        );
-        assert!(
-            candidate(
-                "publisher/product",
-                &Version::new(1, 0, 0),
-                release("https://example.com/setup.exe".into())
-            )
-            .is_err()
-        );
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn selects_linux_appimage_asset_from_digest_or_sha256sums() {
-        let repo = "RafaelSannn/MithrilZip";
-        let current = Version::new(0, 7, 1);
-        let asset_name = "MithrilZip-0.8.0-linux-x64.AppImage";
-        let asset_url = format!("https://github.com/{repo}/releases/download/v0.8.0/{asset_name}");
-        let sums_url = format!("https://github.com/{repo}/releases/download/v0.8.0/SHA256SUMS.txt");
-        let sha = "cd".repeat(32);
-
-        // 1. Uses GitHub API asset.digest directly when present.
-        let with_digest = Release {
-            tag_name: "v0.8.0".into(),
-            draft: false,
-            prerelease: false,
-            assets: vec![Asset {
-                name: asset_name.into(),
-                state: "uploaded".into(),
-                size: 4096,
-                digest: Some(format!("sha256:{}", sha.to_uppercase())),
-                browser_download_url: asset_url.clone(),
-            }],
-        };
-        let picked = linux_appimage_candidate(repo, &current, &with_digest, |_| {
-            panic!("should not fetch SHA256SUMS.txt when asset.digest is present")
-        })
-        .unwrap()
-        .expect("should select AppImage candidate");
-        assert_eq!(picked.version, Version::new(0, 8, 0));
-        assert_eq!(picked.sha, sha);
-        assert_eq!(picked.size, 4096);
-
-        // 2. Falls back to SHA256SUMS.txt when asset.digest is absent.
-        let without_digest = Release {
-            tag_name: "v0.8.0".into(),
-            draft: false,
-            prerelease: false,
-            assets: vec![
-                Asset {
-                    name: asset_name.into(),
-                    state: "uploaded".into(),
-                    size: 4096,
-                    digest: None,
-                    browser_download_url: asset_url.clone(),
-                },
-                Asset {
-                    name: "SHA256SUMS.txt".into(),
-                    state: "uploaded".into(),
-                    size: 256,
-                    digest: None,
-                    browser_download_url: sums_url,
-                },
-            ],
-        };
-        let picked2 = linux_appimage_candidate(repo, &current, &without_digest, |_| {
-            Ok(format!(
-                "{}  MithrilZip-Setup-win-x64.exe\n{sha}  {asset_name}\n",
-                "11".repeat(32)
-            ))
-        })
-        .unwrap()
-        .expect("should select AppImage via SHA256SUMS.txt");
-        assert_eq!(picked2.sha, sha);
-
-        // 3. Rejects foreign download URLs.
-        let spoofed = Release {
-            tag_name: "v0.8.0".into(),
-            draft: false,
-            prerelease: false,
-            assets: vec![Asset {
-                name: asset_name.into(),
-                state: "uploaded".into(),
-                size: 4096,
-                digest: Some(format!("sha256:{sha}")),
-                browser_download_url: "https://evil.example/MithrilZip.AppImage".into(),
-            }],
-        };
-        assert!(linux_appimage_candidate(repo, &current, &spoofed, |_| Ok(String::new())).is_err());
-    }
-
-    #[cfg(not(windows))]
-    #[test]
-    fn atomic_appimage_replace_verifies_hash_and_preserves_target_on_mismatch() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("MithrilZip-0.7.1-linux-x64.AppImage");
-        let original = b"ORIGINAL-APPIMAGE-BYTES";
-        fs::write(&target, original).unwrap();
-
-        let new_bytes = b"NEW-0.8.0-APPIMAGE-PAYLOAD";
-        let good_sha = format!("{:x}", Sha256::digest(new_bytes));
-        let bad_candidate = Candidate {
-            version: Version::new(0, 8, 0),
-            url: String::new(),
-            sha: "00".repeat(32),
-            size: new_bytes.len() as u64,
-        };
-
-        // Bad SHA-256 must fail, leave original target untouched, and clean up temp files.
-        assert!(atomic_replace_appimage(&target, &bad_candidate, &new_bytes[..]).is_err());
-        assert_eq!(fs::read(&target).unwrap(), original);
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-
-        // Matching SHA-256 atomically replaces target in same dir and sets 0o755.
-        let good_candidate = Candidate {
-            version: Version::new(0, 8, 0),
-            url: String::new(),
-            sha: good_sha,
-            size: new_bytes.len() as u64,
-        };
-        atomic_replace_appimage(&target, &good_candidate, &new_bytes[..]).unwrap();
-        assert_eq!(fs::read(&target).unwrap(), new_bytes);
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o755);
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn readonly_appimage_directory_triggers_fallback_cleanly() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        let ro_dir = dir.path().join("readonly");
-        fs::create_dir_all(&ro_dir).unwrap();
-        let target = ro_dir.join("MithrilZip.AppImage");
-        fs::write(&target, b"appimage").unwrap();
-        assert!(can_write_appimage_dir(&target));
-
-        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
-        let writable = can_write_appimage_dir(&target);
-        // Restore permissions so TempDir cleans up cleanly.
-        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).unwrap();
-
-        // Only assert non-writable when not running as root (UID 0 bypasses DAC permissions).
-        let is_root = fs::read_to_string("/proc/self/status")
-            .ok()
-            .and_then(|s| {
-                s.lines()
-                    .find_map(|l| l.strip_prefix("Uid:"))
-                    .and_then(|rest| rest.split_whitespace().nth(1))
-                    .map(|euid| euid == "0")
-            })
-            .unwrap_or(false);
-        if !is_root {
-            assert!(!writable);
-        }
-    }
-
-    #[test]
-    fn overlay_update_redirect_checks_version_without_auto_download() {
-        let current = Version::new(0, 8, 0);
-        let newer = Release {
-            tag_name: "v0.9.0".into(),
-            draft: false,
-            prerelease: false,
-            assets: Vec::new(),
-        };
-        let same = Release {
-            tag_name: "v0.8.0".into(),
-            draft: false,
-            prerelease: false,
-            assets: Vec::new(),
-        };
-        let redirect = "https://ko-fi.com/rafaelsannn";
-
-        // Newer stable version returns redirect notice pointing to overlay URL (never GitHub download).
-        let notice = redirect_notice(Some(redirect), &current, &newer)
-            .expect("should alert on newer version with redirect URL");
-        assert_eq!(notice.version, Version::new(0, 9, 0));
-        assert_eq!(notice.page_url, redirect);
-
-        // Same/older version produces no alert; non-HTTPS or absent redirect produces None.
-        assert!(redirect_notice(Some(redirect), &current, &same).is_none());
-        assert!(redirect_notice(None, &current, &newer).is_none());
-        assert!(redirect_notice(Some("http://insecure.example"), &current, &newer).is_none());
     }
 }

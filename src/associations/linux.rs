@@ -167,6 +167,169 @@ fn install_user_icon(data_home: &Path) -> Result<()> {
     write_atomic(&icon_path, APP_ICON_PNG, None)
 }
 
+fn blend_pixel(img: &mut image::RgbaImage, x: u32, y: u32, src: [u8; 4]) {
+    if x >= img.width() || y >= img.height() || src[3] == 0 {
+        return;
+    }
+    let dst = img.get_pixel_mut(x, y);
+    let sa = f32::from(src[3]) / 255.0;
+    let da = f32::from(dst[3]) / 255.0;
+    let out_a = sa + da * (1.0 - sa);
+    if out_a <= 0.0 {
+        return;
+    }
+    for c in 0..3 {
+        let v = (f32::from(src[c]) * sa + f32::from(dst[c]) * da * (1.0 - sa)) / out_a;
+        dst[c] = v.round().clamp(0.0, 255.0) as u8;
+    }
+    dst[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+}
+
+fn fill_circle(img: &mut image::RgbaImage, cx: f32, cy: f32, radius: f32, color: [u8; 4]) {
+    let x0 = (cx - radius - 1.0).max(0.0) as u32;
+    let y0 = (cy - radius - 1.0).max(0.0) as u32;
+    let x1 = ((cx + radius + 1.0).ceil() as u32).min(img.width());
+    let y1 = ((cy + radius + 1.0).ceil() as u32).min(img.height());
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let dist = ((x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy)) - radius;
+            let cov = (0.5 - dist).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let mut c = color;
+                c[3] = (f32::from(color[3]) * cov).round() as u8;
+                blend_pixel(img, x, y, c);
+            }
+        }
+    }
+}
+
+fn fill_rect(img: &mut image::RgbaImage, x0: u32, y0: u32, x1: u32, y1: u32, color: [u8; 4]) {
+    for y in y0..y1.min(img.height()) {
+        for x in x0..x1.min(img.width()) {
+            blend_pixel(img, x, y, color);
+        }
+    }
+}
+
+fn draw_thick_segment(
+    img: &mut image::RgbaImage,
+    a: (f32, f32),
+    b: (f32, f32),
+    half_width: f32,
+    color: [u8; 4],
+) {
+    let x0 = (a.0.min(b.0) - half_width - 1.0).max(0.0) as u32;
+    let y0 = (a.1.min(b.1) - half_width - 1.0).max(0.0) as u32;
+    let x1 = ((a.0.max(b.0) + half_width + 1.0).ceil() as u32).min(img.width());
+    let y1 = ((a.1.max(b.1) + half_width + 1.0).ceil() as u32).min(img.height());
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    let len_sq = (dx * dx + dy * dy).max(1e-6);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let t = (((px - a.0) * dx + (py - a.1) * dy) / len_sq).clamp(0.0, 1.0);
+            let dist = (px - (a.0 + t * dx)).hypot(py - (a.1 + t * dy)) - half_width;
+            let cov = (0.5 - dist).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let mut c = color;
+                c[3] = (f32::from(color[3]) * cov).round() as u8;
+                blend_pixel(img, x, y, c);
+            }
+        }
+    }
+}
+
+fn render_action_icon_rgba(base: &image::RgbaImage, kind: &str) -> image::RgbaImage {
+    let mut img = base.clone();
+    let fill = match kind {
+        "extract" => [20, 154, 114, 255],
+        "folder" => [27, 126, 168, 255],
+        "test" => [31, 157, 85, 255],
+        "hash" => [59, 104, 168, 255],
+        _ => [14, 138, 106, 255],
+    };
+    let halo = [7, 22, 17, 245];
+    let fg = [244, 255, 250, 255];
+
+    fill_circle(&mut img, 184.0, 184.0, 68.0, halo);
+    fill_circle(&mut img, 184.0, 184.0, 58.0, fill);
+
+    match kind {
+        "extract" => {
+            // Upward arrow head + stem + base tray
+            for row in 0..32u32 {
+                let half = (row * 30) / 31;
+                fill_rect(&mut img, 184 - half, 142 + row, 185 + half, 143 + row, fg);
+            }
+            fill_rect(&mut img, 173, 174, 195, 206, fg);
+            fill_rect(&mut img, 152, 212, 216, 226, fg);
+        }
+        "folder" => {
+            fill_rect(&mut img, 148, 154, 184, 174, fg);
+            fill_rect(&mut img, 148, 164, 220, 216, fg);
+        }
+        "test" => {
+            draw_thick_segment(&mut img, (152.0, 186.0), (175.0, 210.0), 9.0, fg);
+            draw_thick_segment(&mut img, (175.0, 210.0), (218.0, 158.0), 9.0, fg);
+        }
+        "hash" => {
+            fill_rect(&mut img, 164, 148, 178, 220, fg);
+            fill_rect(&mut img, 190, 148, 204, 220, fg);
+            fill_rect(&mut img, 148, 166, 220, 180, fg);
+            fill_rect(&mut img, 148, 190, 220, 204, fg);
+        }
+        _ => {
+            fill_rect(&mut img, 174, 146, 194, 222, fg);
+            fill_rect(&mut img, 146, 174, 222, 194, fg);
+        }
+    }
+    img
+}
+
+fn encode_png(img: &image::RgbaImage) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut bytes);
+    image::DynamicImage::ImageRgba8(img.clone())
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .map_err(|err| Error::new(format!("Could not encode action icon PNG: {err}")))?;
+    Ok(bytes)
+}
+
+fn install_action_icons(data_home: &Path) -> Result<()> {
+    let base = image::load_from_memory(APP_ICON_PNG)
+        .map_err(|err| Error::new(format!("Could not decode embedded app icon: {err}")))?
+        .resize_exact(256, 256, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    for kind in ["extract", "folder", "test", "hash", "compress"] {
+        let full = render_action_icon_rgba(&base, kind);
+        let small = image::imageops::resize(&full, 48, 48, image::imageops::FilterType::Lanczos3);
+        let file = format!("mithrilzip-action-{kind}.png");
+        write_atomic(
+            &data_home
+                .join("icons")
+                .join("hicolor")
+                .join("256x256")
+                .join("apps")
+                .join(&file),
+            &encode_png(&full)?,
+            None,
+        )?;
+        write_atomic(
+            &data_home
+                .join("icons")
+                .join("hicolor")
+                .join("48x48")
+                .join("apps")
+                .join(&file),
+            &encode_png(&small)?,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
 fn run_quiet(program: &str, args: &[&str]) {
     let _ = Command::new(program)
         .args(args)
@@ -249,6 +412,7 @@ pub fn apply_selections(selected: &BTreeSet<String>, _lang: Lang) -> Result<Appl
     let apps_dir = data_home.join("applications");
 
     install_user_icon(&data_home)?;
+    install_action_icons(&data_home)?;
     let desktop_path = apps_dir.join(LINUX_DESKTOP_ID);
     write_atomic(
         &desktop_path,
@@ -336,6 +500,7 @@ pub fn install_dolphin_service_menu() -> Result<PathBuf> {
     let exe = desktop_executable()?;
     let data_home = xdg_data_home()?;
     install_user_icon(&data_home)?;
+    install_action_icons(&data_home)?;
     let menus = data_home.join("kio").join("servicemenus");
     let target = menus.join(DOLPHIN_ARCHIVE_MENU);
     // KDE Plasma 6 KIO requires user servicemenus to be executable (0755).

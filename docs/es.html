@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="MithrilZip es un gestor de archivos comprimidos en Rust para Windows y Linux con copia selectiva, extracción silenciosa compacta, iconos por formato e integración con el Explorador y KDE Dolphin.">
+  <meta name="description" content="MithrilZip 0.9.0 es un gestor de archivos comprimidos en Rust para Windows y Linux con Motor Híbrido paralelo, Vista rápida, edición interna, Extract Smart dinámico, auto-actualización SHA-256 y cero telemetría.">
   <meta name="theme-color" content="#101619">
   <link rel="icon" href="media/mithrilzip.png">
   <link rel="stylesheet" href="style.css">
-  <title>MithrilZip — Gestor de archivos comprimidos para Windows y Linux</title>
+  <title>MithrilZip — Gestor de archivos comprimidos en Rust para Windows y Linux</title>
   <link rel="canonical" href="https://rafaelsannn.github.io/MithrilZip/es.html">
   <link rel="alternate" hreflang="en" href="https://rafaelsannn.github.io/MithrilZip/">
   <link rel="alternate" hreflang="pt-BR" href="https://rafaelsannn.github.io/MithrilZip/pt-br.html">
@@ -18,7 +18,7 @@
   <header class="site-header">
     <div class="wrap nav">
       <a class="wordmark" href="#inicio"><img src="media/mithrilzip.png" width="36" height="36" alt="">MithrilZip</a>
-      <nav aria-label="Navegación"><a href="#uso">Primeros pasos</a><a href="#linux">Linux</a><a href="#menu">Explorador y Dolphin</a><a href="#formatos">Formatos</a><a href="https://github.com/RafaelSannn/MithrilZip">GitHub</a></nav>
+      <nav aria-label="Navegación"><a href="#motor">Motor Híbrido</a><a href="#temas">Temas</a><a href="#linux">Linux</a><a href="#menu">Explorador y Dolphin</a><a href="#formatos">Formatos</a><a href="https://github.com/RafaelSannn/MithrilZip">GitHub</a></nav>
       <div class="languages"><a href="pt-br.html" lang="pt-BR" hreflang="pt-BR">Português</a><a href="./" lang="en" hreflang="en">English</a></div>
     </div>
   </header>
@@ -27,32 +27,66 @@
     <section class="hero" aria-labelledby="title">
       <div>
         <h1 id="title">MithrilZip</h1>
-        <p class="summary">Gestor de archivos comprimidos en Rust para Windows y Linux.</p>
-        <p>Abre un archivo, selecciona solo los elementos que necesitas y pégalos en el Explorador o en tu gestor de archivos en Linux. Las extracciones desde el menú contextual usan una ventana compacta de progreso sin abrir la aplicación completa.</p>
+        <p class="summary">Gestor de archivos en Rust con Motor Híbrido paralelo, integración real y cero telemetría.</p>
+        <p>Lista ZIPs de 10.000 archivos en milisegundos, previsualiza con <kbd>Space</kbd> sin tocar el disco, edita dentro del paquete o copia y pega en el Explorador y KDE Dolphin.</p>
         <div class="actions">
           <a class="button" href="https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe">Descargar para Windows x64</a>
           <a class="button button-secondary" href="#linux">Descargar para Linux x64</a>
         </div>
       </div>
-      <figure class="product-mark"><img src="media/mithrilzip.png" alt="Icono de MithrilZip"></figure>
+      <figure><img src="assets/themes/dark.webp" width="920" height="594" alt="MithrilZip 0.9.0 en tema Dark con Motor Híbrido Native Rust y barra de comentarios"></figure>
+    </section>
+
+    <section id="motor" aria-labelledby="motor-titulo">
+      <h2 id="motor-titulo">Motor Híbrido — Rust puro + respaldo transparente a 7zz</h2>
+      <p>Backends en Rust puro (cero <code>unsafe</code>) aceleran <code>.zip</code> de un solo volumen (<code>rayon</code> + <code>flate2</code>/<code>zlib-rs</code> + <code>crc32fast</code>) y flujos <code>.tar</code> / <code>.tar.gz</code> / <code>.tar.zst</code> / <code>.zst</code>, con respaldo automático a <code>7zz</code> para <code>.7z</code>, <code>.rar</code>, <code>.iso</code>, archivos cifrados y volúmenes divididos. Medido en Ryzen 7 5700X (<a href="https://github.com/RafaelSannn/MithrilZip/blob/main/docs/benchmarks.md">informe completo</a>):</p>
+      <div class="stats">
+        <div class="stat"><strong>8,16×</strong><span>Más rápido al listar 10.000 archivos <code>.zip</code> (<strong>8,8 ms</strong> vs 71,7 ms <code>7zz</code>)</span></div>
+        <div class="stat"><strong>15,90×</strong><span>Más rápido extrayendo 256 MiB <code>.zip</code> (<strong>32,7 ms</strong> vs 520,6 ms <code>7zz</code>; 12,56× vs <code>ark</code>)</span></div>
+        <div class="stat"><strong>8,41×</strong><span>Más rápido extrayendo 5.000 archivos vs <code>ark</code> (<strong>44,8 ms</strong>; 6,39× vs <code>7zz</code>)</span></div>
+        <div class="stat"><strong>122,43×</strong><span>Más rápido en Vista rápida sin subprocesos (<strong>1,4 ms</strong> para 50 lecturas vs 175,6 ms)</span></div>
+      </div>
     </section>
 
     <section id="uso" aria-labelledby="uso-titulo">
-      <h2 id="uso-titulo">Copia solo lo que necesitas</h2>
+      <h2 id="uso-titulo">Pensado para el trabajo diario</h2>
       <ol class="steps">
-        <li><h3>Abre el archivo</h3><p>Inicia MithrilZip, arrastra un paquete a la ventana o navega tus discos y carpetas fijadas en el explorador integrado.</p></li>
-        <li><h3>Selecciona y copia</h3><p>Elige archivos o carpetas, pulsa <kbd>Ctrl</kbd> + <kbd>C</kbd> y espera la confirmación en la barra inferior.</p></li>
-        <li><h3>Pega en el destino</h3><p>Deja MithrilZip abierto y pulsa <kbd>Ctrl</kbd> + <kbd>V</kbd> en el Explorador, KDE Dolphin o tu gestor de archivos Linux (Wayland <code>wl-copy</code> y X11 <code>xclip</code>/<code>xsel</code>).</p></li>
+        <li><h3>Edición directa dentro del paquete</h3><p>Clic derecho en <code>.zip</code>, <code>.7z</code>, <code>.tar</code> o <code>.wim</code> para renombrar (<kbd>F2</kbd>), quitar (<kbd>Del</kbd>), cortar/copiar/pegar (<kbd>Ctrl</kbd>+<kbd>X</kbd>/<kbd>C</kbd>/<kbd>V</kbd>), añadir en subcarpetas (<kbd>Alt</kbd>+<kbd>A</kbd>) y activar columnas <strong>Tasa %</strong>, <strong>CRC</strong>, <strong>Método</strong> y <strong>Modo</strong>.</p></li>
+        <li><h3>Extract Smart dinámico</h3><p>Ignora basura del SO (<code>__MACOSX</code>, <code>.DS_Store</code>, <code>Thumbs.db</code>, <code>desktop.ini</code>): extrae directo con 1 elemento o 2 archivos sueltos y crea una subcarpeta limpia con 3+ elementos o 2 elementos que incluyan una carpeta.</p></li>
+        <li><h3>Auto-actualización con SHA-256</h3><p>Aviso clicable en la parte superior con progreso real <code>0% → 100%</code>, botón Cancelar, validación estricta contra <code>SHA256SUMS.txt</code>, reemplazo atómico y reinicio automático (AppImage, <code>~/.local/</code> y Windows).</p></li>
       </ol>
+    </section>
+
+    <section id="temas" aria-labelledby="temas-titulo">
+      <h2 id="temas-titulo">11 temas integrados + sincronización con el sistema</h2>
+      <p>Sigue automáticamente a Windows DWM / Linux XDG Desktop Portal o elige entre 11 temas integrados, incluyendo paletas accesibles <strong>Confort Protanopia</strong>. Haz clic en cualquier miniatura para ampliar.</p>
+      <div class="theme-grid">
+        <figure class="theme-card"><a href="assets/themes/dark.webp"><img src="assets/themes/dark.webp" width="920" height="594" loading="lazy" alt="Tema Dark de MithrilZip"><figcaption>Dark</figcaption></a></figure>
+        <figure class="theme-card"><a href="assets/themes/light.webp"><img src="assets/themes/light.webp" width="920" height="594" loading="lazy" alt="Tema Light de MithrilZip"><figcaption>Light</figcaption></a></figure>
+        <figure class="theme-card"><a href="assets/themes/liquid-glass-dark.webp"><img src="assets/themes/liquid-glass-dark.webp" width="920" height="594" loading="lazy" alt="Tema Liquid Glass Dark de MithrilZip"><figcaption>Liquid Glass Dark</figcaption></a></figure>
+        <figure class="theme-card"><a href="assets/themes/liquid-glass.webp"><img src="assets/themes/liquid-glass.webp" width="920" height="594" loading="lazy" alt="Tema Liquid Glass de MithrilZip"><figcaption>Liquid Glass</figcaption></a></figure>
+        <figure class="theme-card"><a href="assets/themes/dracula.webp"><img src="assets/themes/dracula.webp" width="920" height="594" loading="lazy" alt="Tema Dracula de MithrilZip"><figcaption>Dracula</figcaption></a></figure>
+        <figure class="theme-card"><a href="assets/themes/nord-frost.webp"><img src="assets/themes/nord-frost.webp" width="920" height="594" loading="lazy" alt="Tema Nord Frost de MithrilZip"><figcaption>Nord Frost</figcaption></a></figure>
+      </div>
+      <details class="theme-more">
+        <summary>Más temas integrados (5) — Catppuccin, Solarized y Confort Protanopia</summary>
+        <div class="theme-grid">
+          <figure class="theme-card"><a href="assets/themes/catppuccin-mocha.webp"><img src="assets/themes/catppuccin-mocha.webp" width="920" height="594" loading="lazy" alt="Tema Catppuccin Mocha de MithrilZip"><figcaption>Catppuccin Mocha</figcaption></a></figure>
+          <figure class="theme-card"><a href="assets/themes/solarized-dark.webp"><img src="assets/themes/solarized-dark.webp" width="920" height="594" loading="lazy" alt="Tema Solarized Dark de MithrilZip"><figcaption>Solarized Dark</figcaption></a></figure>
+          <figure class="theme-card"><a href="assets/themes/cyberpunk-protanopia.webp"><img src="assets/themes/cyberpunk-protanopia.webp" width="920" height="594" loading="lazy" alt="Tema Cyberpunk Confort Protanopia de MithrilZip"><figcaption>Cyberpunk (Confort Protanopia)</figcaption></a></figure>
+          <figure class="theme-card"><a href="assets/themes/arcane-protanopia.webp"><img src="assets/themes/arcane-protanopia.webp" width="920" height="594" loading="lazy" alt="Tema Arcane Confort Protanopia de MithrilZip"><figcaption>Arcane (Confort Protanopia)</figcaption></a></figure>
+          <figure class="theme-card"><a href="assets/themes/paul-tol-muted.webp"><img src="assets/themes/paul-tol-muted.webp" width="920" height="594" loading="lazy" alt="Tema Paul Tol Muted de MithrilZip"><figcaption>Paul Tol – Muted</figcaption></a></figure>
+        </div>
+      </details>
     </section>
 
     <section id="linux" aria-labelledby="linux-titulo">
       <h2 id="linux-titulo">Linux x64 — AppImage e instalador portátil</h2>
-      <p>Las compilaciones oficiales de Linux x64 incluyen el motor 7-Zip estático (<code>engine/7zz</code>), se compilan en Ubuntu 22.04 (<code>glibc &gt;= 2.35</code>, OpenSSL 3) e integran portapapeles Wayland/X11, tema del portal XDG, papelera FreeDesktop, detección SSD/NVMe, marcadores de KDE/GTK en Acceso rápido, 24 iconos MIME por formato y asociaciones <code>xdg-mime</code> sin <code>sudo</code>.</p>
+      <p>Las compilaciones oficiales de Linux x64 incluyen el motor 7-Zip estático (<code>engine/7zz</code>), se compilan en Ubuntu 22.04 (<code>glibc &gt;= 2.35</code>, OpenSSL 3) e integran portapapeles Wayland/X11, tema del portal XDG, papelera FreeDesktop, detección SSD/NVMe, marcadores KDE/GTK, iconos MIME por formato y asociaciones <code>xdg-mime</code> sin <code>sudo</code>.</p>
       <div class="cards-2">
         <div class="card">
           <h3>AppImage universal (<code>zstd</code> + auto-update atómico)</h3>
-          <p>Ejecútalo directamente con FUSE o <code>--appimage-extract-and-run</code>. Las asociaciones y menús de Dolphin conservan la ruta real del <code>.AppImage</code>, y los AppImage con permisos de escritura se actualizan de forma atómica tras validar SHA-256.</p>
+          <p>Ejecútalo directamente con FUSE o <code>--appimage-extract-and-run</code>. Los AppImage con escritura validan <code>SHA256SUMS.txt</code>, se actualizan de forma atómica y se reinician solos.</p>
           <pre><code>chmod +x MithrilZip-*-linux-x64.AppImage
 ./MithrilZip-*-linux-x64.AppImage</code></pre>
           <div class="actions">
@@ -61,7 +95,7 @@
         </div>
         <div class="card">
           <h3>Tarball portátil + <code>install.sh</code> (sin sudo)</h3>
-          <p>Instala en <code>~/.local</code> con iconos de aplicación, 24 iconos MIME (<code>RAR</code>, <code>ZIP</code>, <code>7Z</code>, <code>TGZ</code>, etc.) y menús de servicio de KDE Dolphin automáticos. Usa <code>--no-mime-icons</code> para conservar los iconos de tu tema o <code>./uninstall.sh</code> para desinstalar.</p>
+          <p>Instala en <code>~/.local</code> con iconos de aplicación, iconos MIME y menús de KDE Dolphin ordenados. Se actualiza sin <code>ETXTBSY</code> y se quita con <code>./uninstall.sh</code>.</p>
           <pre><code>tar -xzf MithrilZip-*-linux-x64.tar.gz
 cd MithrilZip-*-linux-x64
 ./install.sh</code></pre>
@@ -76,13 +110,13 @@ cd MithrilZip-*-linux-x64
       <div class="menu-layout">
         <div>
           <h2 id="menu-titulo">Integración con Explorador y KDE Dolphin</h2>
-          <p>Activa el submenú del Explorador en el instalador de Windows (en Windows 11, abre <strong>Mostrar más opciones</strong>) o deja que <code>./install.sh</code> instale automáticamente los menús de KDE Dolphin en Linux.</p>
-          <p>Las extracciones directas (<strong>Extraer aquí</strong>, <strong>Extraer aquí (inteligente)</strong>, <strong>Extraer en una carpeta</strong>) y compresiones rápidas (<strong>Comprimir a .zip</strong> / <strong>.7z</strong>) funcionan en modo silencioso con una tarjeta compacta de progreso que se cierra automáticamente al terminar.</p>
+          <p>Los menús contextuales ordenados colocan primero las extracciones frecuentes (<strong>Extraer aquí (inteligente)</strong>, <strong>Extraer aquí</strong>, <strong>Extraer en una carpeta</strong>, <strong>Extraer en…</strong>, <strong>Abrir archivo</strong>, <strong>Extraer en lote…</strong>), seguidas de <strong>Probar integridad</strong> + <strong>SHA-256</strong> y compresión rápida — con iconos dedicados.</p>
+          <p>Las extracciones directas y compresiones rápidas (<code>.zip</code> / <code>.7z</code>) funcionan en modo silencioso con una tarjeta compacta de progreso que se cierra automáticamente al terminar.</p>
         </div>
         <dl class="detail">
-          <dt>Extracción silenciosa</dt><dd>Progreso en vivo, tiempo estimado y botón Cancelar sin abrir la ventana principal.</dd>
-          <dt>Comprimir y lotes</dt><dd>Crea archivos ZIP/7z o abre los diálogos de compresión y extracción por lotes desde el menú contextual.</dd>
-          <dt>Vista rápida y edición interna</dt><dd>Pulsa <code>Space</code> o <code>Ctrl+P</code> para previsualizar texto, código, registros o imágenes sin extraer al disco, activa columnas técnicas (Tasa, CRC, Método, Modo) y comentarios del paquete, o haz clic derecho para renombrar, cortar, copiar, pegar, añadir en subcarpetas y abrir externamente.</dd>
+          <dt>Vista rápida e Inspector</dt><dd>Pulsa <kbd>Space</kbd> o <kbd>Ctrl</kbd>+<kbd>P</kbd> para previsualizar texto, código, registros o imágenes en memoria sin archivos temporales.</dd>
+          <dt>Multivolumen y seguridad</dt><dd>Abrir volúmenes secundarios (<code>.part2.rar</code>, <code>.7z.002</code>, <code>.z01</code>) redirige al volumen 1; protección contra Zip Slip, enlaces simbólicos y zip-bombs.</dd>
+          <dt>Cero telemetría y MIT</dt><dd>Compilado exclusivamente en GitHub Actions público con <code>SHA256SUMS.txt</code>; sin rastreo.</dd>
         </dl>
       </div>
     </section>
@@ -90,18 +124,20 @@ cd MithrilZip-*-linux-x64
     <section id="formatos" aria-labelledby="formatos-titulo">
       <h2 id="formatos-titulo">Formatos compatibles</h2>
       <dl class="formats">
-        <dt>Crear</dt><dd>ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ y WIM.</dd>
-        <dt>Abrir y extraer</dt><dd>RAR, ZIPX, 7z, TAR, GZIP, BZIP2, XZ, Zstandard, CAB, ISO, WIM, volúmenes <code>.001</code> y otros formatos de 7-Zip.</dd>
-        <dt>Cifrar</dt><dd>ZIP y 7z admiten contraseña. 7z también cifra los nombres de archivo.</dd>
+        <dt>Fast-Path en Rust puro</dt><dd><code>.zip</code> de un solo volumen, <code>.tar</code>, <code>.tar.gz</code> / <code>.tgz</code>, <code>.tar.zst</code> / <code>.tzst</code> y <code>.zst</code>.</dd>
+        <dt>Crear y Editar</dt><dd>Crea ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ y WIM (con cifrado/contraseña y volúmenes divididos). Edición interna en ZIP, 7z, TAR y WIM de un solo volumen.</dd>
+        <dt>Abrir y Extraer (respaldo 7-Zip)</dt><dd>RAR/RAR5, ZIPX, 7z, TAR.BZ2, TAR.XZ, GZIP, BZIP2, XZ, CAB, ISO, WIM, RPM, DEB, DMG, volúmenes divididos y otros formatos de 7-Zip.</dd>
       </dl>
     </section>
   </main>
 
   <footer class="wrap footer">
     <a href="https://github.com/RafaelSannn/MithrilZip/blob/main/docs/es.md">Guía en español</a>
+    <a href="https://github.com/RafaelSannn/MithrilZip/blob/main/docs/benchmarks.md">Benchmarks</a>
+    <a href="https://github.com/RafaelSannn/MithrilZip/blob/main/THIRD_PARTY_LICENSES.md">Licencias</a>
+    <a href="https://github.com/RafaelSannn/MithrilZip/blob/main/SECURITY.md">Seguridad</a>
+    <a href="https://github.com/RafaelSannn/MithrilZip/blob/main/CONTRIBUTING.md">Contribuir</a>
     <a href="https://github.com/RafaelSannn/MithrilZip/releases">Lanzamientos y checksums</a>
-    <a href="https://www.7-zip.org/">Motor 7-Zip</a>
-    <a href="https://github.com/M2Team/NanaZip">Referencia NanaZip</a>
     <a href="https://ko-fi.com/rafaelsannn">Apoyar en Ko-fi</a>
   </footer>
 </body>

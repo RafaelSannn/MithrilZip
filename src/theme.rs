@@ -31,7 +31,7 @@ impl SystemAppearance {
         }
         let queried = Self::query();
         if let Ok(mut guard) = SYSTEM_APPEARANCE.write() {
-            *guard = Some(queried);
+            return *guard.get_or_insert(queried);
         }
         queried
     }
@@ -562,6 +562,17 @@ pub(crate) struct Palette {
     pub link: Option<u32>,
 }
 
+fn order_themes<T>(
+    system: T,
+    overlay: impl IntoIterator<Item = T>,
+    builtins: impl IntoIterator<Item = T>,
+) -> Vec<T> {
+    let mut ordered = vec![system];
+    ordered.extend(overlay);
+    ordered.extend(builtins);
+    ordered
+}
+
 fn system_overlay_spec(is_dark: bool) -> Option<&'static OverlayThemeSpec> {
     let wanted = if is_dark {
         overlay::DEFAULT_DARK_THEME
@@ -590,15 +601,19 @@ impl Theme {
     pub fn all() -> Vec<Self> {
         #[cfg(mithrilzip_overlay_theme)]
         {
-            let mut themes = Self::BUILTIN.to_vec();
-            for idx in 0..overlay::THEMES.len() {
-                themes.push(Self::Overlay(idx));
-            }
-            themes
+            order_themes(
+                Self::System,
+                (0..overlay::THEMES.len()).map(Self::Overlay),
+                Self::BUILTIN.iter().copied().skip(1),
+            )
         }
         #[cfg(not(mithrilzip_overlay_theme))]
         {
-            Self::BUILTIN.to_vec()
+            order_themes(
+                Self::System,
+                std::iter::empty(),
+                Self::BUILTIN.iter().copied().skip(1),
+            )
         }
     }
 
@@ -1866,5 +1881,38 @@ BackgroundNormal=239,240,241
         assert_eq!(parse_gtk_polarity("'prefer-light'"), Some(false));
         assert_eq!(parse_gtk_polarity("'default'"), Some(false));
         assert_eq!(parse_gtk_polarity("Adwaita:dark"), Some(true));
+    }
+
+    #[test]
+    fn theme_order_places_overlay_themes_immediately_after_system() {
+        // Generic ordering helper: System -> overlay themes -> built-in themes.
+        assert_eq!(
+            order_themes(
+                "system",
+                ["overlay-dark", "overlay-light"],
+                ["light", "dark"]
+            ),
+            vec!["system", "overlay-dark", "overlay-light", "light", "dark"]
+        );
+        assert_eq!(
+            order_themes("system", std::iter::empty::<&str>(), ["light", "dark"]),
+            vec!["system", "light", "dark"]
+        );
+
+        let all = Theme::all();
+        assert_eq!(all.first().copied(), Some(Theme::System));
+        #[cfg(mithrilzip_overlay_theme)]
+        {
+            let overlay_count = overlay::THEMES.len();
+            assert!(overlay_count > 0);
+            for idx in 0..overlay_count {
+                assert_eq!(all[1 + idx], Theme::Overlay(idx));
+            }
+            assert_eq!(all[1 + overlay_count], Theme::Light);
+        }
+        #[cfg(not(mithrilzip_overlay_theme))]
+        {
+            assert_eq!(all[1], Theme::Light);
+        }
     }
 }

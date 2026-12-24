@@ -1,11 +1,15 @@
 #[cfg(windows)]
 use super::exec::ChildJob;
 use super::{
-    Archive, Engine, Error, Result, check,
+    Archive, Engine, Entry, Error, Result,
+    backend::{ArchiveBackend, BackendError, BackendKind, SevenZipBackend},
+    check,
     exec::{
         configure_child_process, extract_7z_error_summary, is_password_error, validate_password,
     },
     listing::stream,
+    native_tar::NativeTarBackend,
+    native_zip::NativeZipBackend,
 };
 #[cfg(not(windows))]
 use std::time::Duration;
@@ -62,6 +66,35 @@ impl Engine {
             return Err(Error::password());
         }
 
+        let payload =
+            match archive.backend {
+                BackendKind::NativeZip => NativeZipBackend::new()
+                    .preview_entry(archive, entry, password, max_bytes, cancel),
+                BackendKind::NativeTar => NativeTarBackend::new()
+                    .preview_entry(archive, entry, password, max_bytes, cancel),
+                BackendKind::SevenZip => SevenZipBackend::new(self)
+                    .preview_entry(archive, entry, password, max_bytes, cancel),
+            };
+        match payload {
+            Ok(p) => Ok(PreviewBytes {
+                data: p.data,
+                truncated: p.truncated,
+            }),
+            Err(BackendError::Fallback) => {
+                self.read_entry_bytes_7z(archive, entry, password, max_bytes, cancel)
+            }
+            Err(BackendError::Fatal(error)) => Err(error),
+        }
+    }
+
+    pub(super) fn read_entry_bytes_7z(
+        &self,
+        archive: &Archive,
+        entry: &Entry,
+        password: Option<&str>,
+        max_bytes: usize,
+        cancel: &AtomicBool,
+    ) -> Result<PreviewBytes> {
         let mut process = Command::new(&self.executable);
         process.args([
             "x",

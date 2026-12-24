@@ -1,126 +1,135 @@
-<p align="center"><img src="docs/media/mithrilzip.png" width="76" height="76" alt="MithrilZip icon"></p>
+<p align="center">
+  <img src="docs/media/mithrilzip.png" width="76" height="76" alt="MithrilZip logo">
+</p>
 
-# MithrilZip
+<h1 align="center">MithrilZip</h1>
 
-MithrilZip is a Rust archive manager for Windows and Linux. Open an archive, select the files you need, and paste them straight into File Explorer or your Linux file manager.
+<p align="center">
+  <strong>Native Rust archive manager with a lock-free Hybrid Engine, deep Windows &amp; Linux integration, and zero telemetry.</strong>
+</p>
 
-[Project website](https://rafaelsannn.github.io/MithrilZip/) · [User guide](docs/en.md) · [Português (Brasil)](docs/pt-br.md) · [Español](docs/es.md) · [Build and contribute](docs/dev.md) · [Support on Ko-fi](https://ko-fi.com/rafaelsannn)
+<p align="center">
+  <a href="https://github.com/RafaelSannn/MithrilZip/actions/workflows/ci.yml"><img src="https://github.com/RafaelSannn/MithrilZip/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/RafaelSannn/MithrilZip/releases/latest"><img src="https://img.shields.io/github/v/release/RafaelSannn/MithrilZip?label=release" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/built%20with-Rust-dea584.svg" alt="Built with Rust">
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-2ea44f.svg" alt="Windows and Linux">
+</p>
 
-## Download for Windows
+<p align="center">
+  <a href="#download">Download</a> ·
+  <a href="#hybrid-engine-benchmarks">Benchmarks</a> ·
+  <a href="#themes">Themes</a> ·
+  <a href="https://rafaelsannn.github.io/MithrilZip/">Website</a> ·
+  <a href="docs/en.md">User Guide</a> ·
+  <a href="docs/pt-br.md">Português (BR)</a> ·
+  <a href="docs/es.md">Español</a>
+</p>
 
-[Download MithrilZip for Windows x64](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe) · [Release notes and SHA-256 checksums](https://github.com/RafaelSannn/MithrilZip/releases)
+---
 
-Run Setup and open **MithrilZip** from Start. Setup installs for the current user, includes 7-Zip, and offers optional Explorer integration and a desktop shortcut. To remove the app, open **Settings → Apps → Installed apps**.
+Open an archive in milliseconds, preview files with `Space` without touching disk, edit inside `.zip`/`.7z`/`.tar`/`.wim` packages like a native file manager, or copy only the files you need (`Ctrl+C`) and paste straight into **Windows File Explorer**, **KDE Dolphin**, or any Linux file manager (`Ctrl+V`).
 
-The installed app checks GitHub for a newer stable release when it opens. After verifying the download's SHA-256 checksum, it closes and installs the update after 15 seconds of inactivity. It waits for file operations to finish and for any copied archive selection to leave the clipboard. Use **Updates → Check now** to check again or turn off **Close and update automatically**.
+## What's New in 0.9.0
 
-## Quick start
+- **Hybrid Engine (Pure-Rust Fast-Path + Invisible `7zz` Fallback):** Zero-`unsafe` Rust backends handle single-volume `.zip` (`rayon` + `flate2`/`zlib-rs` + `crc32fast`) and streaming `.tar` / `.tar.gz` / `.tgz` / `.tar.zst` / `.tzst` / `.zst` (`tar` + `zstd`) with millisecond Central Directory listing, lock-free parallel extraction, and zero-spawn Quick Preview — automatically falling back to bundled `7zz`/`7z` for `.7z`, `.rar`, `.iso`, encrypted ZIPs, exotic methods, split volumes, and in-archive writes.
+- **Direct In-Archive Manipulation:** Right-click inside an open archive (or use shortcuts) to **Preview** (`Space` / `Ctrl+P`), **Open externally / Open With…**, **Rename** (`F2`), **Remove** (`Del`), **Cut / Copy / Paste** (`Ctrl+X` / `Ctrl+C` / `Ctrl+V` — both internally and with Explorer/Dolphin), and **Add files or folders** (`Alt+A`) into the current subfolder. Toggle optional technical columns (**Rate %**, **CRC**, **Method**, **Mode**) and view a conditional collapsible **Comment** bar whenever an archive contains one. Read-only formats (`.rar`, `.iso`, multi-volume) keep actions visible but clearly disabled with tooltips.
+- **Organic Extract Smart:** Automatically inspects the archive root (ignoring `__MACOSX`, `.DS_Store`, `Thumbs.db`, and `desktop.ini`): extracts directly for `1` useful root item or `2` loose root files, and creates a clean wrapper folder (stripping composite stems like `.tar.gz`, `.tar.zst`, `.part1.rar`, `.7z.001`) for `3+` items or `2` items containing a folder.
+- **Transparent SHA-256 Auto-Update:** Lightweight GitHub Release check with a clickable top banner, live `0% → 100%` download progress modal with cancel, mandatory `SHA256SUMS.txt` verification before touching disk, atomic swap + automatic relaunch on Linux (`$APPIMAGE` and `~/.local/` anti-`ETXTBSY`) and Windows (`/RELAUNCH`), and safe read-only detection.
+- **Native OS Integration & Live Progress:** Ordered right-click menus in **Windows Explorer** and **KDE Dolphin** with dedicated action icons, custom archive format MIME icons, compact silent extraction/compression cards, real percentage progress across tasks, built-in **SHA-256** verification, and **zero telemetry**.
 
-1. Click **Open archive**, press `Ctrl+O`, or drag an archive into the window.
-2. Select the files or folders you need and press `Ctrl+C`. Wait for the status bar to confirm the copy.
-3. Keep MithrilZip open, navigate to the destination in File Explorer, and press `Ctrl+V`.
+## Hybrid Engine Benchmarks
 
-![MithrilZip in English with a file selected in a sample 7z archive](docs/media/app-en.jpg)
+Measured on CachyOS Linux (AMD Ryzen 7 5700X, 16 threads, `--release`, 1 warmup + 5 timed runs; median reported, end-to-end safety validation included). Full environment, methodology, and reproduction steps in [docs/benchmarks.md](docs/benchmarks.md).
 
-![MithrilZip built-in file browser in Liquid Glass Dark](docs/media/browser-en.jpg)
+| Scenario | MithrilZip Native | `7zz` | KDE `ark -b` | Speedup vs `7zz` | Speedup vs `ark` |
+| --- | --- | --- | --- | --- | --- |
+| **Cold listing** (10,000 files, `.zip`) | **8.8 ms** | 71.7 ms | N/A | **8.16×** | N/A |
+| **Small-file extract** (5,000 files, ~100 MiB `.zip`) | **44.8 ms** | 285.8 ms | 376.5 ms | **6.39×** | **8.41×** |
+| **Large extract `.zip`** (16 files, 256 MiB raw) | **32.7 ms** | 520.6 ms | 411.1 ms | **15.90×** | **12.56×** |
+| **Large extract `.tar.zst`** (16 files, 256 MiB raw) | **271.4 ms** | 242.8 ms | 337.8 ms | **0.89×** | **1.24×** |
+| **Quick Preview** (50 reads in 5,000-entry `.zip`) | **1.4 ms** | 175.6 ms | N/A | **122.43×** | N/A |
 
-MithrilZip starts extracting the selection when you paste. For longer extractions, a progress window shows the percentage and offers **Cancel**. File Explorer then writes the files to the destination and handles name conflicts. A selected folder keeps its internal structure.
+## Themes
 
-| Task | Where to find it |
-| --- | --- |
-| Browse an archive | Double-click a folder. Use the up arrow or `Alt+↑` to go up. Type into the filter above the list. |
-| Quick Preview & Inspector | Select a file inside an open archive and press `Space` or `Ctrl+P` (or click **Preview**) to inspect text, code, logs, images (`.png`, `.jpg`, `.bmp`, `.ico`), or contextual item/folder metadata without extracting to disk. Navigate with `↑` / `↓` and close with `Space` or `Esc`. |
-| Extract | Use the **Extract** dropdown (**Smart extract**, **Extract here**, **Extract to…**, **Extract selection** `Ctrl+E`). **Open folder** becomes available after extraction. |
-| Compress | Choose **Create archive** or press `Ctrl+N`. Select files, folders, a format, and a destination. |
-| Edit a ZIP, 7z, TAR, or WIM | Right-click inside an open archive (or use the toolbar/shortcuts) to **Rename** (`F2`), **Cut** (`Ctrl+X`), **Copy** (`Ctrl+C`), **Paste** (`Ctrl+V`, internal move/duplicate or paste from Explorer/Dolphin), **Add files/folder** (`Alt+A`) into the current subfolder, **Open in External App / Open With…**, or **Remove** (`Del`). Read-only formats (`.rar`, `.iso`, multi-volume) clearly disable write actions with tooltips. |
-| Technical columns & Comment | Click the **Columns** button or right-click the table header to toggle **Compressed**, **Rate %**, **CRC**, **Method**, and **Mode**. Archives with a header comment display a collapsible **Comment** bar at the bottom. |
-| CLI version & help | Run `mithrilzip --version` (`-V`) or `mithrilzip --help` (`-h`) without starting the GUI. |
-| Verify an archive | Choose **Test integrity** in the app or the Explorer submenu. Use **SHA-256** in Explorer to calculate a checksum. |
-| Change language | Choose English, Brazilian Portuguese, or Spanish in the top bar. |
-| Change appearance | Open **Settings → Theme** for Solarized Dark, the two Liquid Glass themes, Cyberpunk, Arcane, and Paul Tol – Muted (Protanopia Comfort). |
-| Default formats | Open **Settings → Default formats** to manage per-user file associations on Windows (`HKCU` / `UserChoice`) and Linux (`xdg-mime` / `mimeapps.list` + optional KDE Dolphin service menus). |
-| See credits | Open **About** in the top bar. |
+MithrilZip ships with **11 built-in themes** (plus **System** auto-follow via Windows DWM / Linux XDG Desktop Portal), including accessibility-tested **Protanopia Comfort** palettes. Click any preview to inspect full size.
 
-## File Explorer integration
+<table>
+  <tr>
+    <td align="center"><a href="docs/assets/themes/dark.webp"><img src="docs/assets/themes/dark.webp" width="240" alt="Dark theme"></a><br><sub><b>Dark</b></sub></td>
+    <td align="center"><a href="docs/assets/themes/light.webp"><img src="docs/assets/themes/light.webp" width="240" alt="Light theme"></a><br><sub><b>Light</b></sub></td>
+    <td align="center"><a href="docs/assets/themes/liquid-glass-dark.webp"><img src="docs/assets/themes/liquid-glass-dark.webp" width="240" alt="Liquid Glass Dark theme"></a><br><sub><b>Liquid Glass Dark</b></sub></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/assets/themes/liquid-glass.webp"><img src="docs/assets/themes/liquid-glass.webp" width="240" alt="Liquid Glass theme"></a><br><sub><b>Liquid Glass</b></sub></td>
+    <td align="center"><a href="docs/assets/themes/dracula.webp"><img src="docs/assets/themes/dracula.webp" width="240" alt="Dracula theme"></a><br><sub><b>Dracula</b></sub></td>
+    <td align="center"><a href="docs/assets/themes/nord-frost.webp"><img src="docs/assets/themes/nord-frost.webp" width="240" alt="Nord Frost theme"></a><br><sub><b>Nord Frost</b></sub></td>
+  </tr>
+</table>
 
-Select **Add the MithrilZip submenu to Explorer** in Setup. On Windows 11, right-click an archive and choose **Show more options** or press `Shift+F10`. The submenu provides **Open archive**, **Test integrity**, **SHA-256**, and extraction commands. **Extract here (smart)** extracts a single top-level item directly and creates a named folder for an archive with several top-level items.
+<details>
+<summary>More built-in themes (5) — Catppuccin, Solarized &amp; Protanopia Comfort</summary>
+<br>
+<table>
+  <tr>
+    <td align="center"><a href="docs/assets/themes/catppuccin-mocha.webp"><img src="docs/assets/themes/catppuccin-mocha.webp" width="240" alt="Catppuccin Mocha theme"></a><br><sub><b>Catppuccin Mocha</b></sub></td>
+    <td align="center"><a href="docs/assets/themes/solarized-dark.webp"><img src="docs/assets/themes/solarized-dark.webp" width="240" alt="Solarized Dark theme"></a><br><sub><b>Solarized Dark</b></sub></td>
+    <td align="center"><a href="docs/assets/themes/cyberpunk-protanopia.webp"><img src="docs/assets/themes/cyberpunk-protanopia.webp" width="240" alt="Cyberpunk Protanopia Comfort theme"></a><br><sub><b>Cyberpunk (Protanopia Comfort)</b></sub></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="docs/assets/themes/arcane-protanopia.webp"><img src="docs/assets/themes/arcane-protanopia.webp" width="240" alt="Arcane Protanopia Comfort theme"></a><br><sub><b>Arcane (Protanopia Comfort)</b></sub></td>
+    <td align="center"><a href="docs/assets/themes/paul-tol-muted.webp"><img src="docs/assets/themes/paul-tol-muted.webp" width="240" alt="Paul Tol Muted theme"></a><br><sub><b>Paul Tol – Muted</b></sub></td>
+    <td></td>
+  </tr>
+</table>
+</details>
 
-**Compress with MithrilZip…** appears separately for files and folders. **Open with** lets you open supported files or choose MithrilZip as the default for a format. Explorer uses MithrilZip file-type icons when it uses its association. [Windows file associations](https://learn.microsoft.com/en-us/windows/win32/shell/fa-file-types)
+## Download
 
-![MithrilZip Default formats and file associations dialog](docs/media/associations-en.jpg)
+All official builds are compiled exclusively by GitHub Actions and published with a unified `SHA256SUMS.txt` on [GitHub Releases](https://github.com/RafaelSannn/MithrilZip/releases).
 
-## Batch extraction and advanced options in 0.4.0
+### Windows (x64)
 
-- Drag several archives into MithrilZip or click **Batch extract**. Choose the destination once. Each archive goes into a separate folder, with numbered names for collisions. The queue continues after individual failures and reports the result of each archive.
-- In Explorer, select several archive files and use **Show more options → Send to → MithrilZip - Batch extract**. The same menu offers quick ZIP and 7z creation for selected files and folders.
-- In **Create archive → Advanced options**, reuse compression settings, choose solid mode for 7z, split ZIP or 7z into volumes, and test a new archive before publishing it to the destination. Split volumes are kept together in a `.volumes` folder. Open the `.001` file first.
-- In the **SHA-256** dialog, paste an expected digest or open a checksum file to verify the archive.
+- **[Download MithrilZip-Setup-win-x64.exe](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe)** · [Release notes &amp; SHA256SUMS.txt](https://github.com/RafaelSannn/MithrilZip/releases)
+- Installs per-user (no admin required), bundles 7-Zip, registers optional Explorer context menus + custom format icons, and supports interactive SHA-256 auto-updates with automatic relaunch. Uninstall anytime via **Settings → Apps → Installed apps**.
 
-![MithrilZip showing a completed batch with a sample ZIP and 7z](docs/media/batch-en.jpg)
+### Linux (x64)
 
-## Formats and passwords
+Built on Ubuntu 22.04 (`glibc >= 2.35`, OpenSSL 3) with static `engine/7zz` bundled, Wayland/X11 clipboard (`wl-copy` / `xclip` / `xsel`), FreeDesktop Trash, XDG Portal theme/accent sync, KDE Dolphin (`user-places.xbel`) &amp; GTK bookmarks, custom MIME icons, per-user `xdg-mime` associations (no `sudo`), and ordered KDE Dolphin service menus.
 
-- **Create:** ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, and WIM.
-- **Open, test, and extract:** ZIP/ZIPX, 7z, RAR/RAR5, TAR and compressed TAR variants, GZIP, BZIP2, XZ, Zstandard, CAB, ISO, WIM, and other formats supported by 7-Zip. Keep all parts of a split archive together and open the first volume.
-- **Encrypt:** ZIP and 7z support password protection. 7z also supports encrypted file names. Use printable ASCII for passwords when creating a ZIP.
-- **Extraction and conflicts:** The app checks the output in a temporary directory and refuses links and other special entries. Choose a new extraction destination if a conflict is reported. [7-Zip formats](https://www.7-zip.org/)
-
-## Languages and Linux
-
-Setup offers English, Brazilian Portuguese, and Spanish. Starting with 0.3.4, the app can follow the **System language** or use the language selected in its top bar. Both the Windows installer and the Linux `install.sh` package include custom icons for each supported archive format family. [Build and development guide](docs/dev.md)
-
-![Preview of the RAR, ZIP, 7Z, TAR, ISO, CAB, and VHDX file icons](docs/media/format-icons-preview.png)
-
-## Download for Linux (x64)
-
-Official Linux x64 builds bundle the static 7-Zip engine (`engine/7zz`), are built on Ubuntu 22.04 (`glibc >= 2.35`, `OpenSSL 3`), and support Wayland/X11 clipboard copy-paste (`wl-copy` / `xclip` / `xsel`), FreeDesktop Trash, XDG Portal theme and accent detection, SSD/NVMe detection, Quick Access pinned folders from KDE Dolphin (`user-places.xbel`) and GTK (`bookmarks`), custom archive format MIME icons, per-user file associations (`xdg-mime`, no `sudo` required), and KDE Dolphin context-menu integration. Download from [GitHub Releases](https://github.com/RafaelSannn/MithrilZip/releases) and verify against `SHA256SUMS.txt`:
-
-- **AppImage (universal, `zstd`-compressed, atomic auto-update):**
+- **Universal AppImage (`zstd`-compressed, atomic SHA-256 auto-update):**
   ```bash
   chmod +x MithrilZip-*-linux-x64.AppImage
   ./MithrilZip-*-linux-x64.AppImage
   ```
-  When run from a writable `.AppImage`, the optional built-in updater verifies SHA-256 checksums, writes to a temporary file in the same directory, swaps the AppImage atomically, and offers **Restart now**. Non-AppImage or read-only installs fall back cleanly to a release-page notice.
-- **Portable tarball + per-user install (no `sudo`):**
+- **Portable tarball + per-user installer (no `sudo`):**
   ```bash
   tar -xzf MithrilZip-*-linux-x64.tar.gz
   cd MithrilZip-*-linux-x64
-  ./install.sh          # installs app + format icons, and auto-installs KDE Dolphin menus when KDE/Dolphin is detected
-                        # flags: --dolphin (force Dolphin menus), --no-mime-icons (keep system theme archive icons)
+  ./install.sh     # installs app, format icons, and auto-configures KDE Dolphin menus
+                   # flags: --dolphin | --no-mime-icons  ·  remove cleanly with ./uninstall.sh
   ```
-  Run `./uninstall.sh` from the extracted folder to remove MithrilZip, its icons, MIME overrides, and Dolphin menus from `~/.local` without deleting your preferences.
 
-[Linux build and integration instructions](docs/dev.md#linux-and-dolphin)
+## Supported Formats & Quick Reference
 
-## Code signing policy
+- **Pure-Rust Fast-Path:** Single-volume `.zip`, `.tar`, `.tar.gz`/`.tgz`, `.tar.zst`/`.tzst`, `.zst`.
+- **Open, Test &amp; Extract (`7zz` fallback):** `.7z`, `.rar`/`.rar5`, `.zipx`, `.tar.bz2`, `.tar.xz`, `.gz`, `.bz2`, `.xz`, `.cab`, `.iso`, `.wim`, `.rpm`, `.deb`, `.dmg`, and split multi-volume archives (`.part1.rar`, `.001`, `.r00`, `.z01` — opening any secondary volume automatically resolves volume 1 when present).
+- **Create &amp; Edit:** Create `.zip`, `.7z`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.wim` (with AES/password encryption for ZIP &amp; 7z, solid mode, and split volumes). Direct in-archive edit supported for single-volume `.zip`, `.7z`, `.tar`, and `.wim`.
+- **CLI &amp; Automation:** `mithrilzip --version`, `mithrilzip --help`, and unattended `--batch-cli --dest <dir> -- <archives...>` (see [docs/en.md](docs/en.md) and [docs/dev.md](docs/dev.md)).
 
-Official Windows releases are built exclusively from this public repository through GitHub Actions (`.github/workflows/release.yml`), without manually uploaded local binaries.
+## Security, Code Signing Policy & Licenses
 
-- **Signing status:** Applying for free open-source code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). Current `0.6.x` releases are not yet Authenticode-signed; once approved, signing will run directly inside the GitHub Actions release workflow and strict publisher-subject verification in the updater is scheduled for activation in `0.8.0`.
-- **Roles:** Repository owner (`RafaelSannn`) acts as Committer, Reviewer, and Approver for official releases.
-- **Privacy policy:** MithrilZip does not collect telemetry, analytics, or personal data, and does not transfer user files over the network. The only network activity is the optional built-in updater, which queries the official GitHub Releases API over HTTPS to check for newer stable versions and verifies downloaded installers via SHA-256 before installation.
+- **Code signing policy:** Official releases are built solely in public GitHub Actions (`.github/workflows/release.yml`), with repository owner `RafaelSannn` acting as Committer, Reviewer, and Approver. Applying for free open-source code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). Until Authenticode signing is active, Windows SmartScreen may prompt on new releases — verify your download against `SHA256SUMS.txt`:
+  ```powershell
+  Get-FileHash .\MithrilZip-Setup-win-x64.exe -Algorithm SHA256
+  ```
+- **Privacy policy:** Zero telemetry, zero analytics, zero background data collection. Network access is limited strictly to optional HTTPS update checks against the official GitHub Releases API, and binaries are never downloaded until requested.
+- **Governance &amp; Licenses:**
+  - Source code: [MIT License](LICENSE)
+  - Third-party engines, Rust crates, icons &amp; palettes (including 7-Zip GNU LGPL v2.1+ / unRAR notice): [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
+  - Vulnerability reporting &amp; extraction safety guarantees: [SECURITY.md](SECURITY.md)
+  - Contribution guidelines &amp; validation checklist: [CONTRIBUTING.md](CONTRIBUTING.md)
 
-See [SECURITY.md](SECURITY.md) for vulnerability reporting and build integrity details. MithrilZip source code is licensed under the [MIT License](LICENSE); third-party components bundled in official packages keep their respective upstream licenses listed below.
+## Support
 
-## Credits
-
-RafaelSannn maintains MithrilZip as an independent project. The Rust interface and file-type artwork were developed for this app. [Maintainer profile](https://github.com/RafaelSannn)
-
-### Engine & Framework
-
-- **7-Zip by Igor Pavlov.** MithrilZip runs 7-Zip as a separate process. The installer ships the official binaries, corresponding source archive `engine/7z2606-src.7z`, and the notices `engine/License.txt` and `engine/copying.txt` (GNU LGPL, BSD components, and Alexander Roshal’s unRAR restriction). [7-Zip license](https://www.7-zip.org/license.txt) · [7-Zip 26.06 source](https://github.com/ip7z/7zip/releases/tag/26.06)
-- **NanaZip by M2-Team and contributors** (MIT). Reference for Explorer workflows such as smart extraction. [NanaZip repository](https://github.com/M2Team/NanaZip) · [NanaZip license](https://github.com/M2Team/NanaZip/blob/main/License.md)
-- **egui & eframe by Emil Ernerfeldt** (MIT / Apache-2.0). Immediate-mode Rust GUI framework powering the desktop interface. [egui repository](https://github.com/emilk/egui)
-
-### Icons
-
-- **Phosphor Icons** (MIT) integrated via **egui-phosphor** (MIT / Apache-2.0). [Phosphor Icons](https://github.com/phosphor-icons/core) · [egui-phosphor](https://github.com/amPerl/egui-phosphor)
-
-### Palettes & Themes
-
-- **Dracula:** Zeno Rocha & Dracula Theme contributors (MIT). [draculatheme.com](https://draculatheme.com)
-- **Nord (Nord Frost):** Sven Greb / Arctic Ice Studio (MIT). [nordtheme.com](https://www.nordtheme.com)
-- **Catppuccin (Catppuccin Mocha):** Catppuccin community (MIT). [catppuccin.com](https://catppuccin.com)
-- **Solarized (Solarized Dark):** Ethan Schoonover (MIT). [ethanschoonover.com/solarized](https://ethanschoonover.com/solarized/)
-- **Paul Tol – Muted:** Paul Tol (SRON) — colorblind-safe qualitative palettes. [sronpersonalpages.nl/~pault](https://sronpersonalpages.nl/~pault/)
-- **Project originals & accessibility-adapted palettes:** *Liquid Glass* (light mint-emerald crystal glass), *Liquid Glass Dark* (deep emerald dark glass), *Cyberpunk (Protanopia Comfort)*, and *Arcane (Protanopia Comfort)* were created/adapted specifically for MithrilZip.
+MithrilZip is free, open-source, and maintained independently. If it saves you time every day, you can support ongoing development on [Ko-fi](https://ko-fi.com/rafaelsannn).

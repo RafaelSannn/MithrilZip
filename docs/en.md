@@ -1,10 +1,10 @@
 # Using MithrilZip
 
-[English README](../README.md) · [Português (Brasil)](pt-br.md) · [Español](es.md) · [Developer guide](dev.md)
+[English README](../README.md) · [Português (Brasil)](pt-br.md) · [Español](es.md) · [Benchmarks](benchmarks.md) · [Developer guide](dev.md)
 
 ## Install and open an archive
 
-On Windows, download and run the Windows x64 Setup, then open **MithrilZip** from Start (select the Explorer submenu during Setup for right-click integration). On Linux x64, run the universal `zstd`-compressed **AppImage** directly (with SHA-256-verified atomic self-update when writable) or extract the portable tarball and run `./install.sh` (per-user, no `sudo`, with custom archive format icons and automatic KDE Dolphin menu setup). Double-click a folder inside an archive to browse it. Press `Alt+↑` or use the up arrow to return to the parent folder. [Download for Windows](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe) · [All releases (Windows & Linux)](https://github.com/RafaelSannn/MithrilZip/releases)
+On Windows, download and run the Windows x64 Setup, then open **MithrilZip** from Start (select the Explorer submenu during Setup for right-click integration). On Linux x64, run the universal `zstd`-compressed **AppImage** directly or extract the portable tarball and run `./install.sh` (per-user, no `sudo`, with custom archive format icons and automatic KDE Dolphin menu setup). Double-click a folder inside an archive to browse it, or press `Alt+↑` to go up. [Download for Windows](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe) · [All releases &amp; SHA256SUMS.txt](https://github.com/RafaelSannn/MithrilZip/releases)
 
 ### Keyboard shortcuts
 
@@ -19,56 +19,65 @@ On Windows, download and run the Windows x64 Setup, then open **MithrilZip** fro
 | `Ctrl+E` | Extract the selection to a folder you choose (also available from the **Extract** toolbar dropdown and right-click submenu). |
 | `F2` | Rename the selected file or folder directly inside an editable archive. |
 | `Alt+A` | Add files directly into the currently open subfolder inside an editable archive. |
-| `Space` / `Ctrl+P` | Toggle the **Quick Preview** side panel for the selected archive entry (text, code, logs, `.png`/`.jpg`/`.bmp`/`.ico` images, or contextual metadata without writing temp files). |
+| `Space` / `Ctrl+P` | Toggle the **Quick Preview** side panel for the selected entry (text, code, logs, `.png`/`.jpg`/`.bmp`/`.ico` images, or contextual metadata without writing temp files). |
 | `↑` / `↓` | Move selection across entries (live-updates Quick Preview with debounce). |
 | `Esc` | Close the Quick Preview panel (or cancel an active task). |
 | `Alt+↑` | Browse to the parent folder in the archive. |
 | `Delete` | Remove selected entries from an editable archive after confirmation. |
 
-Right-click any entry (or empty area) inside an open archive for the full context menu (**Preview**, **Open in External Application**, **Open With…**, **Rename…**, **Remove from Archive**, **Extract**, **Cut / Copy / Paste**, **Add Files / Folder…**). Read-only formats (`.rar`, `.iso`, `.cab`, `.rpm`, `.deb`, `.dmg`, compressed `.tar.*`, and multi-volume archives) keep write actions visible but disabled with an explanatory tooltip. Click the **Columns** button (or right-click the table header) to toggle optional technical columns (**Compressed**, **Rate %**, **CRC**, **Method**, **Mode**). Archives that contain a header comment automatically show a collapsible **Comment** panel at the bottom. Run `mithrilzip --version` (`-V`) or `mithrilzip --help` (`-h`) from the command line without launching the GUI.
+Right-click any entry (or empty area) inside an open archive for the full context menu (**Preview**, **Open in External Application**, **Open With…**, **Rename…**, **Remove from Archive**, **Extract**, **Cut / Copy / Paste**, **Add Files / Folder…**). Read-only formats (`.rar`, `.iso`, `.cab`, `.rpm`, `.deb`, `.dmg`, compressed `.tar.*`, and multi-volume archives) keep write actions visible but disabled with an explanatory tooltip. Click the **Columns** button (or right-click the table header) to toggle optional technical columns (**Compressed**, **Rate %**, **CRC**, **Method**, **Mode**). Archives with a header comment display a collapsible **Comment** panel at the bottom.
 
-## Customize MithrilZip
-
-Open **Settings → Theme** to follow the operating system or select Light, Dark, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Cyberpunk (Protanopia Comfort), Arcane (Protanopia Comfort), Paul Tol – Muted (Protanopia Comfort), Liquid Glass, or Liquid Glass Dark. The Protanopia Comfort themes pair high-contrast colorblind-safe accents with text and icons to distinguish states. Liquid Glass is a light frosted mint-emerald glass theme, and Liquid Glass Dark is its deep emerald dark counterpart. Both use Windows Acrylic on compatible systems and an opaque gradient when blur is unavailable or Windows high contrast is active.
-
-**Settings → Default formats** lets you check any supported extensions (`.zip`, `.rar`, `.7z`, `.tar`, `.gz`, `.xz`, `.zst`, `.iso`, `.cab`, `.wim`, and more) with **Most used**, **Select all**, and **Deselect all**, without admin rights. On Windows it registers per-user HKCU entries, inspects real default statuses (`Default` / `Registered`), and opens Windows **Default apps** when `UserChoice` confirmation is required. On Linux it applies per-user `xdg-mime` / `mimeapps.list` defaults and lets you install or update the KDE Dolphin service menus.
-
-The built-in file browser's **Quick access** sidebar automatically loads your OS standard folders and pinned places—Windows Quick Access pins on Windows, and KDE Dolphin (`user-places.xbel`) and GTK (`bookmarks`) pinned folders on Linux.
-
-**Settings → Performance** offers **Automatic**, **Game / background**, and **Turbo**. The menu shows current system CPU use, the logical processor count, and available RAM. In Game mode, new archive tasks use fewer threads and lower process priority. Turbo can request more threads for supported compression methods while resources are available.
+The right-side inspector displays which engine opened the archive: **Native Rust** for the zero-`unsafe` pure-Rust parallel `.zip` (`rayon` + `zlib-rs`) and single-pass `.tar`/`.tar.gz`/`.tar.zst`/`.zst` fast-path (up to **15.90×** faster large `.zip` extraction and **122.43×** faster Quick Preview vs `7zz`), or **7-Zip** for `.7z`, `.rar`, `.iso`, multi-volume, encrypted, or exotic-method archives. See [benchmarks](benchmarks.md). Run `mithrilzip --version` (`-V`) or `mithrilzip --help` (`-h`) without starting the GUI.
 
 ## Choose an extraction mode
 
-- **Extract to…** asks for a destination folder.
-- **Extract here** extracts next to the archive.
-- **Extract here (smart)** writes directly beside the archive when it has one top-level item. It creates a named folder when there are several.
-- **Extract to a folder** creates a folder based on the archive name.
-- Use **Test integrity** if you only want to verify the archive or its password.
+- **Extract here (smart):** Inspects the archive root while ignoring OS metadata junk (`__MACOSX`, `.DS_Store`, `Thumbs.db`, `desktop.ini`). Extracts directly when there is `1` useful root item or `2` loose root files, and creates a named wrapper folder (stripping composite stems like `.tar.gz`, `.tar.zst`, `.part1.rar`, `.7z.001`) when there are `3+` items or `2` items containing a folder.
+- **Extract here:** Extracts next to the archive.
+- **Extract to a folder:** Always creates a folder based on the archive name.
+- **Extract to…:** Prompts for a destination folder.
+- **Test integrity:** Verifies the archive or its password without writing output files.
 
-## Extract several archives
+One-click right-click extractions and quick compressions run silently in a compact progress card with live percentage (`0% → 100%`) and ETA without opening the full main window, prompting inline only on password or conflict.
 
-Drag archives into the app or click **Batch extract** and choose an existing destination. Automatic and Turbo can extract two archives concurrently on Windows and Linux when both sources and the destination are on fast storage (SSD/NVMe) and CPU, RAM, and output space allow it. Each archive has separate temporary storage and validation before publishing. **Skip archive** continues the queue when a password is unavailable.
+## Interactive Auto-Update (Zero Telemetry)
 
-To start the same queue from a script, pass paths after `--`. Omit `--dest` to show the destination picker. Use `--profile auto`, `--profile background`, or `--profile turbo` to override the saved preference for that run. With `--threads`, the queue runs sequentially and treats the value as a per-archive thread ceiling. The report shows elapsed time per item.
+When enabled, MithrilZip checks the official GitHub Releases API over HTTPS for a newer stable release without downloading anything upfront. When an update is available, a discrete top banner appears with **Update now**:
 
-```powershell
-MithrilZip.exe --extract-batch --dest 'D:\Extracted' --threads 4 -- 'D:\Parts\Photos.zip' 'D:\Parts\Notes.7z'
+1. Clicking **Update now** opens a progress modal showing real download percentage (`0% → 100%`, MB transferred) and **Cancel**.
+2. Updates are blocked while an archive task is active.
+3. The downloaded artifact is strictly verified against the release's `SHA256SUMS.txt` before touching disk.
+4. Once verified, MithrilZip applies the update safely and relaunches automatically:
+   - **Linux AppImage:** writes a temporary file in the same directory as `$APPIMAGE`, runs `sync_all()` + `chmod 0755`, swaps atomically via `rename`, and relaunches `$APPIMAGE`.
+   - **Linux `~/.local/` tarball:** extracts to staging with path-traversal guards, atomically swaps binaries to avoid `ETXTBSY`, and relaunches `~/.local/bin/mithrilzip`.
+   - **Windows Setup:** runs the installer silently with `/RELAUNCH` so MithrilZip reopens automatically once updated.
+   - Read-only system installs (e.g. `/usr/bin`) are detected before download and cleanly offer the release page instead.
+
+## Customize MithrilZip
+
+- **Settings → Theme:** Follow **System** or choose from 11 built-in themes (Dark, Light, Liquid Glass Dark, Liquid Glass, Dracula, Nord Frost, Catppuccin Mocha, Solarized Dark, Cyberpunk Protanopia Comfort, Arcane Protanopia Comfort, Paul Tol – Muted). See the [theme gallery](../README.md#themes).
+- **Settings → Default formats:** Manage per-user file associations without admin rights (`HKCU` / `UserChoice` on Windows, `xdg-mime` / `mimeapps.list` + optional KDE Dolphin service menus on Linux).
+- **Quick access sidebar:** Automatically loads OS folders and pinned places (Windows Quick Access, KDE Dolphin `user-places.xbel`, and GTK `bookmarks`).
+- **Settings → Performance:** Choose **Automatic**, **Game / background**, or **Turbo** with live CPU/RAM readouts.
+
+## Batch extraction & CLI
+
+Drag several archives into MithrilZip or click **Batch extract**. Automatic and Turbo profiles can extract two archives concurrently when storage (SSD/NVMe), CPU, RAM, and free space allow.
+
+For unattended automation:
+
+```bash
+mithrilzip --batch-cli --dest /path/to/output -- archive1.zip archive2.7z
 ```
 
-Use **Send to → MithrilZip - Compress to ZIP** or **Compress to 7z** in File Explorer for one-click compression using the selected files. For a split archive, keep its volumes together and open `.001`.
-
-For unattended jobs, run `--batch-cli` with an explicit destination. The command exits with `0` on success, `1` if an archive failed, or `2` if the queue was canceled. Password-protected archives that require input can be retried in the app. The output reports time spent listing, extracting and validating, and publishing each archive in milliseconds.
+Exits with `0` on success, `1` if an archive failed, or `2` if canceled.
 
 ## Troubleshoot
 
-- **The Explorer submenu is missing.** Open **Show more options** on Windows 11. Run Setup again with the Explorer integration selected if the submenu is absent there.
-- **A split archive will not open.** Keep the volumes together and start with the first volume. Use **Test integrity** to check for damaged or missing data.
-- **An archive icon is generic.** Check the default app for that extension in **Settings → Apps → Default apps**. Explorer uses the icon from the selected association.
-- **The update has not taken effect.** Use **Updates → Check now**. When the app shows **Update ready**, close any open dialogs, finish active file operations and clear any copied MithrilZip selection by copying something else. The app closes after 15 seconds of inactivity to install the update. You can also close the app manually to install it right away.
-- **You need to remove the app.** Open **Settings → Apps → Installed apps** and choose **Uninstall** for MithrilZip.
+- **The Explorer submenu is missing:** Open **Show more options** (`Shift+F10`) on Windows 11, or re-run Setup with Explorer integration enabled.
+- **Opening a secondary split volume (`.part2.rar`, `.7z.002`, `.r00`, `.z01`):** Keep all parts in the same folder; MithrilZip automatically redirects to volume 1 when present or reports the exact missing volume name.
+- **Generic archive icon:** Re-confirm MithrilZip in **Settings → Default formats** (or OS Default Apps).
+- **Uninstall:** On Windows use **Settings → Apps → Installed apps**; on Linux run `./uninstall.sh` from the tarball folder.
 
-## Credits
+## Governance & Licenses
 
-- **Engine & Framework:** [7-Zip](https://www.7-zip.org/license.txt) by Igor Pavlov (GNU LGPL / BSD / unRAR), [NanaZip](https://github.com/M2Team/NanaZip) by M2-Team and contributors (MIT, Explorer workflow reference), and [egui / eframe](https://github.com/emilk/egui) by Emil Ernerfeldt (MIT / Apache-2.0).
-- **Icons:** [Phosphor Icons](https://github.com/phosphor-icons/core) (MIT) via [egui-phosphor](https://github.com/amPerl/egui-phosphor) (MIT / Apache-2.0).
-- **Palettes & Themes:** [Dracula](https://draculatheme.com) (Zeno Rocha & contributors, MIT), [Nord / Nord Frost](https://www.nordtheme.com) (Sven Greb / Arctic Ice Studio, MIT), [Catppuccin Mocha](https://catppuccin.com) (Catppuccin community, MIT), [Solarized Dark](https://ethanschoonover.com/solarized/) (Ethan Schoonover, MIT), and [Paul Tol – Muted](https://sronpersonalpages.nl/~pault/) (Paul Tol, SRON). *Liquid Glass*, *Liquid Glass Dark*, *Cyberpunk (Protanopia Comfort)*, and *Arcane (Protanopia Comfort)* are MithrilZip original/accessibility-adapted palettes.
+- [MIT License](../LICENSE) · [Third-Party Licenses &amp; Notices](../THIRD_PARTY_LICENSES.md) · [Security Policy](../SECURITY.md) · [Contributing](../CONTRIBUTING.md)

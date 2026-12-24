@@ -26,12 +26,18 @@ impl Engine {
         let progress = self
             .extract_progress
             .as_deref()
-            .filter(|_| matches!(command, "x" | "a"));
+            .filter(|_| matches!(command, "x" | "a" | "t" | "h" | "d" | "rn" | "l"));
+        #[cfg(target_os = "linux")]
+        let fd_progress_target = if command == "l" && progress.is_some() {
+            find_listing_target(args)
+        } else {
+            None
+        };
         let mut process = Command::new(&self.executable);
         process
             .arg(command)
             .args(["-sccUTF-8", "-scsUTF-8", "-bb0"])
-            .arg(if progress.is_some() { "-bsp1" } else { "-bsp0" })
+            .arg(if progress.is_some() { "-bsp2" } else { "-bsp0" })
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -57,13 +63,13 @@ impl Engine {
 
         let (status, stdout, stderr) = thread::scope(|scope| -> io::Result<_> {
             let output = scope.spawn(move || {
-                if let Some(percent) = progress {
-                    return read_extract_progress(out, percent);
-                }
                 let mut data = Vec::new();
                 out.read_to_end(&mut data).map(|_| data)
             });
             let errors = scope.spawn(move || {
+                if let Some(percent) = progress {
+                    return read_extract_progress(err, percent);
+                }
                 let mut data = Vec::new();
                 err.read_to_end(&mut data).map(|_| data)
             });
@@ -74,6 +80,8 @@ impl Engine {
             }
             #[cfg(windows)]
             let mut priority_checked = std::time::Instant::now();
+            #[cfg(target_os = "linux")]
+            let mut fd_checked = std::time::Instant::now();
             let status = loop {
                 if cancel.load(Ordering::Relaxed) {
                     let _ = child.kill();
@@ -81,6 +89,18 @@ impl Engine {
                 }
                 if let Some(status) = child.try_wait()? {
                     break status;
+                }
+                #[cfg(target_os = "linux")]
+                if let Some((ref target_path, file_size)) = fd_progress_target
+                    && let Some(percent) = progress
+                    && fd_checked.elapsed() >= Duration::from_millis(80)
+                {
+                    fd_checked = std::time::Instant::now();
+                    if let Some(pct) =
+                        sample_linux_child_fd_percent(child.id(), target_path, file_size)
+                    {
+                        update_progress_monotonic(percent, pct);
+                    }
                 }
                 #[cfg(windows)]
                 if priority_checked.elapsed() >= Duration::from_millis(750)
@@ -126,6 +146,9 @@ impl Engine {
         check(cancel)?;
         let stdout = String::from_utf8_lossy(&stdout);
         if status.success() {
+            if let Some(percent) = progress {
+                percent.store(100, Ordering::Relaxed);
+            }
             return Ok(stdout.into_owned());
         }
         let stderr = String::from_utf8_lossy(&stderr);
@@ -442,6 +465,65 @@ fn is_scan_progress_frame(frame: &[u8]) -> bool {
     after_scan.is_empty() || after_scan[0] == b' '
 }
 
+fn update_progress_monotonic(percent: &AtomicU8, value: u8) {
+    let clamped = value.min(100);
+    let mut cur = percent.load(Ordering::Relaxed);
+    loop {
+        let next = if cur == PROGRESS_UNKNOWN {
+            clamped
+        } else {
+            cur.max(clamped)
+        };
+        match percent.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => break,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn find_listing_target(args: &[OsString]) -> Option<(std::path::PathBuf, u64)> {
+    let pos = args.iter().position(|a| a == "--")?;
+    let raw = args.get(pos + 1)?;
+    let path = fs::canonicalize(Path::new(raw)).ok()?;
+    let size = fs::metadata(&path).ok()?.len();
+    (size > 0).then_some((path, size))
+}
+
+#[cfg(target_os = "linux")]
+fn sample_linux_child_fd_percent(pid: u32, target: &Path, file_size: u64) -> Option<u8> {
+    if file_size == 0 {
+        return None;
+    }
+    let fd_dir = format!("/proc/{pid}/fd");
+    let entries = fs::read_dir(&fd_dir).ok()?;
+    for entry in entries.flatten() {
+        let Ok(link) = fs::read_link(entry.path()) else {
+            continue;
+        };
+        if link != target {
+            continue;
+        }
+        let name = entry.file_name();
+        let info_path = format!("/proc/{pid}/fdinfo/{}", name.to_string_lossy());
+        let Ok(info) = fs::read_to_string(info_path) else {
+            continue;
+        };
+        if let Some(pos) = parse_fdinfo_pos(&info) {
+            return Some(((pos.saturating_mul(100)) / file_size).min(99) as u8);
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_fdinfo_pos(content: &str) -> Option<u64> {
+    content
+        .lines()
+        .find_map(|line| line.strip_prefix("pos:"))
+        .and_then(|rest| rest.trim().parse::<u64>().ok())
+}
+
 fn read_extract_progress(mut input: impl Read, percent: &AtomicU8) -> io::Result<Vec<u8>> {
     let mut buffer = [0; 8192];
     let mut frame = Vec::new();
@@ -473,23 +555,7 @@ fn read_extract_progress(mut input: impl Read, percent: &AtomicU8) -> io::Result
                         .and_then(|prefix| prefix.trim_start_matches(' ').parse::<u8>().ok())
                         .filter(|value| *value <= 100)
                     {
-                        let mut cur = percent.load(Ordering::Relaxed);
-                        loop {
-                            let next = if cur == PROGRESS_UNKNOWN {
-                                value
-                            } else {
-                                cur.max(value)
-                            };
-                            match percent.compare_exchange_weak(
-                                cur,
-                                next,
-                                Ordering::Relaxed,
-                                Ordering::Relaxed,
-                            ) {
-                                Ok(_) => break,
-                                Err(actual) => cur = actual,
-                            }
-                        }
+                        update_progress_monotonic(percent, value);
                         progress_frame = true;
                     } else {
                         frame.push(byte);
@@ -520,6 +586,10 @@ fn extraction_progress_handles_split_frames_and_keeps_errors() {
     let tiny_diag = read_extract_progress(tiny_err.as_slice(), &tiny_percent).unwrap();
     assert_eq!(tiny_percent.load(Ordering::Relaxed), PROGRESS_UNKNOWN);
     assert_eq!(tiny_diag, b"ERROR: Disk full\n");
+    assert_eq!(
+        parse_fdinfo_pos("pos:\t2408700000\nflags:\t0100000\nmnt_id:\t42\n"),
+        Some(2_408_700_000)
+    );
 }
 
 pub(crate) fn supports_extract_threads(format: &str) -> bool {

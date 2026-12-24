@@ -25,7 +25,7 @@ For unattended installation, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. Set
 
 | Path | Responsibility |
 | --- | --- |
-| `src/archive/` | Modular 7-Zip CLI backend (`mod.rs`, `exec.rs` child hardening/progress, `listing.rs` parser/verification, `preview.rs` bounded `-so` streaming). |
+| `src/archive/` | Hybrid archive engine (`backend.rs` `ArchiveBackend` trait & magic-byte dispatcher, `native_zip.rs` lock-free parallel pure-Rust `.zip` with `rayon` + `zlib-rs` + `crc32fast`, `native_tar.rs` single-pass `.tar`/`.tar.gz`/`.tar.zst`/`.zst`, `exec.rs` 7-Zip child hardening/progress, `listing.rs` parser/verification, `preview.rs` bounded streaming). |
 | `src/desktop/` | The egui interface, CLI dispatch, compact extract/compress window, Quick Preview (`preview.rs`), dialogs, selection, navigation, and cancellable background work. |
 | `src/fs_browser/` | Built-in file browser, OS visibility rules, XDG/Windows standard places, Quick Access / KDE & GTK bookmarks, and drives. |
 | `src/associations/` | Per-user file associations split into `mod.rs` (specs/API), `win.rs` (Windows HKCU/`UserChoice`), and `linux.rs` (`xdg-mime`/`mimeapps.list` + KDE Dolphin menus). |
@@ -43,7 +43,8 @@ For unattended installation, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. Set
 | `scripts/package-linux.sh` | Builds the Linux x64 portable tarball (`install.sh` / `uninstall.sh`), `zstd`-compressed universal AppImage, and `SHA256SUMS-linux.txt` (with optional `MITHRILZIP_OVERLAY_DIR` support). |
 | `integration/windows/MithrilZip.iss` | The per-user Windows installer, shortcuts, and uninstaller. |
 | `integration/linux/mithrilzip-dolphin*.desktop` | KDE Dolphin service menus for archive actions (`open`, extract, batch, test, SHA-256) and compression (`--add`, `.zip`, `.7z`). |
-| `tests/archive.rs` | Integration tests using the real CLI and small archive fixtures. |
+| `tests/archive.rs` & `tests/hybrid_engine.rs` | Integration tests covering CLI mutations, byte-for-byte native vs 7-Zip parity, transparent fallback, adversarial Zip Slip/symlink/hardlink/zip-bomb security, parallel cancel, and `#[ignore = "stress"]` workloads. |
+| `scripts/benchmark.sh` & `examples/bench_engine.rs` | Reproducible `--release` benchmark harness comparing MithrilZip Native vs `7zz` vs `ark -b` (results in [docs/benchmarks.md](benchmarks.md)). |
 
 The app passes separate arguments to 7-Zip and sends passwords through standard input. Selective extraction stages and checks files before copying them to their destination. The official Windows build also includes the 7-Zip licenses and corresponding source archive.
 
@@ -138,7 +139,7 @@ When `MITHRILZIP_OVERLAY_DIR=/path/to/overlay` is **set**, `build.rs`, `scripts/
 - `assets/mithrilzip-rar.ico` (optional): overrides the Windows/Linux archive format icon template.
 - `ext/mod.rs` (optional): Rust extension module compiled into `crate::theme::overlay::ext` (exposing `pub fn on_startup()` and `pub fn paint_window_accent(ui: &eframe::egui::Ui, theme: crate::theme::Theme)`). When absent in public builds, `build.rs` emits zero-cost inline no-op stubs.
 
-`build.rs` emits `cargo:rerun-if-env-changed=MITHRILZIP_OVERLAY_DIR` and `cargo:rerun-if-changed` directives for every overlay input, generates `$OUT_DIR/overlay_config.rs`, enables `cfg(mithrilzip_overlay_theme)` whenever `[[themes]]` (or legacy `theme_id`/`theme_label`) defines at least one theme, and enables `cfg(mithrilzip_overlay_ext)` when `ext/mod.rs` is present. Packaging scripts (`scripts/package-linux.sh` and `scripts/Empacotar-Windows.ps1` + `integration/windows/MithrilZip.iss`) sanitize `product_name` into the output artifact prefix (`<Slug>-Setup-win-x64.exe`, `<Slug>-<ver>-linux-x64.AppImage`, `<Slug>-<ver>-linux-x64.tar.gz`). When `update_redirect_url` is set, `src/update.rs` continues querying GitHub Releases for newer stable versions but never downloads or replaces the binary with the free release, opening `update_redirect_url` on click instead.
+`build.rs` emits `cargo:rerun-if-env-changed=MITHRILZIP_OVERLAY_DIR` and `cargo:rerun-if-changed` directives for every overlay input, generates `$OUT_DIR/overlay_config.rs`, enables `cfg(mithrilzip_overlay_theme)` whenever `[[themes]]` (or legacy `theme_id`/`theme_label`) defines at least one theme (ordered right after `System` in **Settings → Theme**), and enables `cfg(mithrilzip_overlay_ext)` when `ext/mod.rs` is present. Packaging scripts (`scripts/package-linux.sh` and `scripts/Empacotar-Windows.ps1` + `integration/windows/MithrilZip.iss`) sanitize `product_name` into the output artifact prefix (`<Slug>-Setup-win-x64.exe`, `<Slug>-<ver>-linux-x64.AppImage`, `<Slug>-<ver>-linux-x64.tar.gz`). When `update_redirect_url` is set, `src/update.rs` continues querying GitHub Releases for newer stable versions but never downloads or replaces the binary with the free release, opening `update_redirect_url` on click instead.
 
 ### Authenticode signing
 

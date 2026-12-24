@@ -1,7 +1,17 @@
+#[forbid(unsafe_code)]
+mod backend;
 mod exec;
 mod listing;
+#[forbid(unsafe_code)]
+mod native_tar;
+#[forbid(unsafe_code)]
+mod native_zip;
 mod preview;
 
+pub use self::backend::{
+    ArchiveBackend, ArchiveListing, BackendError, BackendKind, BackendResult, ExtractReport,
+    ExtractRequest, IntegrityReport, PreviewPayload, probe_backend,
+};
 pub(crate) use self::exec::supports_extract_threads;
 pub use self::exec::{
     extract_7z_error_summary, move_new, read_zone_identifier, write_zone_identifier,
@@ -9,11 +19,11 @@ pub use self::exec::{
 pub use self::listing::valid_name;
 pub use self::preview::PreviewBytes;
 
+use self::backend::SevenZipBackend;
 use self::exec::{classify_7z_error, replace, validate_password, zip_password};
-use self::listing::{
-    Listing, arg, disk_key, flag, index, inputs, is_regular, is_tar_stream, safe_path, stream,
-    verify, write_list,
-};
+use self::listing::{arg, disk_key, flag, index, inputs, safe_path, verify, write_list};
+use self::native_tar::NativeTarBackend;
+use self::native_zip::NativeZipBackend;
 use crate::performance::Controller;
 use std::{
     collections::{HashMap, HashSet},
@@ -370,8 +380,9 @@ pub struct Entry {
     pub method: String,
     pub mode: String,
     pub encrypted: bool,
-    stored: Option<String>,
-    special: bool,
+    pub(super) stored: Option<String>,
+    pub(super) special: bool,
+    pub(crate) native_index: Option<usize>,
 }
 
 impl Entry {
@@ -388,6 +399,7 @@ impl Entry {
 pub struct Archive {
     pub path: PathBuf,
     pub redirected_from: Option<PathBuf>,
+    pub backend: BackendKind,
     pub format: String,
     pub bytes: u64,
     pub file_count: usize,
@@ -403,6 +415,7 @@ pub struct Archive {
     stamp: SystemTime,
     headers: bool,
     _temporary: Option<TempDir>,
+    pub(super) zip_meta: Option<Arc<zip::read::ZipArchiveMetadata>>,
 }
 
 impl Archive {
@@ -447,10 +460,34 @@ impl Archive {
         )
     }
 
-    /// Smart extraction avoids creating a duplicate wrapper folder (`Game/Game`) when the archive
-    /// already has a single root entry, and wraps multi-item roots in a dedicated subfolder.
+    /// Smart extraction decides dynamically whether to wrap the archive in a dedicated subfolder:
+    /// - Ignores OS metadata noise at the root (`__MACOSX`, `.DS_Store`, `Thumbs.db`, `desktop.ini`).
+    /// - `0` or `1` useful root item (file or folder) -> extract directly (`false`).
+    /// - `2` loose files at root (no directories) -> extract directly (`false`).
+    /// - `2` root items where at least `1` is a directory -> create wrapper folder (`true`).
+    /// - `3+` useful root items -> create wrapper folder (`true`).
     pub fn smart_needs_subfolder(&self) -> bool {
-        self.children("").len() > 1
+        let mut useful_files = 0usize;
+        let mut useful_dirs = 0usize;
+        for &id in self.children("") {
+            let Some(entry) = self.entries.get(id) else {
+                continue;
+            };
+            if is_os_metadata_root(entry.name()) {
+                continue;
+            }
+            if entry.directory {
+                useful_dirs += 1;
+            } else {
+                useful_files += 1;
+            }
+        }
+        let total = useful_files + useful_dirs;
+        match total {
+            0 | 1 => false,
+            2 => useful_dirs > 0,
+            _ => true,
+        }
     }
 
     /// Returns direct children of `folder` when `query` is empty, or recursively searches
@@ -624,6 +661,13 @@ pub fn parent(path: &str) -> &str {
     path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("")
 }
 
+fn is_os_metadata_root(name: &str) -> bool {
+    name.eq_ignore_ascii_case("__MACOSX")
+        || name.eq_ignore_ascii_case(".DS_Store")
+        || name.eq_ignore_ascii_case("Thumbs.db")
+        || name.eq_ignore_ascii_case("desktop.ini")
+}
+
 pub fn temporary(parent: Option<&Path>) -> Result<TempDir> {
     let mut builder = Builder::new();
     builder.prefix("mithrilzip-");
@@ -717,59 +761,17 @@ impl Engine {
         };
         let meta = fs::metadata(&path)?;
         let stamp = meta.modified()?;
-        let args = [arg("-slt"), arg("--"), path.clone().into_os_string()];
-        let outer = Listing::parse(&self.run("l", &args, password, None, cancel)?, &path)?;
-        let mut payload = path.clone();
-        let mut wrapper = None;
-        let mut cache = None;
-        let mut listing = outer;
+        let probed = probe_backend(&path);
+        let listing = self.open_with_backend(&path, probed, password, cancel)?;
 
-        if stream(&listing.format)
-            && let [entry] = listing.entries.as_slice()
-            && !entry.special
-            && !entry.directory
-            && is_tar_stream(entry, &path)
-        {
-            let staging = temporary(None)?;
-            let inner = safe_path(staging.path(), &entry.path)?;
-            self.extract_files(
-                &path,
-                staging.path(),
-                None,
-                &listing.format,
-                password,
-                cancel,
-            )?;
-            if !is_regular(&fs::symlink_metadata(&inner)?) {
-                return Err(Error::new("Unexpected inner TAR item."));
-            }
-            let tar_args = [
-                arg("-slt"),
-                arg("-ttar"),
-                arg("--"),
-                inner.clone().into_os_string(),
-            ];
-            match self.run("l", &tar_args, None, None, cancel) {
-                Ok(data) => {
-                    let tar = Listing::parse(&data, &inner)?;
-                    wrapper = Some(listing.format);
-                    listing = tar;
-                    cache = Some(staging);
-                    payload = inner;
-                }
-                Err(error) if error.canceled => return Err(error),
-                Err(_) => {} // A stream can contain an ordinary file with a TAR-like extension.
-            }
-        }
-
-        let format = match &wrapper {
+        let format = match &listing.wrapper {
             Some(kind) => format!("{} + {kind}", listing.format),
             None => listing.format.clone(),
         };
         let caps = archive_write_capabilities(&path);
         let read_only_reason = if listing.volumes {
             Some(ReadOnlyReason::MultiVolume)
-        } else if wrapper.is_some() {
+        } else if listing.wrapper.is_some() {
             Some(ReadOnlyReason::CompressedTar)
         } else if !caps.editable {
             caps.reason
@@ -796,6 +798,7 @@ impl Engine {
         let archive = Archive {
             path,
             redirected_from,
+            backend: listing.backend,
             format,
             bytes: meta.len(),
             file_count,
@@ -807,13 +810,48 @@ impl Engine {
             entries,
             folders,
             duplicates,
-            payload,
+            payload: listing.payload,
             stamp,
             headers: listing.headers,
-            _temporary: cache,
+            _temporary: listing.temporary,
+            zip_meta: listing.zip_meta,
         };
         archive.check()?;
         Ok(archive)
+    }
+
+    fn open_with_backend(
+        &self,
+        path: &Path,
+        probed: BackendKind,
+        password: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> Result<ArchiveListing> {
+        let progress = self.extract_progress.as_deref();
+        let primary = match probed {
+            BackendKind::NativeZip => {
+                NativeZipBackend::new().list(path, password, progress, cancel)
+            }
+            BackendKind::NativeTar => {
+                NativeTarBackend::new().list(path, password, progress, cancel)
+            }
+            BackendKind::SevenZip => {
+                SevenZipBackend::new(self).list(path, password, progress, cancel)
+            }
+        };
+        match primary {
+            Ok(listing) => Ok(listing),
+            Err(BackendError::Fallback) => {
+                match SevenZipBackend::new(self).list(path, password, progress, cancel) {
+                    Ok(listing) => Ok(listing),
+                    Err(BackendError::Fatal(error)) => Err(error),
+                    Err(BackendError::Fallback) => {
+                        Err(Error::new("Failed to list archive with 7-Zip fallback."))
+                    }
+                }
+            }
+            Err(BackendError::Fatal(error)) => Err(error),
+        }
     }
 
     pub fn extract(
@@ -836,7 +874,6 @@ impl Engine {
         let roots = roots.unwrap_or_else(|| archive.children(""));
         let selected = archive.expand(roots)?;
         let mut expected: HashMap<&str, Option<&Entry>> = HashMap::new();
-        let mut names = Vec::new();
         for entry in &selected {
             if entry.special {
                 return Err(Error::new(format!(
@@ -845,9 +882,6 @@ impl Engine {
                 )));
             }
             expected.insert(&entry.path, Some(entry));
-            if !entry.directory {
-                names.extend(entry.stored.as_deref());
-            }
         }
         for entry in &selected {
             let mut path = parent(&entry.path);
@@ -889,17 +923,31 @@ impl Engine {
             Vec::new()
         };
 
-        if !names.is_empty() {
-            let stage = temporary(None)?;
-            let list = write_list(stage.path(), names.into_iter())?;
-            self.extract_files(
-                &archive.payload,
-                destination,
-                Some(&list),
-                &archive.format,
-                password,
-                cancel,
-            )?;
+        let req = ExtractRequest {
+            archive,
+            destination,
+            selected: &selected,
+            password,
+            threads: self.extract_thread_budget(),
+        };
+        let progress = self.extract_progress.as_deref();
+        let primary = match archive.backend {
+            BackendKind::NativeZip => NativeZipBackend::new().extract(&req, progress, cancel),
+            BackendKind::NativeTar => NativeTarBackend::new().extract(&req, progress, cancel),
+            BackendKind::SevenZip => SevenZipBackend::new(self).extract(&req, progress, cancel),
+        };
+        match primary {
+            Ok(_) => {}
+            Err(BackendError::Fallback) => {
+                match SevenZipBackend::new(self).extract(&req, progress, cancel) {
+                    Ok(_) => {}
+                    Err(BackendError::Fatal(error)) => return Err(error),
+                    Err(BackendError::Fallback) => {
+                        return Err(Error::new("Failed to extract archive with 7-Zip fallback."));
+                    }
+                }
+            }
+            Err(BackendError::Fatal(error)) => return Err(error),
         }
         check(cancel)?;
         archive.check()?;
@@ -923,22 +971,31 @@ impl Engine {
         cancel: &AtomicBool,
     ) -> Result<()> {
         archive.check()?;
-        for path in
-            [&archive.path, &archive.payload]
-                .into_iter()
-                .take(if archive.path == archive.payload {
-                    1
-                } else {
-                    2
-                })
-        {
-            self.run(
-                "t",
-                &[arg("-y"), arg("--"), path.clone().into_os_string()],
-                password,
-                None,
-                cancel,
-            )?;
+        let progress = self.extract_progress.as_deref();
+        let primary = match archive.backend {
+            BackendKind::NativeZip => {
+                NativeZipBackend::new().test_integrity(archive, password, progress, cancel)
+            }
+            BackendKind::NativeTar => {
+                NativeTarBackend::new().test_integrity(archive, password, progress, cancel)
+            }
+            BackendKind::SevenZip => {
+                SevenZipBackend::new(self).test_integrity(archive, password, progress, cancel)
+            }
+        };
+        match primary {
+            Ok(_) => {}
+            Err(BackendError::Fallback) => {
+                match SevenZipBackend::new(self).test_integrity(archive, password, progress, cancel)
+                {
+                    Ok(_) => {}
+                    Err(BackendError::Fatal(error)) => return Err(error),
+                    Err(BackendError::Fallback) => {
+                        return Err(Error::new("Failed to test archive with 7-Zip fallback."));
+                    }
+                }
+            }
+            Err(BackendError::Fatal(error)) => return Err(error),
         }
         archive.check()
     }
@@ -1798,16 +1855,36 @@ mod tests {
         assert!(names.contains(&"readme.txt"));
         assert!(!names.contains(&"mod.ini"));
 
-        // Archive 2: multiple loose items at root (smart extract -> creates subfolder).
+        // Archive 2: two loose files at root -> smart extract keeps them organic (NO extra folder).
         let loose_a = work.path().join("a.txt");
         let loose_b = work.path().join("b.txt");
+        let loose_c = work.path().join("c.txt");
         fs::write(&loose_a, b"a").unwrap();
         fs::write(&loose_b, b"b").unwrap();
+        fs::write(&loose_c, b"c").unwrap();
+        let pair_zip = work.path().join("pair.zip");
+        engine
+            .create(
+                &pair_zip,
+                &[loose_a.clone(), loose_b.clone()],
+                CreateOptions {
+                    format: FORMATS[0],
+                    level: 1,
+                    password: None,
+                    headers: false,
+                },
+                &stop,
+            )
+            .unwrap();
+        let opened_pair = engine.open(&pair_zip, None, &stop).unwrap();
+        assert!(!opened_pair.smart_needs_subfolder());
+
+        // Archive 3: three loose files at root -> smart extract creates a wrapper subfolder.
         let multi_zip = work.path().join("multi.zip");
         engine
             .create(
                 &multi_zip,
-                &[loose_a, loose_b],
+                &[loose_a, loose_b, loose_c],
                 CreateOptions {
                     format: FORMATS[0],
                     level: 1,
@@ -1819,6 +1896,118 @@ mod tests {
             .unwrap();
         let opened_multi = engine.open(&multi_zip, None, &stop).unwrap();
         assert!(opened_multi.smart_needs_subfolder());
+    }
+
+    #[test]
+    fn smart_needs_subfolder_covers_all_root_shapes_and_os_metadata_noise() {
+        let make_archive = |items: &[(&str, bool)]| -> Archive {
+            let raw: Vec<Entry> = items
+                .iter()
+                .map(|&(path, directory)| Entry {
+                    path: path.to_owned(),
+                    directory,
+                    size: Some(if directory { 0 } else { 12 }),
+                    packed_size: Some(if directory { 0 } else { 12 }),
+                    modified: String::new(),
+                    crc: String::new(),
+                    method: String::new(),
+                    mode: String::new(),
+                    encrypted: false,
+                    stored: Some(path.to_owned()),
+                    special: false,
+                    native_index: None,
+                })
+                .collect();
+            let file_count = raw.iter().filter(|e| !e.directory).count();
+            let (entries, folders, duplicates) = index(raw);
+            Archive {
+                path: PathBuf::from("sample.zip"),
+                redirected_from: None,
+                backend: BackendKind::NativeZip,
+                format: "zip".to_owned(),
+                bytes: 0,
+                file_count,
+                encrypted: false,
+                editable: true,
+                read_only_reason: None,
+                comment: None,
+                hidden: 0,
+                entries,
+                folders,
+                duplicates,
+                payload: PathBuf::from("sample.zip"),
+                stamp: SystemTime::UNIX_EPOCH,
+                headers: false,
+                _temporary: None,
+                zip_meta: None,
+            }
+        };
+
+        // Empty archive -> false (no panic)
+        assert!(!make_archive(&[]).smart_needs_subfolder());
+
+        // Only OS metadata noise -> false (no panic)
+        assert!(
+            !make_archive(&[
+                ("__MACOSX", true),
+                ("__MACOSX/._foo", false),
+                (".DS_Store", false),
+                ("thumbs.db", false),
+                ("DESKTOP.INI", false),
+            ])
+            .smart_needs_subfolder()
+        );
+
+        // 1 file -> false
+        assert!(!make_archive(&[("single.iso", false)]).smart_needs_subfolder());
+
+        // 1 folder -> false
+        assert!(!make_archive(&[("MyGame/data.bin", false)]).smart_needs_subfolder());
+
+        // 1 folder + macOS/Windows metadata noise (mixed case) -> false
+        assert!(
+            !make_archive(&[
+                ("MyGame/data.bin", false),
+                ("__macosx/._MyGame", false),
+                (".ds_store", false),
+                ("Thumbs.DB", false),
+                ("desktop.ini", false),
+            ])
+            .smart_needs_subfolder()
+        );
+
+        // 2 loose files -> false
+        assert!(
+            !make_archive(&[("movie.mkv", false), ("movie.srt", false)]).smart_needs_subfolder()
+        );
+
+        // 2 loose files + OS metadata -> still false
+        assert!(
+            !make_archive(&[
+                ("movie.mkv", false),
+                ("movie.srt", false),
+                (".DS_Store", false),
+                ("__MACOSX/._movie.mkv", false),
+            ])
+            .smart_needs_subfolder()
+        );
+
+        // 2 items where 1 is a folder -> true
+        assert!(
+            make_archive(&[("assets/logo.png", false), ("readme.txt", false)])
+                .smart_needs_subfolder()
+        );
+
+        // 2 folders -> true
+        assert!(
+            make_archive(&[("bin/app", false), ("docs/guide.md", false)]).smart_needs_subfolder()
+        );
+
+        // 3 loose files -> true
+        assert!(
+            make_archive(&[("a.txt", false), ("b.txt", false), ("c.txt", false)])
+                .smart_needs_subfolder()
+        );
     }
 
     #[cfg(windows)]

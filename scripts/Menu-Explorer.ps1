@@ -47,18 +47,25 @@ $extensions = @($formats | ForEach-Object { $_.Extensions })
 $entries = @($extensions | ForEach-Object { "$classes\SystemFileAssociations\$_\shell\MithrilZip" })
 $compress = @("$classes\*\shell\MithrilZip.Compress", "$classes\Directory\shell\MithrilZip.Compress")
 $translations = @{
-    'pt-BR' = @('Abrir arquivo', 'Testar integridade', 'Extrair para…', 'Extrair aqui', 'Extrair aqui (inteligente)', 'Extrair para uma pasta', 'SHA-256', 'Compactar com MithrilZip…')
-    'en' = @('Open archive', 'Test integrity', 'Extract to…', 'Extract here', 'Extract here (smart)', 'Extract to a folder', 'SHA-256', 'Compress with MithrilZip…')
-    'es' = @('Abrir archivo', 'Probar integridad', 'Extraer en…', 'Extraer aquí', 'Extraer aquí (inteligente)', 'Extraer en una carpeta', 'SHA-256', 'Comprimir con MithrilZip…')
+    'pt-BR' = @('Extrair aqui (inteligente)', 'Extrair aqui', 'Extrair para uma pasta', 'Extrair para…', 'Abrir arquivo', 'Testar integridade', 'SHA-256', 'Compactar com MithrilZip…')
+    'en' = @('Extract here (smart)', 'Extract here', 'Extract to a folder', 'Extract to…', 'Open archive', 'Test integrity', 'SHA-256', 'Compress with MithrilZip…')
+    'es' = @('Extraer aquí (inteligente)', 'Extraer aquí', 'Extraer en una carpeta', 'Extraer en…', 'Abrir archivo', 'Probar integridad', 'SHA-256', 'Comprimir con MithrilZip…')
 }
 $labels = $translations[$Language]
-$verbs = @('--', '--test', '--extract', '--extract-here', '--extract-smart', '--extract-folder', '--hash')
+$verbs = @('--extract-smart', '--extract-here', '--extract-folder', '--extract', '--', '--test', '--hash')
+$verbIcons = @('icons\action-extract.ico', 'icons\action-extract.ico', 'icons\action-folder.ico', 'icons\action-folder.ico', 'mithrilzip.ico', 'icons\action-test.ico', 'icons\action-hash.ico')
+# ECF_SEPARATORBEFORE (0x20 = 32) groups Extraction | Open | Verify (Test integrity + SHA-256).
+$separatorBefore = @(4, 5)
 
 function Set-MithrilZipKey([string]$Path, [hashtable]$Values) {
     $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($Path)
     try {
         foreach ($property in $Values.GetEnumerator()) {
-            $key.SetValue([string]$property.Name, [string]$property.Value, [Microsoft.Win32.RegistryValueKind]::String)
+            if ($property.Value -is [int]) {
+                $key.SetValue([string]$property.Name, [int]$property.Value, [Microsoft.Win32.RegistryValueKind]::DWord)
+            } else {
+                $key.SetValue([string]$property.Name, [string]$property.Value, [Microsoft.Win32.RegistryValueKind]::String)
+            }
         }
     } finally {
         $key.Dispose()
@@ -111,6 +118,7 @@ if ($Action -eq 'InstallerEntries') {
         $key += '.Setup'
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "MUIVerb"; ValueData: "MithrilZip"; Flags: uninsdeletekey; Tasks: explorer' -f $key
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "Icon"; ValueData: "{{app}}\mithrilzip.ico"; Tasks: explorer' -f $key
+        'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "Position"; ValueData: "Top"; Tasks: explorer' -f $key
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "ExtendedSubCommandsKey"; ValueData: "{1}"; Tasks: explorer' -f $key, $installed
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"; Tasks: explorer' -f $key
     }
@@ -120,7 +128,11 @@ if ($Action -eq 'InstallerEntries') {
         foreach ($entry in $translations.GetEnumerator()) {
             'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "MUIVerb"; ValueData: "{1}"; Tasks: explorer; Languages: {2}' -f $key, $entry.Value[$index], $locale[$entry.Key]
         }
+        'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "Icon"; ValueData: "{{app}}\{1}"; Tasks: explorer' -f $key, $verbIcons[$index]
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"; Tasks: explorer' -f $key
+        if ($index -in $separatorBefore) {
+            'Root: HKCU; Subkey: "{0}"; ValueType: dword; ValueName: "CommandFlags"; ValueData: "32"; Tasks: explorer' -f $key
+        }
         'Root: HKCU; Subkey: "{0}\command"; ValueType: string; ValueData: """{{app}}\MithrilZip.exe"" {1} ""%1"""; Tasks: explorer' -f $key, $verbs[$index]
     }
     foreach ($key in $compress) {
@@ -151,11 +163,15 @@ $iconFile = Join-Path $app.DirectoryName 'mithrilzip.ico'
 $icon = if (Test-Path -LiteralPath $iconFile) { $iconFile } else { $app.FullName }
 for ($index = 0; $index -lt $verbs.Count; $index++) {
     $key = "$classes\$group\shell\{0:D2}" -f $index
-    Set-MithrilZipKey $key @{ MUIVerb = $labels[$index]; MultiSelectModel = 'Single' }
+    $verbIconPath = Join-Path $app.DirectoryName $verbIcons[$index]
+    $verbIcon = if (Test-Path -LiteralPath $verbIconPath) { $verbIconPath } else { $icon }
+    $props = @{ MUIVerb = $labels[$index]; Icon = $verbIcon; MultiSelectModel = 'Single' }
+    if ($index -in $separatorBefore) { $props.CommandFlags = 0x20 }
+    Set-MithrilZipKey $key $props
     Set-MithrilZipKey "$key\command" @{ '' = ('"{0}" {1} "%1"' -f $app.FullName, $verbs[$index]) }
 }
 foreach ($key in $entries) {
-    Set-MithrilZipKey $key @{ '' = ''; MUIVerb = 'MithrilZip'; Icon = $icon; ExtendedSubCommandsKey = $group; MultiSelectModel = 'Single' }
+    Set-MithrilZipKey $key @{ '' = ''; MUIVerb = 'MithrilZip'; Icon = $icon; Position = 'Top'; ExtendedSubCommandsKey = $group; MultiSelectModel = 'Single' }
 }
 foreach ($key in $compress) {
     Set-MithrilZipKey $key @{ MUIVerb = $labels[7]; Icon = $icon; MultiSelectModel = 'Single' }
