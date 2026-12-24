@@ -124,6 +124,7 @@ impl Desktop {
         crate::theme::overlay::ext::on_startup();
         let language_preference = Lang::preference();
         let lang = language_preference.unwrap_or_else(Lang::system);
+        crate::associations::sync_explorer_menu_labels(lang);
         Self {
             lang,
             theme: Theme::load(),
@@ -671,6 +672,7 @@ impl Desktop {
                 if self.language_preference != previous {
                     self.lang = self.language_preference.unwrap_or_else(Lang::system);
                     Lang::save_preference(self.language_preference);
+                    crate::associations::sync_explorer_menu_labels(self.lang);
                     self.status = self.text("Pronto", "Ready", "Listo").into();
                 }
 

@@ -945,6 +945,81 @@ pub fn apply_selections(selected: &BTreeSet<String>, lang: Lang) -> Result<Apply
     }
 }
 
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExplorerMenuLabels {
+    pub extract_smart: &'static str,
+    pub extract_here: &'static str,
+    pub extract_folder: &'static str,
+    pub extract_to: &'static str,
+    pub open_archive: &'static str,
+    pub test_integrity: &'static str,
+    pub sha256: &'static str,
+    pub compress: &'static str,
+}
+
+#[cfg(any(windows, test))]
+impl ExplorerMenuLabels {
+    /// Ordered submenu verb labels matching `MithrilZip.InstalledActions\shell\00..=06`.
+    pub fn submenu_verbs(self) -> [&'static str; 7] {
+        [
+            self.extract_smart,
+            self.extract_here,
+            self.extract_folder,
+            self.extract_to,
+            self.open_archive,
+            self.test_integrity,
+            self.sha256,
+        ]
+    }
+}
+
+#[cfg(any(windows, test))]
+pub fn explorer_menu_labels(lang: Lang) -> ExplorerMenuLabels {
+    ExplorerMenuLabels {
+        extract_smart: lang.text(
+            "Extrair aqui (inteligente)",
+            "Extract here (smart)",
+            "Extraer aquí (inteligente)",
+        ),
+        extract_here: lang.text("Extrair aqui", "Extract here", "Extraer aquí"),
+        extract_folder: lang.text(
+            "Extrair para uma pasta",
+            "Extract to a folder",
+            "Extraer en una carpeta",
+        ),
+        extract_to: lang.text("Extrair para…", "Extract to…", "Extraer en…"),
+        open_archive: lang.text("Abrir arquivo", "Open archive", "Abrir archivo"),
+        test_integrity: lang.text("Testar integridade", "Test integrity", "Probar integridad"),
+        sha256: "SHA-256",
+        compress: lang.text(
+            "Compactar com MithrilZip…",
+            "Compress with MithrilZip…",
+            "Comprimir con MithrilZip…",
+        ),
+    }
+}
+
+#[cfg(any(windows, test))]
+pub fn compress_applies_to_filter() -> String {
+    let clauses: Vec<String> = FORMAT_SPECS
+        .iter()
+        .map(|spec| format!("System.FileExtension:=\"{}\"", spec.extension))
+        .collect();
+    format!("NOT ({})", clauses.join(" OR "))
+}
+
+pub fn sync_explorer_menu_labels(lang: Lang) {
+    #[cfg(windows)]
+    {
+        win::sync_explorer_menu_labels(lang);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = lang;
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub fn dolphin_kio_available() -> bool {
     linux::dolphin_kio_available()
@@ -1284,5 +1359,110 @@ text/plain=org.kde.kate.desktop;
             classify_extension_status(zip, &unassociated),
             AssociationStatus::Unassociated
         );
+    }
+
+    #[test]
+    fn explorer_menu_labels_localize_cleanly_across_all_languages() {
+        let pt = explorer_menu_labels(Lang::Pt);
+        assert_eq!(
+            pt.submenu_verbs(),
+            [
+                "Extrair aqui (inteligente)",
+                "Extrair aqui",
+                "Extrair para uma pasta",
+                "Extrair para…",
+                "Abrir arquivo",
+                "Testar integridade",
+                "SHA-256",
+            ]
+        );
+        assert_eq!(pt.compress, "Compactar com MithrilZip…");
+
+        let en = explorer_menu_labels(Lang::En);
+        assert_eq!(
+            en.submenu_verbs(),
+            [
+                "Extract here (smart)",
+                "Extract here",
+                "Extract to a folder",
+                "Extract to…",
+                "Open archive",
+                "Test integrity",
+                "SHA-256",
+            ]
+        );
+        assert_eq!(en.compress, "Compress with MithrilZip…");
+
+        let es = explorer_menu_labels(Lang::Es);
+        assert_eq!(
+            es.submenu_verbs(),
+            [
+                "Extraer aquí (inteligente)",
+                "Extraer aquí",
+                "Extraer en una carpeta",
+                "Extraer en…",
+                "Abrir archivo",
+                "Probar integridad",
+                "SHA-256",
+            ]
+        );
+        assert_eq!(es.compress, "Comprimir con MithrilZip…");
+
+        // Ensure PT-BR and ES never fall back to English labels (except universal "SHA-256").
+        for i in 0..6 {
+            assert_ne!(pt.submenu_verbs()[i], en.submenu_verbs()[i]);
+            assert_ne!(es.submenu_verbs()[i], en.submenu_verbs()[i]);
+        }
+        assert_ne!(pt.compress, en.compress);
+        assert_ne!(es.compress, en.compress);
+    }
+
+    #[test]
+    fn explorer_menu_script_avoids_position_top_sets_open_default_and_filters_archives() {
+        let script = include_str!("../../scripts/Menu-Explorer.ps1");
+
+        // Never force MithrilZip above the OS default "Open" verb.
+        assert!(
+            !script.contains("Position = 'Top'")
+                && !script.contains("ValueName: \"Position\"; ValueData: \"Top\""),
+            "Menu-Explorer.ps1 must not write Position = Top"
+        );
+        // Clean up any legacy Position value from pre-0.9.1 upgrades.
+        assert!(script.contains("ValueName: \"Position\"; Flags: deletevalue"));
+        // Default verb for MithrilZip ProgIDs and Applications\MithrilZip.exe must be "open".
+        assert!(script.contains(r#"Subkey: "{0}\shell"; ValueType: string; ValueData: "open""#));
+        // Detect Windows UI culture via Get-UICulture.
+        assert!(script.contains("(Get-UICulture).Name"));
+        // AppliesTo filter on *\shell\MithrilZip.Compress prevents duplicate root menu item on archives.
+        assert!(script.contains("ValueName: \"AppliesTo\""));
+        assert!(script.contains("$props.AppliesTo = $compressAppliesTo"));
+
+        // Verify Rust AppliesTo filter matches every supported archive extension.
+        let filter = compress_applies_to_filter();
+        assert!(filter.starts_with("NOT (") && filter.ends_with(')'));
+        for spec in FORMAT_SPECS {
+            let expected_clause = format!("System.FileExtension:=\"{}\"", spec.extension);
+            assert!(
+                filter.contains(&expected_clause),
+                "missing AppliesTo clause for {}",
+                spec.extension
+            );
+        }
+
+        // Verify all localized MUIVerb strings stay in lockstep between Rust and Menu-Explorer.ps1.
+        for lang in Lang::ALL {
+            let labels = explorer_menu_labels(lang);
+            for label in labels.submenu_verbs() {
+                assert!(
+                    script.contains(label),
+                    "Menu-Explorer.ps1 missing localized submenu label {label:?}"
+                );
+            }
+            assert!(
+                script.contains(labels.compress),
+                "Menu-Explorer.ps1 missing localized compress label {:?}",
+                labels.compress
+            );
+        }
     }
 }

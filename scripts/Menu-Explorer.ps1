@@ -4,11 +4,12 @@ param(
     [string]$Action = 'Plan',
     [string]$Executable = (Join-Path $PSScriptRoot 'MithrilZip.exe'),
     [ValidateSet('pt-BR', 'en', 'es')]
-    [string]$Language = $(switch ([Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName) {
-        'pt' { 'pt-BR' }
-        'es' { 'es' }
-        default { 'en' }
-    })
+    [string]$Language = $(
+        $uiName = (Get-UICulture).Name
+        if ($uiName -like 'pt*') { 'pt-BR' }
+        elseif ($uiName -like 'es*') { 'es' }
+        else { 'en' }
+    )
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,6 +47,7 @@ foreach ($format in $formats) {
 $extensions = @($formats | ForEach-Object { $_.Extensions })
 $entries = @($extensions | ForEach-Object { "$classes\SystemFileAssociations\$_\shell\MithrilZip" })
 $compress = @("$classes\*\shell\MithrilZip.Compress", "$classes\Directory\shell\MithrilZip.Compress")
+$compressAppliesTo = 'NOT (' + (($extensions | ForEach-Object { 'System.FileExtension:="' + $_ + '"' }) -join ' OR ') + ')'
 $translations = @{
     'pt-BR' = @('Extrair aqui (inteligente)', 'Extrair aqui', 'Extrair para uma pasta', 'Extrair para…', 'Abrir arquivo', 'Testar integridade', 'SHA-256', 'Compactar com MithrilZip…')
     'en' = @('Extract here (smart)', 'Extract here', 'Extract to a folder', 'Extract to…', 'Open archive', 'Test integrity', 'SHA-256', 'Compress with MithrilZip…')
@@ -89,6 +91,7 @@ if ($Action -eq 'InstallerEntries') {
     $archiveType = 'MithrilZip.Archive'
     'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "MithrilZip"; Flags: uninsdeletekey' -f $application
     'Root: HKCU; Subkey: "{0}\DefaultIcon"; ValueType: string; ValueData: "{{app}}\mithrilzip.ico,0"' -f $application
+    'Root: HKCU; Subkey: "{0}\shell"; ValueType: string; ValueData: "open"' -f $application
     'Root: HKCU; Subkey: "{0}\shell\open\command"; ValueType: string; ValueData: """{{app}}\MithrilZip.exe"" -- ""%1"""' -f $application
     $fileTypes = @(@{ ProgId = $archiveType; Label = 'MithrilZip'; Icon = 'mithrilzip.ico' }) + $formats
     foreach ($fileType in $fileTypes) {
@@ -96,6 +99,7 @@ if ($Action -eq 'InstallerEntries') {
         $label = if ($fileType.ProgId -eq $archiveType) { $fileType.Label } else { "$($fileType.Label) (MithrilZip)" }
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueData: "{1}"; Flags: uninsdeletekey' -f $key, $label
         'Root: HKCU; Subkey: "{0}\DefaultIcon"; ValueType: string; ValueData: "{{app}}\{1},0"' -f $key, $fileType.Icon
+        'Root: HKCU; Subkey: "{0}\shell"; ValueType: string; ValueData: "open"' -f $key
         'Root: HKCU; Subkey: "{0}\shell\open\command"; ValueType: string; ValueData: """{{app}}\MithrilZip.exe"" -- ""%1"""' -f $key
     }
     'Root: HKCU; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "MithrilZip"; ValueData: "{0}"; Flags: uninsdeletevalue' -f $capabilities
@@ -118,7 +122,7 @@ if ($Action -eq 'InstallerEntries') {
         $key += '.Setup'
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "MUIVerb"; ValueData: "MithrilZip"; Flags: uninsdeletekey; Tasks: explorer' -f $key
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "Icon"; ValueData: "{{app}}\mithrilzip.ico"; Tasks: explorer' -f $key
-        'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "Position"; ValueData: "Top"; Tasks: explorer' -f $key
+        'Root: HKCU; Subkey: "{0}"; ValueType: none; ValueName: "Position"; Flags: deletevalue; Tasks: explorer' -f $key
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "ExtendedSubCommandsKey"; ValueData: "{1}"; Tasks: explorer' -f $key, $installed
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"; Tasks: explorer' -f $key
     }
@@ -136,11 +140,16 @@ if ($Action -eq 'InstallerEntries') {
         'Root: HKCU; Subkey: "{0}\command"; ValueType: string; ValueData: """{{app}}\MithrilZip.exe"" {1} ""%1"""; Tasks: explorer' -f $key, $verbs[$index]
     }
     foreach ($key in $compress) {
+        $isAllFiles = $key -like "$classes\*\*"
         $key += '.Setup'
         foreach ($entry in $translations.GetEnumerator()) {
             'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "MUIVerb"; ValueData: "{1}"; Flags: uninsdeletekey; Tasks: explorer; Languages: {2}' -f $key, $entry.Value[7], $locale[$entry.Key]
         }
         'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "Icon"; ValueData: "{{app}}\mithrilzip.ico"; Tasks: explorer' -f $key
+        'Root: HKCU; Subkey: "{0}"; ValueType: none; ValueName: "Position"; Flags: deletevalue; Tasks: explorer' -f $key
+        if ($isAllFiles) {
+            'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "AppliesTo"; ValueData: "{1}"; Tasks: explorer' -f $key, $compressAppliesTo.Replace('"', '""')
+        }
         'Root: HKCU; Subkey: "{0}\command"; ValueType: string; ValueData: """{{app}}\MithrilZip.exe"" --add ""%1"""; Tasks: explorer' -f $key
     }
     return
@@ -171,9 +180,19 @@ for ($index = 0; $index -lt $verbs.Count; $index++) {
     Set-MithrilZipKey "$key\command" @{ '' = ('"{0}" {1} "%1"' -f $app.FullName, $verbs[$index]) }
 }
 foreach ($key in $entries) {
-    Set-MithrilZipKey $key @{ '' = ''; MUIVerb = 'MithrilZip'; Icon = $icon; Position = 'Top'; ExtendedSubCommandsKey = $group; MultiSelectModel = 'Single' }
+    Set-MithrilZipKey $key @{ '' = ''; MUIVerb = 'MithrilZip'; Icon = $icon; ExtendedSubCommandsKey = $group; MultiSelectModel = 'Single' }
+    $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($key, $true)
+    if ($regKey) {
+        try { $regKey.DeleteValue('Position', $false) } finally { $regKey.Dispose() }
+    }
 }
 foreach ($key in $compress) {
-    Set-MithrilZipKey $key @{ MUIVerb = $labels[7]; Icon = $icon; MultiSelectModel = 'Single' }
+    $props = @{ MUIVerb = $labels[7]; Icon = $icon; MultiSelectModel = 'Single' }
+    if ($key -like "$classes\*\*") { $props.AppliesTo = $compressAppliesTo }
+    Set-MithrilZipKey $key $props
+    $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($key, $true)
+    if ($regKey) {
+        try { $regKey.DeleteValue('Position', $false) } finally { $regKey.Dispose() }
+    }
     Set-MithrilZipKey "$key\command" @{ '' = ('"{0}" --add "%1"' -f $app.FullName) }
 }
