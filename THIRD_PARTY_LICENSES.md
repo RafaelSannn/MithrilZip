@@ -1,0 +1,60 @@
+# Third-Party Licenses & Notices
+
+**MithrilZip** itself is licensed under the [MIT License](LICENSE).
+
+Official MithrilZip releases bundle or link against third-party software, icon sets, and color palettes. Each component retains its own upstream license listed below.
+
+---
+
+## 1. Bundled External Engine
+
+### 7-Zip (`7z` / `7zz`) — Igor Pavlov
+- **Website:** https://www.7-zip.org/
+- **Source:** https://github.com/ip7z/7zip/releases/tag/26.06
+- **License:** **GNU LGPL v2.1+**, with BSD-3-Clause components and **Alexander Roshal's unRAR license restriction** (the unRAR source code may not be used to re-create the RAR compression algorithm).
+- **How MithrilZip uses it:** MithrilZip runs `7z` (Windows) or `7zz` (Linux) strictly as a **separate child process** for formats and operations outside the pure-Rust Hybrid Engine fast-path (`.7z`, `.rar`, `.iso`, `.cab`, `.wim`, encrypted ZIPs, exotic methods, split volumes, and archive mutations). Official packages include `engine/License.txt`, `engine/copying.txt`, and on Windows the corresponding upstream source archive (`engine/7z2606-src.7z`).
+- **License text:** https://www.7-zip.org/license.txt
+
+---
+
+## 2. Core Rust Dependencies (Hybrid Engine, UI & Platform)
+
+Exact versions and SPDX expressions verified against `Cargo.lock` for MithrilZip `0.9.0`. All Rust dependencies are permissive open-source licenses compatible with MIT distribution.
+
+| Crate | Version | SPDX License | Role in MithrilZip | Upstream |
+| --- | --- | --- | --- | --- |
+| `zip` | `9.10.1` | `MIT` | Pure-Rust ZIP Central Directory & entry reader | https://github.com/zip-rs/zip2 |
+| `flate2` | `1.1.11` | `MIT OR Apache-2.0` | Deflate/Gzip streaming decompression | https://github.com/rust-lang/flate2-rs |
+| `zlib-rs` | `0.6.9` | `Zlib` | High-speed pure-Rust zlib backend for `flate2` | https://github.com/trifectatechfoundation/zlib-rs |
+| `tar` | `0.4.47` | `MIT OR Apache-2.0` | Single-pass TAR stream reader | https://github.com/composefs/tar-rs |
+| `zstd` / `zstd-safe` | `0.14.6` / `8.5.0` | `BSD-3-Clause` | Zstandard stream decompression bindings | https://github.com/gyscos/zstd-rs |
+| `zstd-sys` | `2.2.1+zstd.1.6.0` | `BSD-3-Clause AND BSD-2-Clause` | Upstream Meta Zstandard C library (BSD-3-Clause) | https://github.com/facebook/zstd |
+| `rayon` | `1.12.0` | `MIT OR Apache-2.0` | Lock-free parallel extraction & integrity checks | https://github.com/rayon-rs/rayon |
+| `crc32fast` | `1.5.6` | `MIT OR Apache-2.0` | SIMD-accelerated CRC-32 verification | https://github.com/srijs/rust-crc32fast |
+| `eframe` / `egui` | `0.34.3` | `MIT OR Apache-2.0` | Immediate-mode desktop GUI framework | https://github.com/emilk/egui |
+| `egui-phosphor` | `0.12.0` | `MIT OR Apache-2.0` | Embedded Phosphor Icons font bindings | https://github.com/amPerl/egui-phosphor |
+| `image` | `0.25.10` | `MIT OR Apache-2.0` | In-memory PNG/JPEG/BMP/ICO decoding for Quick Preview | https://github.com/image-rs/image |
+| `rfd` | `0.16.1` | `MIT` | Native OS file & folder picker dialogs | https://github.com/PolyMeilex/rfd |
+| `ureq` | `3.5.2` | `MIT OR Apache-2.0` | HTTPS client for optional GitHub Releases update check | https://github.com/algesten/ureq |
+| `sha2` | `0.10.9` | `MIT OR Apache-2.0` | SHA-256 verification for files and auto-updates | https://github.com/RustCrypto/hashes |
+| `semver` | `1.0.28` | `MIT OR Apache-2.0` | Semantic version comparison for updater | https://github.com/dtolnay/semver |
+| `serde` / `serde_json` | `1.0.230` / `1.0.157` | `MIT OR Apache-2.0` | GitHub Release metadata parsing | https://github.com/serde-rs/serde |
+| `tempfile` | `3.27.0` | `MIT OR Apache-2.0` | Isolated staging directories for safe extraction | https://github.com/Stebalien/tempfile |
+| `rustix` | `1.1.6` | `Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT` | Safe Linux filesystem syscalls | https://github.com/bytecodealliance/rustix |
+| `windows` / `windows-core` / `windows-sys` | `0.62.2` / `0.61.2` | `MIT OR Apache-2.0` | Windows Shell, COM, DWM Acrylic, Job Objects & WinTrust | https://github.com/microsoft/windows-rs |
+| `clipboard-win` | `5.4.3` | `BSL-1.0` | Windows clipboard interop | https://github.com/DoumanAsh/clipboard-win |
+| `raw-window-handle` | `0.6.2` | `MIT OR Apache-2.0 OR Zlib` | Native window handle interop | https://github.com/rust-windowing/raw-window-handle |
+| `embed-resource` | `3.0.12` | `MIT` | Windows `.rc` icon/manifest embedding at build time | https://github.com/nabijaczleweli/rust-embed-resource |
+
+---
+
+## 3. Icons, Workflow References & Color Palettes
+
+- **Phosphor Icons** — MIT License (https://github.com/phosphor-icons/core)
+- **NanaZip** — MIT License, M2-Team & contributors (workflow reference for Explorer smart extraction; https://github.com/M2Team/NanaZip)
+- **Dracula Theme** — MIT License, Zeno Rocha & contributors (https://draculatheme.com)
+- **Nord (Nord Frost)** — MIT License, Sven Greb / Arctic Ice Studio (https://www.nordtheme.com)
+- **Catppuccin (Catppuccin Mocha)** — MIT License, Catppuccin community (https://catppuccin.com)
+- **Solarized (Solarized Dark)** — MIT License, Ethan Schoonover (https://ethanschoonover.com/solarized/)
+- **Paul Tol – Muted** — Paul Tol, SRON (colorblind-safe qualitative palette; https://sronpersonalpages.nl/~pault/)
+- **MithrilZip Original / Adapted Palettes & File-Type Icons** — MIT License (*Liquid Glass*, *Liquid Glass Dark*, *Cyberpunk (Protanopia Comfort)*, *Arcane (Protanopia Comfort)*, and custom archive MIME/Shell icons)
