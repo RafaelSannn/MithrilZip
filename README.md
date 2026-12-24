@@ -91,6 +91,10 @@ All official builds are compiled exclusively by GitHub Actions and published wit
 ### Windows (x64)
 
 - **[Download MithrilZip-Setup-win-x64.exe](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe)** · [Release notes &amp; SHA256SUMS.txt](https://github.com/RafaelSannn/MithrilZip/releases)
+- **WinGet:**
+  ```powershell
+  winget install RafaelSannn.MithrilZip
+  ```
 - Installs per-user (no admin required), bundles 7-Zip, registers optional Explorer context menus + custom format icons, and supports interactive SHA-256 auto-updates with automatic relaunch. Uninstall anytime via **Settings → Apps → Installed apps**.
 
 ### Linux (x64)
