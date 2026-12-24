@@ -140,7 +140,7 @@ if ($Action -eq 'InstallerEntries') {
         'Root: HKCU; Subkey: "{0}\command"; ValueType: string; ValueData: """{{app}}\MithrilZip.exe"" {1} ""%1"""; Tasks: explorer' -f $key, $verbs[$index]
     }
     foreach ($key in $compress) {
-        $isAllFiles = $key -like "$classes\*\*"
+        $isAllFiles = $key -eq "$classes\*\shell\MithrilZip.Compress"
         $key += '.Setup'
         foreach ($entry in $translations.GetEnumerator()) {
             'Root: HKCU; Subkey: "{0}"; ValueType: string; ValueName: "MUIVerb"; ValueData: "{1}"; Flags: uninsdeletekey; Tasks: explorer; Languages: {2}' -f $key, $entry.Value[7], $locale[$entry.Key]
@@ -188,7 +188,7 @@ foreach ($key in $entries) {
 }
 foreach ($key in $compress) {
     $props = @{ MUIVerb = $labels[7]; Icon = $icon; MultiSelectModel = 'Single' }
-    if ($key -like "$classes\*\*") { $props.AppliesTo = $compressAppliesTo }
+    if ($key -eq "$classes\*\shell\MithrilZip.Compress") { $props.AppliesTo = $compressAppliesTo }
     Set-MithrilZipKey $key $props
     $regKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($key, $true)
     if ($regKey) {

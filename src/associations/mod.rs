@@ -1433,9 +1433,11 @@ text/plain=org.kde.kate.desktop;
         assert!(script.contains(r#"Subkey: "{0}\shell"; ValueType: string; ValueData: "open""#));
         // Detect Windows UI culture via Get-UICulture.
         assert!(script.contains("(Get-UICulture).Name"));
-        // AppliesTo filter on *\shell\MithrilZip.Compress prevents duplicate root menu item on archives.
+        // AppliesTo filter on *\shell\MithrilZip.Compress prevents duplicate root menu item on archives
+        // (must match literal * rather than PowerShell wildcard -like, so Directory is unaffected).
         assert!(script.contains("ValueName: \"AppliesTo\""));
         assert!(script.contains("$props.AppliesTo = $compressAppliesTo"));
+        assert!(!script.contains(r#"-like "$classes\*\*""#));
 
         // Verify Rust AppliesTo filter matches every supported archive extension.
         let filter = compress_applies_to_filter();
