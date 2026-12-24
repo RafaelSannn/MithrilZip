@@ -44,6 +44,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputBaseFilename={#SetupBaseName}
 SetupIconFile={#SetupIcon}
+UninstallDisplayName={#AppDisplayName}
 UninstallDisplayIcon={app}\MithrilZip.exe
 Compression=lzma2
 SolidCompression=yes
