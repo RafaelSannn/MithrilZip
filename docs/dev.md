@@ -25,7 +25,7 @@ For unattended installation, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. Set
 
 | Path | Responsibility |
 | --- | --- |
-| `src/archive/` | Hybrid archive engine (`backend.rs` `ArchiveBackend` trait & magic-byte dispatcher, `native_zip.rs` lock-free parallel pure-Rust `.zip` with `rayon` + `zlib-rs` + `crc32fast`, `native_tar.rs` single-pass `.tar`/`.tar.gz`/`.tar.zst`/`.zst`, `exec.rs` 7-Zip child hardening/progress, `listing.rs` parser/verification, `preview.rs` bounded streaming). |
+| `src/archive/` | Hybrid archive engine (`backend.rs` `ArchiveBackend` trait & magic-byte dispatcher, `native_zip.rs` lock-free parallel pure-Rust `.zip` with `rayon` + `zlib-rs` + `crc32fast`, `native_tar.rs` single-pass `.tar`/`.tar.gz`/`.tar.bz2`/`.tar.xz`/`.tar.zst`/`.gz`/`.bz2`/`.xz`/`.zst`, `exec.rs` 7-Zip child hardening/progress, `listing.rs` parser/verification, `preview.rs` bounded streaming). |
 | `src/desktop/` | The egui interface, CLI dispatch, compact extract/compress window, Quick Preview (`preview.rs`), dialogs, selection, navigation, and cancellable background work. |
 | `src/fs_browser/` | Built-in file browser, OS visibility rules, XDG/Windows standard places, Quick Access / KDE & GTK bookmarks, and drives. |
 | `src/associations/` | Per-user file associations split into `mod.rs` (specs/API), `win.rs` (Windows HKCU/`UserChoice`), and `linux.rs` (`xdg-mime`/`mimeapps.list` + KDE Dolphin menus). |

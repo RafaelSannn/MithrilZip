@@ -40,7 +40,7 @@
 
     <section id="engine" aria-labelledby="engine-title">
       <h2 id="engine-title">Hybrid Engine — Pure Rust + invisible 7zz fallback</h2>
-      <p>Zero-<code>unsafe</code> pure-Rust backends power single-volume <code>.zip</code> (<code>rayon</code> + <code>flate2</code>/<code>zlib-rs</code> + <code>crc32fast</code>) and streaming <code>.tar</code> / <code>.tar.gz</code> / <code>.tar.zst</code> / <code>.zst</code>, falling back seamlessly to bundled <code>7zz</code> for <code>.7z</code>, <code>.rar</code>, <code>.iso</code>, encrypted packages, and split volumes. Measured on Ryzen 7 5700X (<a href="https://github.com/RafaelSannn/MithrilZip/blob/main/docs/benchmarks.md">full benchmark report</a>):</p>
+      <p>Zero-<code>unsafe</code> pure-Rust backends power single-volume <code>.zip</code> (<code>rayon</code> + <code>flate2</code>/<code>zlib-rs</code> + <code>crc32fast</code>) and streaming <code>.tar</code> / <code>.tar.gz</code> / <code>.tar.bz2</code> / <code>.tar.xz</code> / <code>.tar.zst</code> / <code>.gz</code> / <code>.bz2</code> / <code>.xz</code> / <code>.zst</code>, falling back seamlessly to bundled <code>7zz</code> for <code>.7z</code>, <code>.rar</code>, <code>.iso</code>, encrypted packages, and split volumes. Measured on Ryzen 7 5700X (<a href="https://github.com/RafaelSannn/MithrilZip/blob/main/docs/benchmarks.md">full benchmark report</a>):</p>
       <div class="stats">
         <div class="stat"><strong>8.16×</strong><span>Faster 10k-file <code>.zip</code> cold listing (<strong>8.8 ms</strong> vs 71.7 ms <code>7zz</code>)</span></div>
         <div class="stat"><strong>15.90×</strong><span>Faster 256 MiB <code>.zip</code> extract (<strong>32.7 ms</strong> vs 520.6 ms <code>7zz</code>; 12.56× vs <code>ark</code>)</span></div>
@@ -125,7 +125,7 @@ cd MithrilZip-*-linux-x64
     <section id="formats" aria-labelledby="formats-title">
       <h2 id="formats-title">Supported formats</h2>
       <dl class="formats">
-        <dt>Pure-Rust Fast-Path</dt><dd>Single-volume <code>.zip</code>, <code>.tar</code>, <code>.tar.gz</code> / <code>.tgz</code>, <code>.tar.zst</code> / <code>.tzst</code>, and <code>.zst</code>.</dd>
+        <dt>Pure-Rust Fast-Path</dt><dd>Single-volume <code>.zip</code>, <code>.tar</code>, <code>.tar.gz</code> / <code>.tgz</code>, <code>.tar.bz2</code> / <code>.tbz2</code>, <code>.tar.xz</code> / <code>.txz</code>, <code>.tar.zst</code> / <code>.tzst</code>, plus standalone <code>.gz</code>, <code>.bz2</code>, <code>.xz</code> and <code>.zst</code> (large <code>.xz</code>/<code>.bz2</code> are delegated to 7-Zip).</dd>
         <dt>Create &amp; Edit</dt><dd>Create ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ, and WIM (with password/AES encryption and split volumes). Direct in-archive edit for single-volume ZIP, 7z, TAR, and WIM.</dd>
         <dt>Open &amp; Extract (7-Zip fallback)</dt><dd>RAR/RAR5, ZIPX, 7z, TAR.BZ2, TAR.XZ, GZIP, BZIP2, XZ, CAB, ISO, WIM, RPM, DEB, DMG, split volumes, and other 7-Zip formats.</dd>
       </dl>

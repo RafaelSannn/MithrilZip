@@ -1,14 +1,6 @@
-**/bin/
-**/obj/
 /.tools/
 /dist/
-/.vs/
 /target/
-/MithrilZip.slnx
-/src/MithrilZip.Core/
-/src/MithrilZip.Windows/
-/tests/MithrilZip.Smoke/
-*.user
 *.pdb
 Thumbs.db
 .DS_Store

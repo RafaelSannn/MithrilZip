@@ -92,11 +92,21 @@ enum TarFlavor {
     Standalone(Codec),
 }
 
-/// True when `name` (lowercase file name) is a stream/tar-stream format handled natively and the
-/// leading `magic` bytes match that codec. Mismatches fall back to 7-Zip in `probe_backend`.
-pub(super) fn stream_magic_matches(name: &str, magic: &[u8]) -> bool {
+/// Packed-size ceiling above which `.xz`/`.bz2` streams are delegated to multi-threaded `7zz`.
+/// Benchmarks (48 MiB payload) showed the single-threaded pure-Rust XZ/BZip2 decoders at ~3-4x the
+/// wall time of `7zz`, while small archives are faster natively (no process spawn).
+pub(super) const SLOW_CODEC_MAX_PACKED_BYTES: u64 = 8 * 1024 * 1024;
+
+/// True when `name` (lowercase file name) is a stream/tar-stream format handled natively, the
+/// leading `magic` bytes match that codec, and (for slower pure-Rust codecs) the archive is small
+/// enough. Everything else falls back to 7-Zip in `probe_backend`.
+pub(super) fn stream_magic_matches(name: &str, magic: &[u8], packed_len: u64) -> bool {
     match detect_flavor(Path::new(name)) {
-        Some(TarFlavor::Tar(codec) | TarFlavor::Standalone(codec)) => codec.magic_matches(magic),
+        Some(TarFlavor::Tar(codec) | TarFlavor::Standalone(codec)) => {
+            codec.magic_matches(magic)
+                && (!matches!(codec, Codec::Xz | Codec::Bzip2)
+                    || packed_len <= SLOW_CODEC_MAX_PACKED_BYTES)
+        }
         _ => false,
     }
 }
@@ -1219,6 +1229,28 @@ mod tests {
         // Hardlinks resolve from archive root, so `../` escapes even from nested folders.
         assert!(is_link_target_escaping("a/b/hlink", "../outside.txt", true));
         assert!(!is_link_target_escaping("a/b/hlink", "a/target.txt", true));
+    }
+
+    #[test]
+    fn stream_routing_requires_magic_and_delegates_large_xz_bz2_to_sevenzip() {
+        let xz = [0xfd, b'7', b'z', b'X', b'Z', 0x00];
+        let small = SLOW_CODEC_MAX_PACKED_BYTES;
+        let large = SLOW_CODEC_MAX_PACKED_BYTES + 1;
+        assert!(stream_magic_matches("a.xz", &xz, small));
+        assert!(stream_magic_matches("a.tar.xz", &xz, small));
+        assert!(!stream_magic_matches("a.xz", &xz, large));
+        assert!(!stream_magic_matches("a.txz", &xz, large));
+        assert!(stream_magic_matches("a.bz2", b"BZh9", small));
+        assert!(!stream_magic_matches("a.tar.bz2", b"BZh9", large));
+        // Gzip/Zstd stay native at any size; mismatched magic never routes natively.
+        assert!(stream_magic_matches("a.gz", &[0x1f, 0x8b], u64::MAX));
+        assert!(stream_magic_matches(
+            "a.tar.zst",
+            &[0x28, 0xb5, 0x2f, 0xfd],
+            u64::MAX
+        ));
+        assert!(!stream_magic_matches("a.bz2", &[0x1f, 0x8b], small));
+        assert!(!stream_magic_matches("a.zip", &[0x1f, 0x8b], small));
     }
 
     #[test]

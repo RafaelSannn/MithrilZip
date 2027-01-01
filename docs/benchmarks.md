@@ -41,3 +41,15 @@ Optional environment variables:
 - `MITHRILZIP_BENCH_RUNS=5` — number of timed runs per engine (after 1 warmup).
 - `MITHRILZIP_BENCH_DIR=/tmp/mithrilzip-bench` — scratch directory (auto-removed on exit).
 - `MITHRILZIP_7ZIP=/path/to/7zz` — explicit `7zz` / `7z` executable path.
+
+## Stream Codecs (0.10.0): `.gz`, `.bz2`, `.xz`
+
+Single 48 MiB synthetic text payload, `--release`, best of 3 runs, extraction via `mithrilzip --batch-cli` (Pure-Rust) vs `7zz x` (same machine as above):
+
+| Format (packed) | MithrilZip Pure-Rust | `7zz` | Native / `7zz` | Peak RSS (native / `7zz`) |
+| --- | --- | --- | --- | --- |
+| `.gz` (23.0 MiB) | 213 ms | 225 ms | 0.95x | 12 MiB / 12 MiB |
+| `.bz2` (14.5 MiB) | 2290 ms | 595 ms | 3.85x | 12 MiB / 12 MiB |
+| `.xz` (17.1 MiB) | 1135 ms | 348 ms | 3.26x | 17 MiB / 12 MiB |
+
+Because the single-threaded pure-Rust `.xz`/`.bz2` decoders are >3x slower than multi-threaded `7zz` on large inputs, `.xz`/`.bz2` (and their `.tar.*` aliases) above **8 MiB packed** are routed to `7zz`; smaller ones stay native (no process spawn). `.gz` stays native at any size.

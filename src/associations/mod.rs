@@ -1082,7 +1082,9 @@ mod tests {
         let all = all_extensions();
         assert_eq!(all.len(), FORMAT_SPECS.len());
         assert!(all.contains(".tar"));
-        assert!(all.contains(".zst"));
+        for ext in [".gz", ".bz2", ".tbz", ".tbz2", ".xz", ".txz", ".zst"] {
+            assert!(all.contains(ext), "missing {ext}");
+        }
         assert!(all.contains(".iso"));
         assert!(all.contains(".wim"));
         assert_eq!(spec_for_extension("ZIP").unwrap().prog_id, "MithrilZip.Zip");

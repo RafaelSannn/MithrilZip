@@ -40,7 +40,7 @@
 
     <section id="motor" aria-labelledby="motor-titulo">
       <h2 id="motor-titulo">Motor Híbrido — Rust puro + fallback invisível para 7zz</h2>
-      <p>Backends em Rust puro (zero <code>unsafe</code>) aceleram <code>.zip</code> de volume único (<code>rayon</code> + <code>flate2</code>/<code>zlib-rs</code> + <code>crc32fast</code>) e fluxos <code>.tar</code> / <code>.tar.gz</code> / <code>.tar.zst</code> / <code>.zst</code>, com fallback automático para o <code>7zz</code> embutido em <code>.7z</code>, <code>.rar</code>, <code>.iso</code>, pacotes criptografados e volumes divididos. Medido em Ryzen 7 5700X (<a href="https://github.com/RafaelSannn/MithrilZip/blob/main/docs/benchmarks.md">relatório completo</a>):</p>
+      <p>Backends em Rust puro (zero <code>unsafe</code>) aceleram <code>.zip</code> de volume único (<code>rayon</code> + <code>flate2</code>/<code>zlib-rs</code> + <code>crc32fast</code>) e fluxos <code>.tar</code> / <code>.tar.gz</code> / <code>.tar.bz2</code> / <code>.tar.xz</code> / <code>.tar.zst</code> / <code>.gz</code> / <code>.bz2</code> / <code>.xz</code> / <code>.zst</code>, com fallback automático para o <code>7zz</code> embutido em <code>.7z</code>, <code>.rar</code>, <code>.iso</code>, pacotes criptografados e volumes divididos. Medido em Ryzen 7 5700X (<a href="https://github.com/RafaelSannn/MithrilZip/blob/main/docs/benchmarks.md">relatório completo</a>):</p>
       <div class="stats">
         <div class="stat"><strong>8,16×</strong><span>Mais rápido ao listar 10 mil arquivos <code>.zip</code> (<strong>8,8 ms</strong> vs 71,7 ms no <code>7zz</code>)</span></div>
         <div class="stat"><strong>15,90×</strong><span>Mais rápido extraindo 256 MiB <code>.zip</code> (<strong>32,7 ms</strong> vs 520,6 ms <code>7zz</code>; 12,56× vs <code>ark</code>)</span></div>
@@ -125,7 +125,7 @@ cd MithrilZip-*-linux-x64
     <section id="formatos" aria-labelledby="formatos-titulo">
       <h2 id="formatos-titulo">Formatos</h2>
       <dl class="formats">
-        <dt>Fast-Path em Rust puro</dt><dd><code>.zip</code> de volume único, <code>.tar</code>, <code>.tar.gz</code> / <code>.tgz</code>, <code>.tar.zst</code> / <code>.tzst</code> e <code>.zst</code>.</dd>
+        <dt>Fast-Path em Rust puro</dt><dd><code>.zip</code> de volume único, <code>.tar</code>, <code>.tar.gz</code> / <code>.tgz</code>, <code>.tar.bz2</code> / <code>.tbz2</code>, <code>.tar.xz</code> / <code>.txz</code>, <code>.tar.zst</code> / <code>.tzst</code> e fluxos avulsos <code>.gz</code>, <code>.bz2</code>, <code>.xz</code> e <code>.zst</code> (<code>.xz</code>/<code>.bz2</code> grandes vão para o 7-Zip).</dd>
         <dt>Criar e Editar</dt><dd>Crie ZIP, 7z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ e WIM (com senha/AES e volumes divididos). Edição interna em ZIP, 7z, TAR e WIM de volume único.</dd>
         <dt>Abrir e Extrair (fallback 7-Zip)</dt><dd>RAR/RAR5, ZIPX, 7z, TAR.BZ2, TAR.XZ, GZIP, BZIP2, XZ, CAB, ISO, WIM, RPM, DEB, DMG, volumes divididos e demais formatos do 7-Zip.</dd>
       </dl>

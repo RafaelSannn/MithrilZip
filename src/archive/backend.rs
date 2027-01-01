@@ -168,8 +168,13 @@ pub fn probe_backend(path: &Path) -> BackendKind {
     }
 
     // Pure-Rust streams (.gz/.bz2/.xz/.zst and their .tar.* / .t* aliases) routed only when the
-    // leading magic bytes match the codec (1F 8B, "BZh", FD 37 7A 58 5A 00, 28 B5 2F FD).
-    if super::native_tar::stream_magic_matches(&name, magic) {
+    // leading magic bytes match the codec (1F 8B, "BZh", FD 37 7A 58 5A 00, 28 B5 2F FD). Large
+    // `.xz`/`.bz2` (> 8 MiB packed) go to multi-threaded 7-Zip, which benchmarked ~3-4x faster.
+    if super::native_tar::stream_magic_matches(
+        &name,
+        magic,
+        fs::metadata(path).map_or(0, |m| m.len()),
+    ) {
         return BackendKind::NativeTar;
     }
 
