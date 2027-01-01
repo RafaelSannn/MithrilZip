@@ -1234,29 +1234,15 @@ fn adversarial_path_link_reserved_names_and_ads_hardening() {
         );
     }
 
-    // 2. Windows reserved device names (CON, NUL, AUX, PRN, COM1, LPT1), \\?\ prefixes, and ADS (:).
-    let hostile_names = [
-        "CON",
-        "NUL",
-        "AUX",
-        "PRN",
-        "COM1",
-        "LPT1",
-        "sub/con.txt",
-        "sub/NUL.log",
-        r"\\?\C:\Windows\evil.txt",
-        r"\\?\evil.txt",
-        "safe.txt:Zone.Identifier",
-        "payload.txt:hidden.exe",
-    ];
-    for (idx, bad) in hostile_names.iter().enumerate() {
-        let zip_path = work.path().join(format!("hostile_{idx}.zip"));
+    // 2. Cross-platform hostile prefixes (\\?\ extended paths) must be rejected/hidden everywhere.
+    let cross_platform_hostile = [r"\\?\C:\Windows\evil.txt", r"\\?\evil.txt"];
+    for (idx, bad) in cross_platform_hostile.iter().enumerate() {
+        let zip_path = work.path().join(format!("hostile_prefix_{idx}.zip"));
         write_raw_zip_entries(&zip_path, &[(bad, b"x", 0o100_644 << 16)]);
         let archive = engine.open(&zip_path, None, &stop).unwrap();
         assert_eq!(archive.backend, BackendKind::NativeZip);
-        let dest = work.path().join(format!("dest_zip_{idx}"));
+        let dest = work.path().join(format!("dest_zip_prefix_{idx}"));
         fs::create_dir_all(&dest).unwrap();
-        // Either hidden at listing time (normalize rejected \\?\) or rejected at extract (valid_name).
         let res = engine.extract(&archive, &dest, None, None, &stop);
         assert!(
             res.is_err() || archive.hidden > 0,
@@ -1264,25 +1250,76 @@ fn adversarial_path_link_reserved_names_and_ads_hardening() {
         );
     }
 
-    // 3. Same hostile names inside .tar.xz must never be written to destination.
-    let tar_hostile = work.path().join("hostile.tar");
-    let tar_items: Vec<(&str, u8, &str, &[u8])> = hostile_names
+    let tar_prefix = work.path().join("hostile_prefix.tar");
+    let tar_prefix_items: Vec<(&str, u8, &str, &[u8])> = cross_platform_hostile
         .iter()
         .map(|&n| (n, b'0', "", b"x".as_slice()))
         .collect();
-    write_raw_tar_entries(&tar_hostile, &tar_items);
-    let txz = work.path().join("hostile.tar.xz");
+    write_raw_tar_entries(&tar_prefix, &tar_prefix_items);
+    let txz_prefix = work.path().join("hostile_prefix.tar.xz");
     fs::write(
-        &txz,
-        compress_stream("xz", &fs::read(&tar_hostile).unwrap()),
+        &txz_prefix,
+        compress_stream("xz", &fs::read(&tar_prefix).unwrap()),
     )
     .unwrap();
-    let archive = engine.open(&txz, None, &stop).unwrap();
+    let archive = engine.open(&txz_prefix, None, &stop).unwrap();
     assert_eq!(archive.backend, BackendKind::NativeTar);
-    let dest = work.path().join("dest_hostile_txz");
+    let dest = work.path().join("dest_hostile_prefix_txz");
     fs::create_dir_all(&dest).unwrap();
     assert!(
         engine.extract(&archive, &dest, None, None, &stop).is_err(),
-        "hostile.tar.xz must reject reserved names / ADS / \\\\?\\ paths"
+        "hostile_prefix.tar.xz must reject \\\\?\\ paths"
     );
+
+    // 3. Windows-only extraction rules: reserved device names (CON, NUL, AUX, PRN, COM1, LPT1)
+    // and Alternate Data Streams (:). Cross-platform unit coverage lives in `listing::tests`.
+    #[cfg(windows)]
+    {
+        let windows_hostile = [
+            "CON",
+            "NUL",
+            "AUX",
+            "PRN",
+            "COM1",
+            "LPT1",
+            "sub/con.txt",
+            "sub/NUL.log",
+            "safe.txt:Zone.Identifier",
+            "payload.txt:hidden.exe",
+        ];
+        for (idx, bad) in windows_hostile.iter().enumerate() {
+            let zip_path = work.path().join(format!("hostile_win_{idx}.zip"));
+            write_raw_zip_entries(&zip_path, &[(bad, b"x", 0o100_644 << 16)]);
+            let archive = engine.open(&zip_path, None, &stop).unwrap();
+            assert_eq!(archive.backend, BackendKind::NativeZip);
+            let dest = work.path().join(format!("dest_zip_win_{idx}"));
+            fs::create_dir_all(&dest).unwrap();
+            let res = engine.extract(&archive, &dest, None, None, &stop);
+            assert!(
+                res.is_err() || archive.hidden > 0,
+                "ZIP entry {bad:?} must be rejected on Windows"
+            );
+        }
+
+        let tar_win = work.path().join("hostile_win.tar");
+        let tar_win_items: Vec<(&str, u8, &str, &[u8])> = windows_hostile
+            .iter()
+            .map(|&n| (n, b'0', "", b"x".as_slice()))
+            .collect();
+        write_raw_tar_entries(&tar_win, &tar_win_items);
+        let txz_win = work.path().join("hostile_win.tar.xz");
+        fs::write(
+            &txz_win,
+            compress_stream("xz", &fs::read(&tar_win).unwrap()),
+        )
+        .unwrap();
+        let archive = engine.open(&txz_win, None, &stop).unwrap();
+        assert_eq!(archive.backend, BackendKind::NativeTar);
+        let dest = work.path().join("dest_hostile_win_txz");
+        fs::create_dir_all(&dest).unwrap();
+        assert!(
+            engine.extract(&archive, &dest, None, None, &stop).is_err(),
+            "hostile_win.tar.xz must reject Windows reserved names / ADS"
+        );
+    }
 }

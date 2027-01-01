@@ -260,12 +260,15 @@ pub(super) fn safe_path(root: &Path, relative: &str) -> Result<PathBuf> {
 }
 
 pub fn valid_name(name: &str) -> bool {
-    if name.is_empty()
-        || matches!(name, "." | "..")
-        || name.chars().any(char::is_control)
-        || name.contains(':')
-    {
+    valid_name_for_platform(name, cfg!(windows))
+}
+
+pub(crate) fn valid_name_for_platform(name: &str, is_windows: bool) -> bool {
+    if name.is_empty() || matches!(name, "." | "..") || name.chars().any(char::is_control) {
         return false;
+    }
+    if !is_windows {
+        return true;
     }
     let stem = name
         .split('.')
@@ -273,20 +276,16 @@ pub fn valid_name(name: &str) -> bool {
         .unwrap_or("")
         .trim_end()
         .to_ascii_uppercase();
-    let is_windows_reserved = matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || stem
-        .strip_prefix("COM")
-        .or_else(|| stem.strip_prefix("LPT"))
-        .is_some_and(|suffix| suffix.chars().count() == 1 && "0123456789¹²³".contains(suffix));
-    if is_windows_reserved {
-        return false;
-    }
-    if !cfg!(windows) {
-        return true;
-    }
-    !name.contains(['<', '>', '"', '|', '?', '*', '\\']) && !name.ends_with([' ', '.'])
+    !name.contains(['<', '>', ':', '"', '|', '?', '*', '\\'])
+        && !name.ends_with([' ', '.'])
+        && !matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        )
+        && !stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|suffix| suffix.chars().count() == 1 && "0123456789¹²³".contains(suffix))
 }
 
 pub(super) fn disk_key(name: &str) -> String {
@@ -413,4 +412,63 @@ pub(super) fn inputs(paths: &[PathBuf], target: &Path) -> Result<Vec<String>> {
         inputs.push(value.to_owned());
     }
     Ok(inputs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_name_enforces_windows_rules_and_keeps_posix_names_on_linux() {
+        // Common invalid names on all platforms.
+        for bad in ["", ".", "..", "a\0b", "line\nbreak"] {
+            assert!(!valid_name_for_platform(bad, false));
+            assert!(!valid_name_for_platform(bad, true));
+        }
+
+        // POSIX allows colons (timestamps, manpages) and Windows device names like `aux`.
+        for posix_ok in [
+            "backup_19:30.log",
+            "aux",
+            "AUX",
+            "con.txt",
+            "man:3",
+            "trailing.",
+        ] {
+            assert!(
+                valid_name_for_platform(posix_ok, false),
+                "Linux should allow {posix_ok:?}"
+            );
+        }
+
+        // Windows blocks ADS (:), reserved device names, invalid chars, and trailing space/dot.
+        for win_bad in [
+            "CON",
+            "PRN",
+            "AUX",
+            "NUL",
+            "CONIN$",
+            "CONOUT$",
+            "COM1",
+            "COM9",
+            "LPT1",
+            "LPT9",
+            "con.txt",
+            "NUL.log",
+            "safe.txt:Zone.Identifier",
+            "payload.txt:hidden.exe",
+            "backup_19:30.log",
+            "bad<name>",
+            "trailing ",
+            "trailing.",
+        ] {
+            assert!(
+                !valid_name_for_platform(win_bad, true),
+                "Windows must reject {win_bad:?}"
+            );
+        }
+
+        assert!(valid_name_for_platform("normal_file-01.tar.xz", true));
+        assert!(valid_name_for_platform("normal_file-01.tar.xz", false));
+    }
 }
