@@ -160,11 +160,55 @@ impl Icon {
 pub fn configure_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Light);
+    register_system_fallback_fonts(&mut fonts);
     ctx.set_fonts(fonts);
     ctx.options_mut(|options| {
         options.tessellation_options.feathering_size_in_pixels = 1.25;
         options.tessellation_options.bezier_tolerance = 0.05;
     });
+}
+
+/// Discovers and registers OS-provided fallback fonts into `egui`'s font definitions
+/// so CJK and other scripts absent from the bundled default fonts render without tofu boxes.
+///
+/// The system fonts are appended to the end of both `Proportional` and `Monospace`
+/// fallback chains, preserving `egui`'s default Latin fonts and `egui-phosphor` icons first.
+/// Files larger than `MAX_FONT_FILE_BYTES` (e.g. giant multi-script SuperTTCs) are skipped
+/// to avoid excessive memory usage and slow startup; at most `MAX_FALLBACK_FONTS` files are loaded.
+fn register_system_fallback_fonts(fonts: &mut egui::FontDefinitions) {
+    const MAX_FONT_FILE_BYTES: u64 = 64 * 1024 * 1024;
+    const MAX_FALLBACK_FONTS: usize = 8;
+
+    let mut added = 0usize;
+    for path in crate::platform::system_fallback_font_paths() {
+        if added >= MAX_FALLBACK_FONTS {
+            break;
+        }
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_FONT_FILE_BYTES {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let key = format!("system_fallback_{added}");
+        fonts
+            .font_data
+            .insert(key.clone(), egui::FontData::from_owned(bytes).into());
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .push(key.clone());
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .push(key);
+        added += 1;
+    }
 }
 
 #[cfg(windows)]
@@ -1647,5 +1691,27 @@ mod tests {
             eta.update(1.0, t0 + Duration::from_secs(6)),
             EtaDisplay::Remaining(0)
         );
+    }
+
+    #[test]
+    fn configure_fonts_registers_system_fallback_with_cjk_glyphs() {
+        let paths = crate::platform::system_fallback_font_paths();
+        assert!(
+            !paths.is_empty(),
+            "expected at least one dynamically discovered system font path"
+        );
+        let ctx = egui::Context::default();
+        configure_fonts(&ctx);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let font_id = egui::FontId::proportional(14.0);
+            let missing_cjk: Vec<char> = "中文测试日本語かな"
+                .chars()
+                .filter(|&ch| !ui.fonts_mut(|f| f.has_glyph(&font_id, ch)))
+                .collect();
+            assert!(
+                missing_cjk.is_empty(),
+                "missing glyphs after configure_fonts: {missing_cjk:?} (discovered paths: {paths:?})"
+            );
+        });
     }
 }
