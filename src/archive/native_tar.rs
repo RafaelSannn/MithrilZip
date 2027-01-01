@@ -29,11 +29,76 @@ const PREVIEW_CHUNK_SIZE: usize = 8 * 1024;
 const TAR_PREVIEW_SCAN_BUDGET: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Codec {
+    Gzip,
+    Bzip2,
+    Xz,
+    Zstd,
+}
+
+impl Codec {
+    /// Human-readable method label shown in listings and error messages.
+    fn method(self) -> &'static str {
+        match self {
+            Self::Gzip => "GZip",
+            Self::Bzip2 => "BZip2",
+            Self::Xz => "XZ",
+            Self::Zstd => "Zstd",
+        }
+    }
+
+    fn wrapper(self) -> &'static str {
+        match self {
+            Self::Gzip => "gzip",
+            Self::Bzip2 => "bzip2",
+            Self::Xz => "xz",
+            Self::Zstd => "zstd",
+        }
+    }
+
+    fn standalone_suffix(self) -> &'static str {
+        match self {
+            Self::Gzip => ".gz",
+            Self::Bzip2 => ".bz2",
+            Self::Xz => ".xz",
+            Self::Zstd => ".zst",
+        }
+    }
+
+    fn magic_matches(self, head: &[u8]) -> bool {
+        match self {
+            Self::Gzip => head.starts_with(&[0x1f, 0x8b]),
+            Self::Bzip2 => head.starts_with(b"BZh"),
+            Self::Xz => head.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0x00]),
+            Self::Zstd => head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]),
+        }
+    }
+
+    /// Wraps `reader` in the pure-Rust streaming decoder for this codec.
+    fn decoder<'a, R: Read + 'a>(self, reader: R) -> io::Result<Box<dyn Read + 'a>> {
+        Ok(match self {
+            Self::Gzip => Box::new(MultiGzDecoder::new(reader)),
+            Self::Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(reader)),
+            Self::Xz => Box::new(lzma_rust2::XzReader::new(reader, true)),
+            Self::Zstd => Box::new(zstd::stream::read::Decoder::new(reader)?),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TarFlavor {
     PlainTar,
-    TarGz,
-    TarZst,
-    StandaloneZst,
+    Tar(Codec),
+    Standalone(Codec),
+}
+
+/// True when `name` (lowercase file name) is a stream/tar-stream format handled natively and the
+/// leading `magic` bytes match that codec. Mismatches fall back to 7-Zip in `probe_backend`.
+pub(super) fn stream_magic_matches(name: &str, magic: &[u8]) -> bool {
+    match detect_flavor(Path::new(name)) {
+        Some(TarFlavor::Tar(codec) | TarFlavor::Standalone(codec)) => codec.magic_matches(magic),
+        _ => false,
+    }
 }
 
 pub(super) struct NativeTarBackend;
@@ -42,6 +107,22 @@ impl NativeTarBackend {
     pub(super) fn new() -> Self {
         Self
     }
+}
+
+fn counting_file(
+    path: &Path,
+    counter: &Arc<AtomicU64>,
+) -> io::Result<CountingReader<BufReader<File>>> {
+    Ok(CountingReader::new(
+        BufReader::with_capacity(CHUNK_SIZE, File::open(path)?),
+        Arc::clone(counter),
+    ))
+}
+
+fn open_decoder<'a, R: Read + 'a>(codec: Codec, reader: R) -> BackendResult<Box<dyn Read + 'a>> {
+    codec
+        .decoder(reader)
+        .map_err(|e| map_stream_io_error(codec.method(), e))
 }
 
 impl ArchiveBackend for NativeTarBackend {
@@ -64,17 +145,13 @@ impl ArchiveBackend for NativeTarBackend {
 
         let listing = match flavor {
             TarFlavor::PlainTar => list_plain_tar(path, file_size, progress, &last_pct, cancel)?,
-            TarFlavor::TarGz => {
-                let reader = CountingReader::new(
-                    BufReader::with_capacity(CHUNK_SIZE, File::open(path)?),
-                    Arc::clone(&compressed_read),
-                );
-                let decoder = MultiGzDecoder::new(reader);
+            TarFlavor::Tar(codec) => {
+                let decoder = open_decoder(codec, counting_file(path, &compressed_read)?)?;
                 list_tar_stream(
                     path,
                     decoder,
-                    Some("gzip"),
-                    "GZip",
+                    Some(codec.wrapper()),
+                    codec.method(),
                     file_size,
                     &compressed_read,
                     progress,
@@ -82,27 +159,9 @@ impl ArchiveBackend for NativeTarBackend {
                     cancel,
                 )?
             }
-            TarFlavor::TarZst => {
-                let reader = CountingReader::new(
-                    BufReader::with_capacity(CHUNK_SIZE, File::open(path)?),
-                    Arc::clone(&compressed_read),
-                );
-                let decoder = zstd::stream::read::Decoder::new(reader)
-                    .map_err(|e| map_stream_io_error("Zstd", e))?;
-                list_tar_stream(
-                    path,
-                    decoder,
-                    Some("zstd"),
-                    "Zstd",
-                    file_size,
-                    &compressed_read,
-                    progress,
-                    &last_pct,
-                    cancel,
-                )?
-            }
-            TarFlavor::StandaloneZst => list_standalone_zst(
+            TarFlavor::Standalone(codec) => list_standalone(
                 path,
+                codec,
                 file_size,
                 &compressed_read,
                 progress,
@@ -129,54 +188,30 @@ impl ArchiveBackend for NativeTarBackend {
         let last_pct = AtomicU8::new(u8::MAX);
 
         match flavor {
-            TarFlavor::StandaloneZst => extract_standalone_zst(
+            TarFlavor::Standalone(codec) => extract_standalone(
                 req,
+                codec,
                 file_size,
                 &compressed_read,
                 progress,
                 &last_pct,
                 cancel,
             ),
-            TarFlavor::PlainTar => {
-                let reader = CountingReader::new(
-                    BufReader::with_capacity(CHUNK_SIZE, File::open(&req.archive.payload)?),
-                    Arc::clone(&compressed_read),
-                );
-                extract_tar_stream(
-                    req,
-                    reader,
-                    false,
-                    file_size,
-                    &compressed_read,
-                    progress,
-                    &last_pct,
-                    cancel,
-                )
-            }
-            TarFlavor::TarGz => {
-                let reader = CountingReader::new(
-                    BufReader::with_capacity(CHUNK_SIZE, File::open(&req.archive.payload)?),
-                    Arc::clone(&compressed_read),
-                );
-                let decoder = MultiGzDecoder::new(reader);
-                extract_tar_stream(
-                    req,
-                    decoder,
-                    true,
-                    file_size,
-                    &compressed_read,
-                    progress,
-                    &last_pct,
-                    cancel,
-                )
-            }
-            TarFlavor::TarZst => {
-                let reader = CountingReader::new(
-                    BufReader::with_capacity(CHUNK_SIZE, File::open(&req.archive.payload)?),
-                    Arc::clone(&compressed_read),
-                );
-                let decoder = zstd::stream::read::Decoder::new(reader)
-                    .map_err(|e| map_stream_io_error("Zstd", e))?;
+            TarFlavor::PlainTar => extract_tar_stream(
+                req,
+                counting_file(&req.archive.payload, &compressed_read)?,
+                false,
+                file_size,
+                &compressed_read,
+                progress,
+                &last_pct,
+                cancel,
+            ),
+            TarFlavor::Tar(codec) => {
+                let decoder = open_decoder(
+                    codec,
+                    counting_file(&req.archive.payload, &compressed_read)?,
+                )?;
                 extract_tar_stream(
                     req,
                     decoder,
@@ -201,27 +236,15 @@ impl ArchiveBackend for NativeTarBackend {
     ) -> BackendResult<PreviewPayload> {
         check(cancel)?;
         let flavor = detect_flavor(&archive.payload).ok_or(BackendError::Fallback)?;
+        let file = BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?);
         match flavor {
-            TarFlavor::StandaloneZst => {
-                let file = BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?);
-                let mut decoder = zstd::stream::read::Decoder::new(file)
-                    .map_err(|e| map_stream_io_error("Zstd", e))?;
+            TarFlavor::Standalone(codec) => {
+                let mut decoder = open_decoder(codec, file)?;
                 read_preview_bounded(&mut decoder, max_bytes, cancel)
             }
-            TarFlavor::PlainTar => {
-                let file = BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?);
-                preview_plain_tar(file, entry, max_bytes, cancel)
-            }
-            TarFlavor::TarGz => {
-                let file = BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?);
-                let decoder = MultiGzDecoder::new(file);
-                preview_tar_stream(decoder, entry, max_bytes, cancel)
-            }
-            TarFlavor::TarZst => {
-                let file = BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?);
-                let decoder = zstd::stream::read::Decoder::new(file)
-                    .map_err(|e| map_stream_io_error("Zstd", e))?;
-                preview_tar_stream(decoder, entry, max_bytes, cancel)
+            TarFlavor::PlainTar => preview_plain_tar(file, entry, max_bytes, cancel),
+            TarFlavor::Tar(codec) => {
+                preview_tar_stream(open_decoder(codec, file)?, entry, max_bytes, cancel)
             }
         }
     }
@@ -238,15 +261,11 @@ impl ArchiveBackend for NativeTarBackend {
         let file_size = fs::metadata(&archive.payload)?.len();
         let compressed_read = Arc::new(AtomicU64::new(0));
         let last_pct = AtomicU8::new(u8::MAX);
+        let reader = counting_file(&archive.payload, &compressed_read)?;
 
         let report = match flavor {
-            TarFlavor::StandaloneZst => {
-                let reader = CountingReader::new(
-                    BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?),
-                    Arc::clone(&compressed_read),
-                );
-                let mut decoder = zstd::stream::read::Decoder::new(reader)
-                    .map_err(|e| map_stream_io_error("Zstd", e))?;
+            TarFlavor::Standalone(codec) => {
+                let mut decoder = open_decoder(codec, reader)?;
                 let bytes = drain_counting(
                     &mut decoder,
                     file_size,
@@ -255,60 +274,30 @@ impl ArchiveBackend for NativeTarBackend {
                     &last_pct,
                     cancel,
                 )
-                .map_err(|e| map_stream_io_error("Zstd", e))?;
+                .map_err(|e| map_stream_io_error(codec.method(), e))?;
                 IntegrityReport {
                     entries_verified: 1,
                     bytes_verified: bytes,
                 }
             }
-            TarFlavor::PlainTar => {
-                let reader = CountingReader::new(
-                    BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?),
-                    Arc::clone(&compressed_read),
-                );
-                verify_tar_stream(
-                    reader,
-                    false,
-                    file_size,
-                    &compressed_read,
-                    progress,
-                    &last_pct,
-                    cancel,
-                )?
-            }
-            TarFlavor::TarGz => {
-                let reader = CountingReader::new(
-                    BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?),
-                    Arc::clone(&compressed_read),
-                );
-                let decoder = MultiGzDecoder::new(reader);
-                verify_tar_stream(
-                    decoder,
-                    true,
-                    file_size,
-                    &compressed_read,
-                    progress,
-                    &last_pct,
-                    cancel,
-                )?
-            }
-            TarFlavor::TarZst => {
-                let reader = CountingReader::new(
-                    BufReader::with_capacity(CHUNK_SIZE, File::open(&archive.payload)?),
-                    Arc::clone(&compressed_read),
-                );
-                let decoder = zstd::stream::read::Decoder::new(reader)
-                    .map_err(|e| map_stream_io_error("Zstd", e))?;
-                verify_tar_stream(
-                    decoder,
-                    true,
-                    file_size,
-                    &compressed_read,
-                    progress,
-                    &last_pct,
-                    cancel,
-                )?
-            }
+            TarFlavor::PlainTar => verify_tar_stream(
+                reader,
+                false,
+                file_size,
+                &compressed_read,
+                progress,
+                &last_pct,
+                cancel,
+            )?,
+            TarFlavor::Tar(codec) => verify_tar_stream(
+                open_decoder(codec, reader)?,
+                true,
+                file_size,
+                &compressed_read,
+                progress,
+                &last_pct,
+                cancel,
+            )?,
         };
 
         if let Some(p) = progress {
@@ -323,17 +312,27 @@ fn detect_flavor(path: &Path) -> Option<TarFlavor> {
         .file_name()
         .map(|s| s.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
-        Some(TarFlavor::TarGz)
-    } else if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
-        Some(TarFlavor::TarZst)
-    } else if name.ends_with(".tar") {
-        Some(TarFlavor::PlainTar)
-    } else if name.ends_with(".zst") {
-        Some(TarFlavor::StandaloneZst)
-    } else {
-        None
+    const TAR_STREAMS: [(&str, Codec); 9] = [
+        (".tar.gz", Codec::Gzip),
+        (".tgz", Codec::Gzip),
+        (".tar.bz2", Codec::Bzip2),
+        (".tbz2", Codec::Bzip2),
+        (".tbz", Codec::Bzip2),
+        (".tar.xz", Codec::Xz),
+        (".txz", Codec::Xz),
+        (".tar.zst", Codec::Zstd),
+        (".tzst", Codec::Zstd),
+    ];
+    if let Some((_, codec)) = TAR_STREAMS.iter().find(|(s, _)| name.ends_with(s)) {
+        return Some(TarFlavor::Tar(*codec));
     }
+    if name.ends_with(".tar") {
+        return Some(TarFlavor::PlainTar);
+    }
+    [Codec::Gzip, Codec::Bzip2, Codec::Xz, Codec::Zstd]
+        .into_iter()
+        .find(|codec| name.ends_with(codec.standalone_suffix()))
+        .map(TarFlavor::Standalone)
 }
 
 fn list_plain_tar(
@@ -436,20 +435,16 @@ fn list_tar_stream<R: Read>(
     })
 }
 
-fn list_standalone_zst(
+fn list_standalone(
     path: &Path,
+    codec: Codec,
     packed_size: u64,
     compressed_read: &Arc<AtomicU64>,
     progress: Option<&AtomicU8>,
     last_pct: &AtomicU8,
     cancel: &AtomicBool,
 ) -> BackendResult<ArchiveListing> {
-    let reader = CountingReader::new(
-        BufReader::with_capacity(CHUNK_SIZE, File::open(path)?),
-        Arc::clone(compressed_read),
-    );
-    let mut decoder =
-        zstd::stream::read::Decoder::new(reader).map_err(|e| map_stream_io_error("Zstd", e))?;
+    let mut decoder = open_decoder(codec, counting_file(path, compressed_read)?)?;
 
     let mut hasher = Crc32Hasher::new();
     let mut size = 0u64;
@@ -458,7 +453,7 @@ fn list_standalone_zst(
         check(cancel)?;
         let n = decoder
             .read(&mut buf)
-            .map_err(|e| map_stream_io_error("Zstd", e))?;
+            .map_err(|e| map_stream_io_error(codec.method(), e))?;
         if n == 0 {
             break;
         }
@@ -472,7 +467,7 @@ fn list_standalone_zst(
         );
     }
 
-    let raw_name = standalone_zst_entry_name(path);
+    let raw_name = standalone_entry_name(path, codec);
     let norm = normalize(&raw_name).unwrap_or_else(|| "data".to_owned());
     let modified = fs::metadata(path)
         .ok()
@@ -488,7 +483,7 @@ fn list_standalone_zst(
         packed_size: Some(packed_size),
         modified,
         crc: format!("{:08X}", hasher.finalize()),
-        method: "Zstd".to_owned(),
+        method: codec.method().to_owned(),
         mode: String::new(),
         encrypted: false,
         stored: Some(norm),
@@ -498,7 +493,7 @@ fn list_standalone_zst(
 
     Ok(ArchiveListing {
         backend: BackendKind::NativeTar,
-        format: "zstd".to_owned(),
+        format: codec.wrapper().to_owned(),
         entries: vec![entry],
         comment: None,
         encrypted: false,
@@ -775,8 +770,9 @@ fn extract_tar_stream<R: Read>(
     })
 }
 
-fn extract_standalone_zst(
+fn extract_standalone(
     req: &ExtractRequest<'_>,
+    codec: Codec,
     file_size: u64,
     compressed_read: &Arc<AtomicU64>,
     progress: Option<&AtomicU8>,
@@ -791,21 +787,21 @@ fn extract_standalone_zst(
         fs::create_dir_all(dir)?;
     }
 
-    let reader = CountingReader::new(
-        BufReader::with_capacity(CHUNK_SIZE, File::open(&req.archive.payload)?),
-        Arc::clone(compressed_read),
-    );
-    let mut decoder =
-        zstd::stream::read::Decoder::new(reader).map_err(|e| map_stream_io_error("Zstd", e))?;
+    let mut decoder = open_decoder(codec, counting_file(&req.archive.payload, compressed_read)?)?;
     let mut out = File::create(&dest_path)?;
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut bytes_written = 0u64;
 
     loop {
         check(cancel)?;
-        let n = decoder
-            .read(&mut buf)
-            .map_err(|e| map_stream_io_error("Zstd", e))?;
+        let n = match decoder.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                drop(out);
+                let _ = fs::remove_file(&dest_path);
+                return Err(map_stream_io_error(codec.method(), e));
+            }
+        };
         if n == 0 {
             break;
         }
@@ -1071,10 +1067,10 @@ pub(super) fn is_link_target_escaping(
     false
 }
 
-fn standalone_zst_entry_name(path: &Path) -> String {
+fn standalone_entry_name(path: &Path, codec: Codec) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let lower = name.to_ascii_lowercase();
-    if let Some(stripped) = lower.strip_suffix(".zst") {
+    if let Some(stripped) = lower.strip_suffix(codec.standalone_suffix()) {
         let keep = stripped.len();
         if keep > 0 {
             return name[..keep].to_owned();

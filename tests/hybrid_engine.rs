@@ -1052,3 +1052,149 @@ fn stress_frenetic_100_quick_previews_in_zip() {
         "100 zero-spawn native ZIP previews should complete well under 2s (took {elapsed_ms}ms)"
     );
 }
+
+fn compress_stream(kind: &str, data: &[u8]) -> Vec<u8> {
+    match kind {
+        "gz" => {
+            let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap()
+        }
+        "bz2" => {
+            let mut enc = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap()
+        }
+        "xz" => {
+            let mut enc =
+                lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(1))
+                    .unwrap();
+            enc.write_all(data).unwrap();
+            enc.finish().unwrap()
+        }
+        other => panic!("unknown codec {other}"),
+    }
+}
+
+#[test]
+fn pure_rust_gz_bz2_xz_streams_round_trip_fallback_truncation_and_traversal() {
+    let Ok(engine) = Engine::discover() else {
+        return;
+    };
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    let files: Vec<(&str, Vec<u8>)> = vec![
+        ("docs/readme.txt", b"Pure-Rust stream codecs!\n".to_vec()),
+        (
+            "data/big.txt",
+            "linha repetida ação\n".repeat(500).into_bytes(),
+        ),
+        ("empty.txt", Vec::new()),
+    ];
+    let refs: Vec<(&str, &[u8])> = files.iter().map(|(k, v)| (*k, v.as_slice())).collect();
+    let tar_bytes = build_tar_bytes(&refs);
+    let expected: BTreeMap<String, (u64, u32, Vec<u8>)> = files
+        .iter()
+        .map(|(k, v)| {
+            (
+                (*k).to_owned(),
+                (v.len() as u64, crc32fast::hash(v), v.clone()),
+            )
+        })
+        .collect();
+
+    for (kind, tar_name) in [
+        ("bz2", "sample.tar.bz2"),
+        ("bz2", "sample.tbz2"),
+        ("xz", "sample.tar.xz"),
+        ("xz", "sample.txz"),
+        ("gz", "sample.tgz"),
+    ] {
+        let path = work.path().join(tar_name);
+        fs::write(&path, compress_stream(kind, &tar_bytes)).unwrap();
+        let archive = engine.open(&path, None, &stop).unwrap();
+        assert_eq!(archive.backend, BackendKind::NativeTar, "{tar_name}");
+        assert_eq!(archive.file_count, 3, "{tar_name}");
+        let out = work.path().join(format!("out_{tar_name}"));
+        fs::create_dir_all(&out).unwrap();
+        engine.extract(&archive, &out, None, None, &stop).unwrap();
+        assert_eq!(collect_tree_hashes(&out), expected, "{tar_name}");
+        engine.test(&archive, None, &stop).unwrap();
+
+        // Truncated stream fails cleanly.
+        let bytes = fs::read(&path).unwrap();
+        let trunc = work.path().join(format!("trunc_{tar_name}"));
+        fs::write(&trunc, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(
+            engine.open(&trunc, None, &stop).is_err(),
+            "trunc {tar_name}"
+        );
+    }
+
+    // Standalone single-file streams.
+    let payload = b"Standalone stream payload 1234567890!".repeat(200);
+    for (kind, name) in [
+        ("gz", "report.log.gz"),
+        ("bz2", "report.log.bz2"),
+        ("xz", "report.log.xz"),
+    ] {
+        let path = work.path().join(name);
+        fs::write(&path, compress_stream(kind, &payload)).unwrap();
+        let archive = engine.open(&path, None, &stop).unwrap();
+        assert_eq!(archive.backend, BackendKind::NativeTar, "{name}");
+        assert!(!archive.editable);
+        assert_eq!(archive.file_count, 1);
+        assert_eq!(archive.entries[0].path, "report.log");
+        let out = work.path().join(format!("out_{name}"));
+        fs::create_dir_all(&out).unwrap();
+        engine.extract(&archive, &out, None, None, &stop).unwrap();
+        assert_eq!(fs::read(out.join("report.log")).unwrap(), payload);
+        engine.test(&archive, None, &stop).unwrap();
+        let preview = engine
+            .read_entry_bytes(&archive, 0, None, 8, &stop)
+            .unwrap();
+        assert!(preview.truncated);
+        assert_eq!(preview.data, &payload[..8]);
+
+        let bytes = fs::read(&path).unwrap();
+        let trunc = work.path().join(format!("trunc_{name}"));
+        fs::write(&trunc, &bytes[..bytes.len() / 2]).unwrap();
+        assert!(engine.open(&trunc, None, &stop).is_err(), "trunc {name}");
+    }
+
+    // Extension/magic mismatch never reaches the native stream backend (7-Zip fallback).
+    let mismatch = work.path().join("actually_gzip.bz2");
+    fs::write(&mismatch, compress_stream("gz", &payload)).unwrap();
+    assert_eq!(
+        mithrilzip::archive::probe_backend(&mismatch),
+        BackendKind::SevenZip
+    );
+    let plain_named = work.path().join("not_really.xz");
+    fs::write(&plain_named, b"plain text, no xz magic").unwrap();
+    assert_eq!(
+        mithrilzip::archive::probe_backend(&plain_named),
+        BackendKind::SevenZip
+    );
+
+    // Path traversal inside .tar.bz2 / .tar.xz is blocked at extraction.
+    let slip_tar = work.path().join("slip.tar");
+    write_raw_tar_entries(
+        &slip_tar,
+        &[
+            ("../stream_escape.txt", b'0', "", b"pwned"),
+            ("ok.txt", b'0', "", b"safe"),
+        ],
+    );
+    let slip_bytes = fs::read(&slip_tar).unwrap();
+    for (kind, name) in [("bz2", "slip.tar.bz2"), ("xz", "slip.tar.xz")] {
+        let path = work.path().join(name);
+        fs::write(&path, compress_stream(kind, &slip_bytes)).unwrap();
+        let archive = engine.open(&path, None, &stop).unwrap();
+        assert_eq!(archive.backend, BackendKind::NativeTar);
+        let dest = work.path().join(format!("dest_{name}"));
+        fs::create_dir_all(&dest).unwrap();
+        assert!(engine.extract(&archive, &dest, None, None, &stop).is_err());
+        assert!(!work.path().join("stream_escape.txt").exists());
+    }
+}

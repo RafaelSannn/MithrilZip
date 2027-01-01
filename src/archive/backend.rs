@@ -167,20 +167,9 @@ pub fn probe_backend(path: &Path) -> BackendKind {
         return BackendKind::SevenZip;
     }
 
-    // .tar.gz / .tgz with GZIP magic (1F 8B)
-    if (name.ends_with(".tar.gz") || name.ends_with(".tgz"))
-        && magic.len() >= 2
-        && magic[0] == 0x1f
-        && magic[1] == 0x8b
-    {
-        return BackendKind::NativeTar;
-    }
-
-    // .tar.zst / .tzst / .zst with Zstandard magic (28 B5 2F FD)
-    if (name.ends_with(".tar.zst") || name.ends_with(".tzst") || ext == "zst")
-        && magic.len() >= 4
-        && magic[..4] == [0x28, 0xb5, 0x2f, 0xfd]
-    {
+    // Pure-Rust streams (.gz/.bz2/.xz/.zst and their .tar.* / .t* aliases) routed only when the
+    // leading magic bytes match the codec (1F 8B, "BZh", FD 37 7A 58 5A 00, 28 B5 2F FD).
+    if super::native_tar::stream_magic_matches(&name, magic) {
         return BackendKind::NativeTar;
     }
 

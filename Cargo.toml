@@ -27,6 +27,8 @@ semver = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 sha2 = { version = "0.10", optional = true }
 ureq = { version = "3.5", default-features = false, features = ["json", "native-tls"], optional = true }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
+bzip2 = "0.6"
 
 [build-dependencies]
 embed-resource = "3"
@@ -50,3 +52,6 @@ required-features = ["desktop"]
 strip = true
 lto = "thin"
 codegen-units = 1
+
+[dev-dependencies]
+lzma-rust2 = { version = "0.27", features = ["xz", "encoder"] }
