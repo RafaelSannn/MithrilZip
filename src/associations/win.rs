@@ -340,6 +340,8 @@ pub fn apply_selections(selected: &BTreeSet<String>, lang: Lang) -> Result<Apply
         set_sz(&app, Some("FriendlyAppName"), APP_NAME)?;
         let app_icon_key = create_key(&format!(r"{APPLICATION_KEY}\DefaultIcon"))?;
         set_sz(&app_icon_key, None, &app_icon)?;
+        let app_shell = create_key(&format!(r"{APPLICATION_KEY}\shell"))?;
+        set_sz(&app_shell, None, "open")?;
         let app_cmd = create_key(&format!(r"{APPLICATION_KEY}\shell\open\command"))?;
         set_sz(&app_cmd, None, &command)?;
         let _ = create_key(APPLICATION_SUPPORTED_TYPES_KEY)?;
@@ -358,6 +360,8 @@ pub fn apply_selections(selected: &BTreeSet<String>, lang: Lang) -> Result<Apply
             set_sz(&pk, None, &prog_id_description(spec))?;
             let icon_k = create_key(&format!(r"{prog_key}\DefaultIcon"))?;
             set_sz(&icon_k, None, &icon_location_for(spec, &exe))?;
+            let shell_k = create_key(&format!(r"{prog_key}\shell"))?;
+            set_sz(&shell_k, None, "open")?;
             let cmd_k = create_key(&format!(r"{prog_key}\shell\open\command"))?;
             set_sz(&cmd_k, None, &command)?;
 
@@ -423,6 +427,8 @@ pub fn apply_selections(selected: &BTreeSet<String>, lang: Lang) -> Result<Apply
         delete_tree_if_present(APPLICATION_KEY);
     }
 
+    sync_explorer_menu_labels(lang);
+
     unsafe {
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
     }
@@ -443,4 +449,111 @@ pub fn apply_selections(selected: &BTreeSet<String>, lang: Lang) -> Result<Apply
         statuses,
         needs_windows_confirm,
     })
+}
+
+fn update_sz_if_existing_differs(subkey: &str, name: Option<&str>, desired: &str) -> bool {
+    if query_sz(subkey, name).as_deref() == Some(desired) {
+        return false;
+    }
+    let Some(key) = open_key(subkey, KEY_WRITE.0) else {
+        return false;
+    };
+    set_sz(&key, name, desired).is_ok()
+}
+
+fn remove_position_if_present(subkey: &str) -> bool {
+    if !has_value(subkey, "Position") {
+        return false;
+    }
+    delete_value_if_present(subkey, Some("Position"));
+    true
+}
+
+/// Synchronizes already-installed Windows Explorer context menu `MUIVerb` labels with `lang`,
+/// removes any legacy `Position = "Top"` values, and ensures the `AppliesTo` archive exclusion
+/// filter is present on `*\shell\MithrilZip.Compress*`. Never creates menu keys that are not
+/// already installed.
+pub fn sync_explorer_menu_labels(lang: Lang) {
+    let labels = explorer_menu_labels(lang);
+    let verbs = labels.submenu_verbs();
+    let applies_to = compress_applies_to_filter();
+    let mut changed = false;
+
+    for group in [
+        r"Software\Classes\MithrilZip.InstalledActions\shell",
+        r"Software\Classes\MithrilZip.ArchiveActions\shell",
+    ] {
+        if open_key(group, KEY_READ.0).is_none() {
+            continue;
+        }
+        for (idx, label) in verbs.iter().enumerate() {
+            let verb_key = format!(r"{group}\{idx:02}");
+            if update_sz_if_existing_differs(&verb_key, Some("MUIVerb"), label) {
+                changed = true;
+            }
+        }
+    }
+
+    for (compress_key, is_all_files) in [
+        (r"Software\Classes\*\shell\MithrilZip.Compress.Setup", true),
+        (r"Software\Classes\*\shell\MithrilZip.Compress", true),
+        (
+            r"Software\Classes\Directory\shell\MithrilZip.Compress.Setup",
+            false,
+        ),
+        (
+            r"Software\Classes\Directory\shell\MithrilZip.Compress",
+            false,
+        ),
+    ] {
+        if open_key(compress_key, KEY_READ.0).is_none() {
+            continue;
+        }
+        if update_sz_if_existing_differs(compress_key, Some("MUIVerb"), labels.compress) {
+            changed = true;
+        }
+        if remove_position_if_present(compress_key) {
+            changed = true;
+        }
+        if is_all_files
+            && update_sz_if_existing_differs(compress_key, Some("AppliesTo"), &applies_to)
+        {
+            changed = true;
+        }
+    }
+
+    for spec in FORMAT_SPECS {
+        for suffix in ["MithrilZip.Setup", "MithrilZip"] {
+            let assoc_key = format!(
+                r"Software\Classes\SystemFileAssociations\{}\shell\{suffix}",
+                spec.extension
+            );
+            if remove_position_if_present(&assoc_key) {
+                changed = true;
+            }
+        }
+        let prog_shell = format!(r"Software\Classes\{}\shell", spec.prog_id);
+        if update_sz_if_existing_differs(&prog_shell, None, "open") {
+            changed = true;
+        }
+    }
+
+    let description = lang.text(
+        "Gerenciador de arquivos compactados",
+        "Archive manager",
+        "Gestor de archivos comprimidos",
+    );
+    if update_sz_if_existing_differs(
+        CAPABILITIES_KEY,
+        Some("ApplicationDescription"),
+        description,
+    ) {
+        changed = true;
+    }
+
+    if changed {
+        unsafe {
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+        }
+    }
 }

@@ -6,7 +6,7 @@ MithrilZip es un gestor de archivos comprimidos en Rust para Windows y Linux con
 
 ## Descarga
 
-- **Windows x64:** [Descargar MithrilZip-Setup-win-x64.exe](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe) (instalación por usuario sin administrador, 7-Zip incluido, menú del Explorador y auto-actualización con SHA-256).
+- **Windows x64:** instala con **WinGet** (`winget install RafaelSannn.MithrilZip`) o descarga [MithrilZip-Setup-win-x64.exe](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe) (instalación por usuario sin administrador, 7-Zip incluido, menú del Explorador y auto-actualización con SHA-256).
 - **Linux x64:** descarga el **AppImage universal** (`zstd`, actualización atómica) o el **tarball portátil** con `./install.sh` (sin `sudo`, iconos MIME y menús de KDE Dolphin) en [GitHub Releases](https://github.com/RafaelSannn/MithrilZip/releases) y verifica con `SHA256SUMS.txt`.
 
 ## Novedades de 0.9.0

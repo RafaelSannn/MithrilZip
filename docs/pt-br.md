@@ -8,7 +8,7 @@ Gerenciador de arquivos compactados em Rust para Windows e Linux com **Motor Hí
 
 ## Download
 
-- **Windows x64:** [Baixar MithrilZip-Setup-win-x64.exe](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe) (instalação por usuário sem administrador, 7-Zip embutido, menu do Explorer e auto-update com SHA-256).
+- **Windows x64:** instale via **WinGet** (`winget install RafaelSannn.MithrilZip`) ou baixe [MithrilZip-Setup-win-x64.exe](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe) (instalação por usuário sem administrador, 7-Zip embutido, menu do Explorer e auto-update com SHA-256).
 - **Linux x64:** baixe o **AppImage universal** (`zstd`, auto-update atômico) ou o **tarball portátil** com `./install.sh` (sem `sudo`, com ícones MIME e menus do KDE Dolphin) em [GitHub Releases](https://github.com/RafaelSannn/MithrilZip/releases) e valide contra `SHA256SUMS.txt`.
 
 ## Novidades da 0.9.0

@@ -4,7 +4,7 @@
 
 ## Install and open an archive
 
-On Windows, download and run the Windows x64 Setup, then open **MithrilZip** from Start (select the Explorer submenu during Setup for right-click integration). On Linux x64, run the universal `zstd`-compressed **AppImage** directly or extract the portable tarball and run `./install.sh` (per-user, no `sudo`, with custom archive format icons and automatic KDE Dolphin menu setup). Double-click a folder inside an archive to browse it, or press `Alt+↑` to go up. [Download for Windows](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe) · [All releases &amp; SHA256SUMS.txt](https://github.com/RafaelSannn/MithrilZip/releases)
+On Windows, install via **WinGet** (`winget install RafaelSannn.MithrilZip`) or download and run the Windows x64 Setup, then open **MithrilZip** from Start (select the Explorer submenu during Setup for right-click integration). On Linux x64, run the universal `zstd`-compressed **AppImage** directly or extract the portable tarball and run `./install.sh` (per-user, no `sudo`, with custom archive format icons and automatic KDE Dolphin menu setup). Double-click a folder inside an archive to browse it, or press `Alt+↑` to go up. [Download for Windows](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe) · [All releases &amp; SHA256SUMS.txt](https://github.com/RafaelSannn/MithrilZip/releases)
 
 ### Keyboard shortcuts
 

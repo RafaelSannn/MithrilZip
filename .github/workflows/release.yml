@@ -87,15 +87,28 @@ jobs:
               $legacyKey.Dispose()
             }
           }
+          $versionMatch = Select-String -LiteralPath 'Cargo.toml' -Pattern '^version\s*=\s*"(\d+\.\d+\.\d+)"' | Select-Object -First 1
+          if (!$versionMatch) { throw 'Could not read version from Cargo.toml.' }
+          $expectedVersion = $versionMatch.Matches[0].Groups[1].Value
           $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=explorer', ('/DIR="{0}"' -f $installDir), ('/LOG="{0}"' -f $log))
           $setup = Start-Process -FilePath '.\dist\MithrilZip-Setup-win-x64.exe' -ArgumentList $arguments -WindowStyle Hidden -Wait -PassThru
           if ($setup.ExitCode -ne 0) {
             if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 30 }
             throw "Setup returned exit code $($setup.ExitCode)."
           }
+          Start-Sleep -Seconds 1
+          if (Get-Process -Name 'MithrilZip' -ErrorAction SilentlyContinue) {
+            throw 'Silent installer unexpectedly launched MithrilZip.exe.'
+          }
           $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{D8CA96F3-C5FD-4482-96D8-A050B4DE7FCD}_is1'
           if ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name Publisher) -ne 'RafaelSannn') {
             throw 'The publisher in Programs and Features is incorrect.'
+          }
+          if ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayVersion) -ne $expectedVersion) {
+            throw "Expected DisplayVersion '$expectedVersion' in Uninstall registry."
+          }
+          if ((Get-ItemPropertyValue -LiteralPath $uninstallKey -Name DisplayName) -ne 'MithrilZip') {
+            throw 'Expected DisplayName MithrilZip in Uninstall registry.'
           }
           $exe = Join-Path $installDir 'MithrilZip.exe'
           $icon = Join-Path $installDir 'mithrilzip.ico'
@@ -116,6 +129,9 @@ jobs:
           if ((Get-Item -LiteralPath "$classes\Applications\MithrilZip.exe\DefaultIcon").GetValue('') -ne "$icon,0") {
             throw 'The Open with entry has no application icon.'
           }
+          if ((Get-Item -LiteralPath "$classes\Applications\MithrilZip.exe\shell").GetValue('') -ne 'open') {
+            throw 'Applications\MithrilZip.exe\shell default verb must be open.'
+          }
           $capabilities = Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\RegisteredApplications' -Name 'MithrilZip'
           Add-Type -AssemblyName System.Drawing
           $formats = & '.\scripts\Menu-Explorer.ps1' -Action ArchiveFormats
@@ -125,6 +141,7 @@ jobs:
             $loadedIcon = [Drawing.Icon]::new($formatIcon, 32, 32)
             $loadedIcon.Dispose()
             if ((Get-Item -LiteralPath "$type\DefaultIcon").GetValue('') -ne "$formatIcon,0" -or
+                (Get-Item -LiteralPath "$type\shell").GetValue('') -ne 'open' -or
                 (Get-Item -LiteralPath "$type\shell\open\command").GetValue('') -ne ('"{0}" -- "%1"' -f $exe)) {
               throw "Missing Explorer integration for $($format.ProgId)."
             }
@@ -134,13 +151,39 @@ jobs:
                   (Get-ItemPropertyValue -LiteralPath "HKCU:\$capabilities\FileAssociations" -Name $extension) -ne $format.ProgId) {
                 throw "Incorrect file association for $extension."
               }
+              $submenuKey = "$classes\SystemFileAssociations\$extension\shell\MithrilZip.Setup"
+              $submenuProps = (Get-Item -LiteralPath $submenuKey).GetValueNames()
+              if ('Position' -in $submenuProps) {
+                throw "Unexpected Position value on $submenuKey (must not force Position=Top)."
+              }
             }
           }
           foreach ($type in '*', 'Directory') {
             $key = "HKCU:\Software\Classes\$type\shell\MithrilZip.Compress.Setup"
             $command = (Get-Item -LiteralPath "$key\command").GetValue('')
+            $compressProps = (Get-Item -LiteralPath $key).GetValueNames()
+            if ('Position' -in $compressProps) {
+              throw "Unexpected Position value on $key."
+            }
             if ((Get-ItemPropertyValue -LiteralPath $key -Name Icon) -ne $icon -or $command -ne ('"{0}" --add "%1"' -f $exe)) {
               throw "The Explorer compression command is incomplete for $type."
+            }
+            if ($type -eq '*') {
+              $appliesTo = Get-ItemPropertyValue -LiteralPath $key -Name AppliesTo
+              if (!$appliesTo -or !$appliesTo.StartsWith('NOT (') -or !$appliesTo.EndsWith(')') -or
+                  !$appliesTo.Contains('System.FileExtension:=".zip"') -or
+                  !$appliesTo.Contains('System.FileExtension:=".rar"') -or
+                  !$appliesTo.Contains('System.FileExtension:=".7z"')) {
+                throw "Missing or invalid AppliesTo archive exclusion filter on $key."
+              }
+            } elseif ('AppliesTo' -in $compressProps) {
+              throw "Unexpected AppliesTo filter on $key."
+            }
+          }
+          foreach ($idx in 0..6) {
+            $verbKey = "$classes\MithrilZip.InstalledActions\shell\{0:D2}" -f $idx
+            if (!(Get-ItemPropertyValue -LiteralPath $verbKey -Name MUIVerb)) {
+              throw "Missing MUIVerb on $verbKey."
             }
           }
           & (Join-Path $installDir 'engine\7z.exe') i | Out-Null
@@ -367,3 +410,28 @@ jobs:
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --latest --generate-notes --title "MithrilZip $RELEASE_TAG" \
             "${assets[@]}" SHA256SUMS.txt
+
+  winget:
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-')
+    runs-on: ubuntu-latest
+    needs: [publish]
+    steps:
+      - name: Check WINGET_TOKEN availability
+        id: check_token
+        shell: bash
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [[ -n "$WINGET_TOKEN" ]]; then
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+            echo "WINGET_TOKEN is not configured; skipping WinGet submission."
+          fi
+      - name: Publish update to winget-pkgs
+        if: steps.check_token.outputs.has_token == 'true'
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: RafaelSannn.MithrilZip
+          installers-regex: '^MithrilZip-Setup-win-x64\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}
