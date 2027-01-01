@@ -1,6 +1,6 @@
 # Third-Party Licenses & Notices
 
-**MithrilZip** itself is licensed under the [MIT License](LICENSE).
+**MithrilZip** source code is licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`) starting with `v0.10.0` (versions up to `v0.9.1` were released under the MIT License). The MithrilZip name, logos, and artwork in `assets/` remain All Rights Reserved under [TRADEMARKS.md](TRADEMARKS.md).
 
 Official MithrilZip releases bundle or link against third-party software, icon sets, and color palettes. Each component retains its own upstream license listed below.
 
@@ -19,13 +19,15 @@ Official MithrilZip releases bundle or link against third-party software, icon s
 
 ## 2. Core Rust Dependencies (Hybrid Engine, UI & Platform)
 
-Exact versions and SPDX expressions verified against `Cargo.lock` for MithrilZip `0.9.0`. All Rust dependencies are permissive open-source licenses compatible with MIT distribution.
+Exact versions and SPDX expressions verified against `Cargo.lock` for MithrilZip. All Rust dependencies use permissive open-source licenses allowed in `deny.toml` and compatible with `GPL-3.0-only` distribution.
 
 | Crate | Version | SPDX License | Role in MithrilZip | Upstream |
 | --- | --- | --- | --- | --- |
 | `zip` | `9.10.1` | `MIT` | Pure-Rust ZIP Central Directory & entry reader | https://github.com/zip-rs/zip2 |
 | `flate2` | `1.1.11` | `MIT OR Apache-2.0` | Deflate/Gzip streaming decompression | https://github.com/rust-lang/flate2-rs |
 | `zlib-rs` | `0.6.9` | `Zlib` | High-speed pure-Rust zlib backend for `flate2` | https://github.com/trifectatechfoundation/zlib-rs |
+| `bzip2` / `libbz2-rs-sys` | `0.6.1` / `0.2.8` | `MIT OR Apache-2.0` / `bzip2-1.0.6` | Pure-Rust BZip2 streaming decompression | https://github.com/trifectatechfoundation/bzip2-rs |
+| `lzma-rust2` | `0.27.0` | `Apache-2.0` | Pure-Rust XZ/LZMA2 streaming decompression | https://github.com/hasenbanck/lzma-rust2 |
 | `tar` | `0.4.47` | `MIT OR Apache-2.0` | Single-pass TAR stream reader | https://github.com/composefs/tar-rs |
 | `zstd` / `zstd-safe` | `0.14.6` / `8.5.0` | `BSD-3-Clause` | Zstandard stream decompression bindings | https://github.com/gyscos/zstd-rs |
 | `zstd-sys` | `2.2.1+zstd.1.6.0` | `BSD-3-Clause AND BSD-2-Clause` | Upstream Meta Zstandard C library (BSD-3-Clause) | https://github.com/facebook/zstd |
@@ -57,4 +59,4 @@ Exact versions and SPDX expressions verified against `Cargo.lock` for MithrilZip
 - **Catppuccin (Catppuccin Mocha)** — MIT License, Catppuccin community (https://catppuccin.com)
 - **Solarized (Solarized Dark)** — MIT License, Ethan Schoonover (https://ethanschoonover.com/solarized/)
 - **Paul Tol – Muted** — Paul Tol, SRON (colorblind-safe qualitative palette; https://sronpersonalpages.nl/~pault/)
-- **MithrilZip Original / Adapted Palettes & File-Type Icons** — MIT License (*Liquid Glass*, *Liquid Glass Dark*, *Cyberpunk (Protanopia Comfort)*, *Arcane (Protanopia Comfort)*, and custom archive MIME/Shell icons)
+- **MithrilZip Original / Adapted Palettes & File-Type Icons** — *Liquid Glass*, *Liquid Glass Dark*, *Cyberpunk (Protanopia Comfort)*, and *Arcane (Protanopia Comfort)* palettes are part of the GPL-3.0-only source; official logos and file-type icons in `assets/` are All Rights Reserved under [TRADEMARKS.md](TRADEMARKS.md).

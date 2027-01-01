@@ -13,8 +13,10 @@ pub use self::backend::{
     ExtractRequest, IntegrityReport, PreviewPayload, probe_backend,
 };
 pub(crate) use self::exec::supports_extract_threads;
+#[cfg(all(test, windows))]
+use self::exec::write_zone_identifier;
 pub use self::exec::{
-    extract_7z_error_summary, move_new, read_zone_identifier, write_zone_identifier,
+    extract_7z_error_summary, move_new, propagate_zone_identifier, read_zone_identifier,
 };
 pub use self::listing::valid_name;
 pub use self::preview::PreviewBytes;
@@ -952,12 +954,7 @@ impl Engine {
         check(cancel)?;
         archive.check()?;
         verify(destination, expected)?;
-        if let Some(zone_data) = zone_identifier.as_deref() {
-            for target in &motw_targets {
-                check(cancel)?;
-                write_zone_identifier(target, zone_data);
-            }
-        }
+        propagate_zone_identifier(zone_identifier.as_deref(), &motw_targets, cancel)?;
         roots
             .iter()
             .map(|id| safe_path(destination, &archive.entries[*id].path))

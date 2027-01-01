@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://github.com/RafaelSannn/MithrilZip/actions/workflows/ci.yml"><img src="https://github.com/RafaelSannn/MithrilZip/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/RafaelSannn/MithrilZip/releases/latest"><img src="https://img.shields.io/github/v/release/RafaelSannn/MithrilZip?label=release" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue.svg" alt="GPL-3.0-only License"></a>
   <img src="https://img.shields.io/badge/built%20with-Rust-dea584.svg" alt="Built with Rust">
   <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-2ea44f.svg" alt="Windows and Linux">
 </p>
@@ -129,7 +129,8 @@ Built on Ubuntu 22.04 (`glibc >= 2.35`, OpenSSL 3) with static `engine/7zz` bund
   ```
 - **Privacy policy:** Zero telemetry, zero analytics, zero background data collection. Network access is limited strictly to optional HTTPS update checks against the official GitHub Releases API, and binaries are never downloaded until requested.
 - **Governance &amp; Licenses:**
-  - Source code: [MIT License](LICENSE)
+  - Source code: [GNU GPL v3.0 (`GPL-3.0-only`)](LICENSE) starting with `v0.10.0` (versions up to `v0.9.1` were released under the MIT License)
+  - Brand name, logos &amp; visual assets (`assets/`): All Rights Reserved — see [TRADEMARKS.md](TRADEMARKS.md)
   - Third-party engines, Rust crates, icons &amp; palettes (including 7-Zip GNU LGPL v2.1+ / unRAR notice): [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
   - Vulnerability reporting &amp; extraction safety guarantees: [SECURITY.md](SECURITY.md)
   - Contribution guidelines &amp; validation checklist: [CONTRIBUTING.md](CONTRIBUTING.md)

@@ -73,6 +73,9 @@ try {
     Copy-Item -LiteralPath $appIcoSource -Destination (Join-Path $package 'mithrilzip.ico') -Force
     Copy-Item -LiteralPath $rarIcoSource -Destination (Join-Path $package 'mithrilzip-rar.ico') -Force
     Copy-Item -LiteralPath 'README.md' -Destination $package -Force
+    Copy-Item -LiteralPath 'LICENSE' -Destination $package -Force
+    Copy-Item -LiteralPath 'TRADEMARKS.md' -Destination $package -Force
+    Copy-Item -LiteralPath 'THIRD_PARTY_LICENSES.md' -Destination $package -Force
     & (Join-Path $PSScriptRoot 'New-ArchiveIcons.ps1') -Package $package
     foreach ($file in '7z.exe', '7z.dll', 'License.txt', '7z2606-src.7z', 'DOC\copying.txt') {
         Copy-Item -LiteralPath (Join-Path '.tools\7zip' $file) -Destination $engine -Force

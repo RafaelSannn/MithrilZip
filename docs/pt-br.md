@@ -55,6 +55,6 @@ Detalhes de compilação, empacotamento e variáveis de build em [docs/dev.md](d
 
 ## Segurança, Licenças e Apoio
 
-- **Licença MIT:** [LICENSE](../LICENSE) · **Licenças de terceiros (incluindo 7-Zip LGPL/unRAR e crates Rust):** [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md)
+- **Licença (`GPL-3.0-only` a partir da `v0.10.0`; até `v0.9.1` sob MIT):** [LICENSE](../LICENSE) · **Marca e ativos visuais:** [TRADEMARKS.md](../TRADEMARKS.md) · **Licenças de terceiros (incluindo 7-Zip LGPL/unRAR e crates Rust):** [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md)
 - **Política de segurança e zero telemetria:** [SECURITY.md](../SECURITY.md) · **Como contribuir:** [CONTRIBUTING.md](../CONTRIBUTING.md)
 - **Apoio independente:** se o MithrilZip ajuda no seu dia a dia, você pode apoiar o projeto no [Ko-fi](https://ko-fi.com/rafaelsannn).

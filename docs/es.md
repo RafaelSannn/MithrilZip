@@ -26,6 +26,6 @@ MithrilZip es un gestor de archivos comprimidos en Rust para Windows y Linux con
 
 ## Seguridad, Licencias y Apoyo
 
-- **Licencia MIT:** [LICENSE](../LICENSE) · **Licencias de terceros (7-Zip LGPL/unRAR y crates Rust):** [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md)
+- **Licencia (`GPL-3.0-only` desde `v0.10.0`; hasta `v0.9.1` bajo MIT):** [LICENSE](../LICENSE) · **Marca e identidad visual:** [TRADEMARKS.md](../TRADEMARKS.md) · **Licencias de terceros (7-Zip LGPL/unRAR y crates Rust):** [THIRD_PARTY_LICENSES.md](../THIRD_PARTY_LICENSES.md)
 - **Política de seguridad y cero telemetría:** [SECURITY.md](../SECURITY.md) · **Contribuir:** [CONTRIBUTING.md](../CONTRIBUTING.md)
 - **Apoyo independiente:** puedes apoyar el proyecto en [Ko-fi](https://ko-fi.com/rafaelsannn).

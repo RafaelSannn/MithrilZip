@@ -1198,3 +1198,91 @@ fn pure_rust_gz_bz2_xz_streams_round_trip_fallback_truncation_and_traversal() {
         assert!(!work.path().join("stream_escape.txt").exists());
     }
 }
+
+#[test]
+fn adversarial_path_link_reserved_names_and_ads_hardening() {
+    let Ok(engine) = Engine::discover() else {
+        return;
+    };
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    // 1. Symlink and hardlink escaping destination inside .tar.bz2 and .tar.xz must be blocked.
+    let link_tar = work.path().join("escape_links.tar");
+    write_raw_tar_entries(
+        &link_tar,
+        &[
+            ("dir/sym", b'2', "../../outside.txt", b""),
+            ("dir/hard", b'1', "../outside.txt", b""),
+            ("ok.txt", b'0', "", b"safe"),
+        ],
+    );
+    let link_bytes = fs::read(&link_tar).unwrap();
+    for (kind, name) in [
+        ("bz2", "escape_links.tar.bz2"),
+        ("xz", "escape_links.tar.xz"),
+    ] {
+        let path = work.path().join(name);
+        fs::write(&path, compress_stream(kind, &link_bytes)).unwrap();
+        let archive = engine.open(&path, None, &stop).unwrap();
+        assert_eq!(archive.backend, BackendKind::NativeTar);
+        let dest = work.path().join(format!("dest_{name}"));
+        fs::create_dir_all(&dest).unwrap();
+        assert!(
+            engine.extract(&archive, &dest, None, None, &stop).is_err(),
+            "{name} should reject escaping symlink/hardlink"
+        );
+    }
+
+    // 2. Windows reserved device names (CON, NUL, AUX, PRN, COM1, LPT1), \\?\ prefixes, and ADS (:).
+    let hostile_names = [
+        "CON",
+        "NUL",
+        "AUX",
+        "PRN",
+        "COM1",
+        "LPT1",
+        "sub/con.txt",
+        "sub/NUL.log",
+        r"\\?\C:\Windows\evil.txt",
+        r"\\?\evil.txt",
+        "safe.txt:Zone.Identifier",
+        "payload.txt:hidden.exe",
+    ];
+    for (idx, bad) in hostile_names.iter().enumerate() {
+        let zip_path = work.path().join(format!("hostile_{idx}.zip"));
+        write_raw_zip_entries(&zip_path, &[(bad, b"x", 0o100_644 << 16)]);
+        let archive = engine.open(&zip_path, None, &stop).unwrap();
+        assert_eq!(archive.backend, BackendKind::NativeZip);
+        let dest = work.path().join(format!("dest_zip_{idx}"));
+        fs::create_dir_all(&dest).unwrap();
+        // Either hidden at listing time (normalize rejected \\?\) or rejected at extract (valid_name).
+        let res = engine.extract(&archive, &dest, None, None, &stop);
+        assert!(
+            res.is_err() || archive.hidden > 0,
+            "ZIP entry {bad:?} must be rejected or hidden"
+        );
+    }
+
+    // 3. Same hostile names inside .tar.xz must never be written to destination.
+    let tar_hostile = work.path().join("hostile.tar");
+    let tar_items: Vec<(&str, u8, &str, &[u8])> = hostile_names
+        .iter()
+        .map(|&n| (n, b'0', "", b"x".as_slice()))
+        .collect();
+    write_raw_tar_entries(&tar_hostile, &tar_items);
+    let txz = work.path().join("hostile.tar.xz");
+    fs::write(
+        &txz,
+        compress_stream("xz", &fs::read(&tar_hostile).unwrap()),
+    )
+    .unwrap();
+    let archive = engine.open(&txz, None, &stop).unwrap();
+    assert_eq!(archive.backend, BackendKind::NativeTar);
+    let dest = work.path().join("dest_hostile_txz");
+    fs::create_dir_all(&dest).unwrap();
+    assert!(
+        engine.extract(&archive, &dest, None, None, &stop).is_err(),
+        "hostile.tar.xz must reject reserved names / ADS / \\\\?\\ paths"
+    );
+}

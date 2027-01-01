@@ -260,11 +260,12 @@ pub(super) fn safe_path(root: &Path, relative: &str) -> Result<PathBuf> {
 }
 
 pub fn valid_name(name: &str) -> bool {
-    if name.is_empty() || matches!(name, "." | "..") || name.chars().any(char::is_control) {
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.chars().any(char::is_control)
+        || name.contains(':')
+    {
         return false;
-    }
-    if !cfg!(windows) {
-        return true;
     }
     let stem = name
         .split('.')
@@ -272,16 +273,20 @@ pub fn valid_name(name: &str) -> bool {
         .unwrap_or("")
         .trim_end()
         .to_ascii_uppercase();
-    !name.contains(['<', '>', ':', '"', '|', '?', '*', '\\'])
-        && !name.ends_with([' ', '.'])
-        && !matches!(
-            stem.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        )
-        && !stem
-            .strip_prefix("COM")
-            .or_else(|| stem.strip_prefix("LPT"))
-            .is_some_and(|suffix| suffix.chars().count() == 1 && "0123456789¹²³".contains(suffix))
+    let is_windows_reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|suffix| suffix.chars().count() == 1 && "0123456789¹²³".contains(suffix));
+    if is_windows_reserved {
+        return false;
+    }
+    if !cfg!(windows) {
+        return true;
+    }
+    !name.contains(['<', '>', '"', '|', '?', '*', '\\']) && !name.ends_with([' ', '.'])
 }
 
 pub(super) fn disk_key(name: &str) -> String {

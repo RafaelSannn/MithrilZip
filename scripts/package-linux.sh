@@ -92,6 +92,8 @@ install -m 0644 "$ASSETS_SRC/mithrilzip.png" "$STAGE_DIR/mithrilzip.png"
 install -m 0644 "$ICONS_DIR/mithrilzip-mime.xml" "$STAGE_DIR/mithrilzip-mime.xml"
 cp -R "$ICONS_DIR/apps" "$ICONS_DIR/mimetypes" "$STAGE_DIR/"
 install -m 0644 "$PROJECT_ROOT/LICENSE" "$STAGE_DIR/LICENSE"
+install -m 0644 "$PROJECT_ROOT/TRADEMARKS.md" "$STAGE_DIR/TRADEMARKS.md"
+install -m 0644 "$PROJECT_ROOT/THIRD_PARTY_LICENSES.md" "$STAGE_DIR/THIRD_PARTY_LICENSES.md"
 install -m 0644 "$PROJECT_ROOT/README.md" "$STAGE_DIR/README.md"
 
 cat > "$STAGE_DIR/install.sh" <<'EOF'
@@ -179,6 +181,11 @@ install -m 0755 "$SRC_DIR/engine/7zz" "$LIB_DIR/engine/7zz"
 if [[ -f "$SRC_DIR/engine/License.txt" ]]; then
     install -m 0644 "$SRC_DIR/engine/License.txt" "$LIB_DIR/engine/License.txt"
 fi
+for legal in LICENSE TRADEMARKS.md THIRD_PARTY_LICENSES.md; do
+    if [[ -f "$SRC_DIR/$legal" ]]; then
+        install -m 0644 "$SRC_DIR/$legal" "$LIB_DIR/$legal"
+    fi
+done
 ln -sfn "$LIB_DIR/mithrilzip" "$BIN_DIR/mithrilzip"
 
 # Install icons BEFORE .desktop files so desktop watchers (e.g. KDE Plasma KDirWatch)
@@ -341,6 +348,7 @@ APPDIR="$WORK_DIR/MithrilZip.AppDir"
 mkdir -p \
     "$APPDIR/usr/bin/engine" \
     "$APPDIR/usr/share/applications" \
+    "$APPDIR/usr/share/licenses/mithrilzip" \
     "$APPDIR/usr/share/icons/hicolor/48x48/apps" \
     "$APPDIR/usr/share/icons/hicolor/128x128/apps" \
     "$APPDIR/usr/share/icons/hicolor/256x256/apps"
@@ -348,6 +356,9 @@ mkdir -p \
 install -m 0755 "$BINARY" "$APPDIR/usr/bin/mithrilzip"
 install -m 0755 "$SEVENZIP_BIN" "$APPDIR/usr/bin/engine/7zz"
 install -m 0644 "$SEVENZIP_LICENSE" "$APPDIR/usr/bin/engine/License.txt"
+install -m 0644 "$PROJECT_ROOT/LICENSE" "$APPDIR/usr/share/licenses/mithrilzip/LICENSE"
+install -m 0644 "$PROJECT_ROOT/TRADEMARKS.md" "$APPDIR/usr/share/licenses/mithrilzip/TRADEMARKS.md"
+install -m 0644 "$PROJECT_ROOT/THIRD_PARTY_LICENSES.md" "$APPDIR/usr/share/licenses/mithrilzip/THIRD_PARTY_LICENSES.md"
 install -m 0644 "$PROJECT_ROOT/integration/linux/mithrilzip.desktop" "$APPDIR/usr/share/applications/mithrilzip.desktop"
 install -m 0644 "$PROJECT_ROOT/integration/linux/mithrilzip.desktop" "$APPDIR/mithrilzip.desktop"
 install -m 0644 "$ICONS_DIR/apps/48x48/mithrilzip.png" "$APPDIR/usr/share/icons/hicolor/48x48/apps/mithrilzip.png"

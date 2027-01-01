@@ -80,4 +80,4 @@ Exits with `0` on success, `1` if an archive failed, or `2` if canceled.
 
 ## Governance & Licenses
 
-- [MIT License](../LICENSE) · [Third-Party Licenses &amp; Notices](../THIRD_PARTY_LICENSES.md) · [Security Policy](../SECURITY.md) · [Contributing](../CONTRIBUTING.md)
+- [GNU GPL-3.0-only](../LICENSE) (from `v0.10.0`; versions up to `v0.9.1` were MIT) · [Trademarks](../TRADEMARKS.md) · [Third-Party Licenses &amp; Notices](../THIRD_PARTY_LICENSES.md) · [Security Policy](../SECURITY.md) · [Contributing](../CONTRIBUTING.md)

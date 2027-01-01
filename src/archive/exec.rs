@@ -1,11 +1,9 @@
 use super::{Engine, Error, ErrorKind, PROGRESS_UNKNOWN, Result, check};
-#[cfg(windows)]
-use std::path::PathBuf;
 use std::{
     ffi::OsString,
     fs,
     io::{self, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicBool, AtomicU8, Ordering},
     thread,
@@ -711,8 +709,8 @@ fn windows_move(source: &Path, target: &Path, replace: bool) -> io::Result<()> {
     }
 }
 
-#[cfg(windows)]
-fn zone_identifier_stream_path(path: &Path) -> PathBuf {
+#[cfg(any(windows, test))]
+pub(crate) fn zone_identifier_stream_path(path: &Path) -> PathBuf {
     let mut os = path.as_os_str().to_os_string();
     os.push(":Zone.Identifier");
     PathBuf::from(os)
@@ -769,3 +767,32 @@ pub fn write_zone_identifier(path: &Path, data: &[u8]) {
 
 #[cfg(not(windows))]
 pub fn write_zone_identifier(_path: &Path, _data: &[u8]) {}
+
+/// Propagates a previously-read `Zone.Identifier` ADS payload onto every extracted file target.
+pub fn propagate_zone_identifier(
+    zone_data: Option<&[u8]>,
+    targets: &[PathBuf],
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if let Some(data) = zone_data {
+        for target in targets {
+            check(cancel)?;
+            write_zone_identifier(target, data);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod motw_tests {
+    use super::*;
+
+    #[test]
+    fn zone_identifier_stream_path_appends_ads_suffix() {
+        let p = Path::new("/tmp/archive.zip");
+        assert_eq!(
+            zone_identifier_stream_path(p),
+            PathBuf::from("/tmp/archive.zip:Zone.Identifier")
+        );
+    }
+}

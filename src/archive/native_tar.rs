@@ -97,6 +97,77 @@ enum TarFlavor {
 /// wall time of `7zz`, while small archives are faster natively (no process spawn).
 pub(super) const SLOW_CODEC_MAX_PACKED_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Configurable guardrail against decompression bombs in pure-Rust streaming decoders.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BombPolicy {
+    /// Minimum decompressed bytes emitted before enforcing `max_ratio`, avoiding false positives
+    /// on small/medium legitimate highly-compressible files (e.g. JSON, SQL, logs).
+    pub min_bytes_before_ratio_check: u64,
+    /// Maximum allowed `decompressed / compressed` ratio once `min_bytes_before_ratio_check` is met.
+    pub max_ratio: u64,
+    /// Absolute ceiling on decompressed bytes from a single stream.
+    pub max_bytes: u64,
+}
+
+/// Production default: allows legitimate multi-GB archives (up to 64 GiB) while aborting
+/// anomalous >250:1 expansion bombs once past 64 MiB of output.
+pub(super) const DEFAULT_BOMB_POLICY: BombPolicy = BombPolicy {
+    min_bytes_before_ratio_check: 64 * 1024 * 1024,
+    max_ratio: 250,
+    max_bytes: 64 * 1024 * 1024 * 1024,
+};
+
+struct BombGuardReader<R> {
+    inner: R,
+    compressed_read: Arc<AtomicU64>,
+    decompressed: u64,
+    policy: BombPolicy,
+}
+
+impl<R> BombGuardReader<R> {
+    fn new(inner: R, compressed_read: Arc<AtomicU64>, policy: BombPolicy) -> Self {
+        Self {
+            inner,
+            compressed_read,
+            decompressed: 0,
+            policy,
+        }
+    }
+}
+
+impl<R: Read> Read for BombGuardReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n == 0 {
+            return Ok(0);
+        }
+        self.decompressed = self.decompressed.saturating_add(n as u64);
+        if self.decompressed > self.policy.max_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Decompression bomb detected: output exceeds safety limit ({} bytes)",
+                    self.policy.max_bytes
+                ),
+            ));
+        }
+        if self.decompressed >= self.policy.min_bytes_before_ratio_check {
+            let compressed = self.compressed_read.load(Ordering::Relaxed).max(1);
+            let allowed = compressed.saturating_mul(self.policy.max_ratio);
+            if self.decompressed > allowed {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "Decompression bomb detected: anomalous expansion ratio ({} bytes out from {} bytes in, max {}:1)",
+                        self.decompressed, compressed, self.policy.max_ratio
+                    ),
+                ));
+            }
+        }
+        Ok(n)
+    }
+}
+
 /// True when `name` (lowercase file name) is a stream/tar-stream format handled natively, the
 /// leading `magic` bytes match that codec, and (for slower pure-Rust codecs) the archive is small
 /// enough. Everything else falls back to 7-Zip in `probe_backend`.
@@ -135,6 +206,20 @@ fn open_decoder<'a, R: Read + 'a>(codec: Codec, reader: R) -> BackendResult<Box<
         .map_err(|e| map_stream_io_error(codec.method(), e))
 }
 
+fn open_guarded_decoder<'a, R: Read + 'a>(
+    codec: Codec,
+    reader: R,
+    compressed_read: &Arc<AtomicU64>,
+    policy: BombPolicy,
+) -> BackendResult<Box<dyn Read + 'a>> {
+    let raw = open_decoder(codec, reader)?;
+    Ok(Box::new(BombGuardReader::new(
+        raw,
+        Arc::clone(compressed_read),
+        policy,
+    )))
+}
+
 impl ArchiveBackend for NativeTarBackend {
     fn kind(&self) -> BackendKind {
         BackendKind::NativeTar
@@ -156,7 +241,12 @@ impl ArchiveBackend for NativeTarBackend {
         let listing = match flavor {
             TarFlavor::PlainTar => list_plain_tar(path, file_size, progress, &last_pct, cancel)?,
             TarFlavor::Tar(codec) => {
-                let decoder = open_decoder(codec, counting_file(path, &compressed_read)?)?;
+                let decoder = open_guarded_decoder(
+                    codec,
+                    counting_file(path, &compressed_read)?,
+                    &compressed_read,
+                    DEFAULT_BOMB_POLICY,
+                )?;
                 list_tar_stream(
                     path,
                     decoder,
@@ -218,9 +308,11 @@ impl ArchiveBackend for NativeTarBackend {
                 cancel,
             ),
             TarFlavor::Tar(codec) => {
-                let decoder = open_decoder(
+                let decoder = open_guarded_decoder(
                     codec,
                     counting_file(&req.archive.payload, &compressed_read)?,
+                    &compressed_read,
+                    DEFAULT_BOMB_POLICY,
                 )?;
                 extract_tar_stream(
                     req,
@@ -275,7 +367,8 @@ impl ArchiveBackend for NativeTarBackend {
 
         let report = match flavor {
             TarFlavor::Standalone(codec) => {
-                let mut decoder = open_decoder(codec, reader)?;
+                let mut decoder =
+                    open_guarded_decoder(codec, reader, &compressed_read, DEFAULT_BOMB_POLICY)?;
                 let bytes = drain_counting(
                     &mut decoder,
                     file_size,
@@ -300,7 +393,7 @@ impl ArchiveBackend for NativeTarBackend {
                 cancel,
             )?,
             TarFlavor::Tar(codec) => verify_tar_stream(
-                open_decoder(codec, reader)?,
+                open_guarded_decoder(codec, reader, &compressed_read, DEFAULT_BOMB_POLICY)?,
                 true,
                 file_size,
                 &compressed_read,
@@ -454,7 +547,12 @@ fn list_standalone(
     last_pct: &AtomicU8,
     cancel: &AtomicBool,
 ) -> BackendResult<ArchiveListing> {
-    let mut decoder = open_decoder(codec, counting_file(path, compressed_read)?)?;
+    let mut decoder = open_guarded_decoder(
+        codec,
+        counting_file(path, compressed_read)?,
+        compressed_read,
+        DEFAULT_BOMB_POLICY,
+    )?;
 
     let mut hasher = Crc32Hasher::new();
     let mut size = 0u64;
@@ -797,7 +895,12 @@ fn extract_standalone(
         fs::create_dir_all(dir)?;
     }
 
-    let mut decoder = open_decoder(codec, counting_file(&req.archive.payload, compressed_read)?)?;
+    let mut decoder = open_guarded_decoder(
+        codec,
+        counting_file(&req.archive.payload, compressed_read)?,
+        compressed_read,
+        DEFAULT_BOMB_POLICY,
+    )?;
     let mut out = File::create(&dest_path)?;
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut bytes_written = 0u64;
@@ -1251,6 +1354,50 @@ mod tests {
         ));
         assert!(!stream_magic_matches("a.bz2", &[0x1f, 0x8b], small));
         assert!(!stream_magic_matches("a.zip", &[0x1f, 0x8b], small));
+    }
+
+    #[test]
+    fn bomb_guard_blocks_anomalous_ratio_and_allows_normal_streams() {
+        use flate2::{Compression, write::GzEncoder};
+
+        // 1. Compress 512 KiB of zeros (~600 bytes packed -> >800:1 ratio) and ensure guard trips.
+        let mut bomb_enc = GzEncoder::new(Vec::new(), Compression::best());
+        bomb_enc.write_all(&vec![0u8; 512 * 1024]).unwrap();
+        let bomb_gz = bomb_enc.finish().unwrap();
+        assert!(bomb_gz.len() < 2048);
+
+        let tight_policy = BombPolicy {
+            min_bytes_before_ratio_check: 64 * 1024,
+            max_ratio: 50,
+            max_bytes: 2 * 1024 * 1024,
+        };
+        let counter = Arc::new(AtomicU64::new(0));
+        let counting = CountingReader::new(io::Cursor::new(bomb_gz), Arc::clone(&counter));
+        let mut guarded =
+            open_guarded_decoder(Codec::Gzip, counting, &counter, tight_policy).unwrap();
+        let mut sink = Vec::new();
+        let err = guarded.read_to_end(&mut sink).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            err.to_string().contains("Decompression bomb detected"),
+            "unexpected error: {err}"
+        );
+
+        // 2. Normal incompressible-ish payload stays well under ratio limit and succeeds.
+        let normal_payload: Vec<u8> = (0u32..32_768)
+            .map(|i| ((i.wrapping_mul(2_654_435_761)) >> 24) as u8)
+            .collect();
+        let mut normal_enc = GzEncoder::new(Vec::new(), Compression::fast());
+        normal_enc.write_all(&normal_payload).unwrap();
+        let normal_gz = normal_enc.finish().unwrap();
+
+        let counter2 = Arc::new(AtomicU64::new(0));
+        let counting2 = CountingReader::new(io::Cursor::new(normal_gz), Arc::clone(&counter2));
+        let mut guarded2 =
+            open_guarded_decoder(Codec::Gzip, counting2, &counter2, tight_policy).unwrap();
+        let mut out = Vec::new();
+        guarded2.read_to_end(&mut out).unwrap();
+        assert_eq!(out, normal_payload);
     }
 
     #[test]
