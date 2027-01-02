@@ -80,21 +80,8 @@ pub fn extract_archive_to(
     engine.extract(&prepared.archive, stage.path(), None, password, cancel)?;
     let extract_time = start.elapsed();
     let start = Instant::now();
-    if overwrite && let Ok(existing_meta) = fs::symlink_metadata(target_folder) {
-        let backup_dir = archive::temporary(Some(parent))?;
-        let backup_path = backup_dir
-            .path()
-            .join(target_folder.file_name().unwrap_or_default());
-        archive::move_new(target_folder, &backup_path)?;
-        if let Err(err) = archive::move_new(stage.path(), target_folder) {
-            let _ = archive::move_new(&backup_path, target_folder);
-            return Err(err.into());
-        }
-        if existing_meta.file_type().is_dir() {
-            let _ = fs::remove_dir_all(&backup_path);
-        } else {
-            let _ = fs::remove_file(&backup_path);
-        }
+    if overwrite {
+        archive::replace_path(stage.path(), target_folder)?;
     } else {
         archive::move_new(stage.path(), target_folder)?;
     }

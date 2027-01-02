@@ -761,6 +761,33 @@ pub fn temporary(parent: Option<&Path>) -> Result<TempDir> {
     })
 }
 
+/// Atomically moves `source` onto `target`, backing up any existing item at `target` in a sibling
+/// temporary directory and rolling it back if moving `source` fails.
+pub fn replace_path(source: &Path, target: &Path) -> Result<()> {
+    let Some(existing_meta) = fs::symlink_metadata(target).ok() else {
+        move_new(source, target)?;
+        return Ok(());
+    };
+    let parent = target
+        .parent()
+        .ok_or_else(|| Error::new("Invalid destination path."))?;
+    let backup_dir = temporary(Some(parent))?;
+    let backup_path = backup_dir
+        .path()
+        .join(target.file_name().unwrap_or_default());
+    move_new(target, &backup_path)?;
+    if let Err(err) = move_new(source, target) {
+        let _ = move_new(&backup_path, target);
+        return Err(err.into());
+    }
+    if existing_meta.file_type().is_dir() {
+        let _ = fs::remove_dir_all(&backup_path);
+    } else {
+        let _ = fs::remove_file(&backup_path);
+    }
+    Ok(())
+}
+
 impl Engine {
     pub fn new(executable: PathBuf) -> Self {
         Self {

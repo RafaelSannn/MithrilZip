@@ -205,6 +205,15 @@ enum UpdateOutcome {
     Failed(String),
 }
 
+fn encode_hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
 fn valid_sha256_hex(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -620,7 +629,7 @@ fn stream_download_with_progress(
             .map_err(|e| UpdateStreamError::Failed(e.to_string()))?;
         tracker.downloaded.store(bytes, Ordering::Relaxed);
     }
-    Ok((bytes, format!("{:x}", hasher.finalize())))
+    Ok((bytes, encode_hex_lower(&hasher.finalize())))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2008,7 +2017,7 @@ mod tests {
 
     #[test]
     fn resolves_and_validates_sha256sums_strictly() {
-        let good_sha = format!("{:x}", Sha256::digest(b"mithrilzip-payload"));
+        let good_sha = encode_hex_lower(&Sha256::digest(b"mithrilzip-payload"));
         let sums = format!(
             "{}  MithrilZip-Setup-win-x64.exe\n{good_sha}  MithrilZip-0.9.1-linux-x64.AppImage\n",
             "11".repeat(32)
@@ -2040,7 +2049,7 @@ mod tests {
     #[test]
     fn stream_download_reports_progress_and_supports_cancellation() {
         let payload = vec![0xABu8; 256 * 1024];
-        let expected_sha = format!("{:x}", Sha256::digest(&payload));
+        let expected_sha = encode_hex_lower(&Sha256::digest(&payload));
 
         // 1. Complete download updates downloaded bytes and computes exact SHA-256.
         let tracker = ProgressTracker::new(payload.len() as u64);
@@ -2167,7 +2176,7 @@ mod tests {
         fs::write(&target, original).unwrap();
 
         let new_bytes = b"NEW-0.9.1-APPIMAGE-PAYLOAD";
-        let good_sha = format!("{:x}", Sha256::digest(new_bytes));
+        let good_sha = encode_hex_lower(&Sha256::digest(new_bytes));
 
         // Bad SHA-256 must fail, leave original target untouched, and clean up temp files.
         let bad_tracker = ProgressTracker::new(new_bytes.len() as u64);

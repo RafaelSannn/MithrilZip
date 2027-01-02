@@ -168,18 +168,17 @@ impl ArchiveBackend for NativeIsoBackend {
     ) -> BackendResult<ArchiveListing> {
         check(cancel)?;
         let (mut image, kind) = mount_auto(path)?;
-        let (format, method, entries, hidden) = match &mut image {
+        let (format, entries, hidden) = match &mut image {
             MountedImage::Iso(fs) => {
                 let method = format!("{:?}", fs.namespace());
                 let (entries, hidden) = walk_fs_entries(fs, &method, cancel)?;
-                ("iso".to_owned(), method, entries, hidden)
+                ("iso".to_owned(), entries, hidden)
             }
             MountedImage::Udf(fs) => {
                 let (entries, hidden) = walk_fs_entries(fs, "UDF", cancel)?;
-                ("udf".to_owned(), "UDF".to_owned(), entries, hidden)
+                ("udf".to_owned(), entries, hidden)
             }
         };
-        let _ = method;
         if let Some(p) = progress {
             p.store(100, Ordering::Relaxed);
         }

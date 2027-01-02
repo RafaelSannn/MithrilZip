@@ -85,31 +85,7 @@ pub fn suggest_unique_name(destination_dir: &Path, name: &str, is_dir: bool) -> 
     format!("{stem} (copy){ext}")
 }
 
-pub fn replace_path(source: &Path, target: &Path) -> Result<()> {
-    let existing = fs::symlink_metadata(target).ok();
-    let Some(existing_meta) = existing else {
-        archive::move_new(source, target)?;
-        return Ok(());
-    };
-    let parent = target
-        .parent()
-        .ok_or_else(|| Error::new("Invalid destination path."))?;
-    let backup_dir = archive::temporary(Some(parent))?;
-    let backup_path = backup_dir
-        .path()
-        .join(target.file_name().unwrap_or_default());
-    archive::move_new(target, &backup_path)?;
-    if let Err(err) = archive::move_new(source, target) {
-        let _ = archive::move_new(&backup_path, target);
-        return Err(err.into());
-    }
-    if existing_meta.file_type().is_dir() {
-        let _ = fs::remove_dir_all(&backup_path);
-    } else {
-        let _ = fs::remove_file(&backup_path);
-    }
-    Ok(())
-}
+pub use mithrilzip::archive::replace_path;
 
 #[cfg(test)]
 #[test]
