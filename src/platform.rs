@@ -62,9 +62,11 @@ pub fn suggest_unique_name(destination_dir: &Path, name: &str, is_dir: bool) -> 
         (name, "")
     } else {
         let lower = name.to_ascii_lowercase();
-        if let Some(compound) = [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"]
-            .into_iter()
-            .find(|suffix| lower.ends_with(suffix) && name.len() > suffix.len())
+        if let Some(compound) = [
+            ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.lz4", ".tar.br",
+        ]
+        .into_iter()
+        .find(|suffix| lower.ends_with(suffix) && name.len() > suffix.len())
         {
             let cut = name.len() - compound.len();
             (&name[..cut], &name[cut..])

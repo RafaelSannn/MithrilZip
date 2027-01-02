@@ -167,9 +167,9 @@ pub fn probe_backend(path: &Path) -> BackendKind {
         return BackendKind::SevenZip;
     }
 
-    // Pure-Rust streams (.gz/.bz2/.xz/.zst and their .tar.* / .t* aliases) routed only when the
-    // leading magic bytes match the codec (1F 8B, "BZh", FD 37 7A 58 5A 00, 28 B5 2F FD). Large
-    // `.xz`/`.bz2` (> 8 MiB packed) go to multi-threaded 7-Zip, which benchmarked ~3-4x faster.
+    // Pure-Rust streams (.gz/.bz2/.xz/.zst/.lz4/.br and their .tar.* / .t* aliases) routed only
+    // when the leading bytes match the codec. Large `.xz`/`.bz2` (> 8 MiB packed) go to
+    // multi-threaded 7-Zip, which benchmarked ~3-4x faster.
     if super::native_tar::stream_magic_matches(
         &name,
         magic,
@@ -401,6 +401,28 @@ mod tests {
         let zst = dir.path().join("dump.bin.zst");
         fs::write(&zst, [0x28, 0xb5, 0x2f, 0xfd, 0x00]).unwrap();
         assert_eq!(probe_backend(&zst), BackendKind::NativeTar);
+
+        // LZ4 frame magic for .tar.lz4 and standalone .lz4.
+        let tlz4 = dir.path().join("pkg.tar.lz4");
+        fs::write(&tlz4, [0x04, 0x22, 0x4d, 0x18, 0x60, 0x40]).unwrap();
+        assert_eq!(probe_backend(&tlz4), BackendKind::NativeTar);
+
+        let lz4 = dir.path().join("dump.bin.lz4");
+        fs::write(&lz4, [0x04, 0x22, 0x4d, 0x18, 0x60, 0x40]).unwrap();
+        assert_eq!(probe_backend(&lz4), BackendKind::NativeTar);
+
+        let bad_lz4 = dir.path().join("fake.lz4");
+        fs::write(&bad_lz4, b"not-lz4-frame").unwrap();
+        assert_eq!(probe_backend(&bad_lz4), BackendKind::SevenZip);
+
+        // Brotli (.tar.br / .br) routes natively on valid prefix and falls back on non-Brotli magic.
+        let br = dir.path().join("notes.txt.br");
+        fs::write(&br, [0x06]).unwrap(); // valid empty Brotli stream
+        assert_eq!(probe_backend(&br), BackendKind::NativeTar);
+
+        let fake_br = dir.path().join("actually_zip.br");
+        fs::write(&fake_br, b"PK\x03\x04rest").unwrap();
+        assert_eq!(probe_backend(&fake_br), BackendKind::SevenZip);
 
         // Plain USTAR .tar.
         let mut tar_header = [0u8; 512];

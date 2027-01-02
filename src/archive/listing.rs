@@ -181,7 +181,10 @@ pub(super) fn index(mut entries: Vec<Entry>) -> Index {
 }
 
 pub(super) fn stream(format: &str) -> bool {
-    matches!(format, "gzip" | "bzip2" | "xz" | "lzma" | "z" | "zstd")
+    matches!(
+        format,
+        "gzip" | "bzip2" | "xz" | "lzma" | "z" | "zstd" | "lz4" | "brotli"
+    )
 }
 fn stream_name(source: &Path, format: &str) -> String {
     let name = source.file_name().unwrap_or_default().to_string_lossy();
@@ -196,6 +199,8 @@ fn stream_name(source: &Path, format: &str) -> String {
         | ("bzip2", "tbz" | "tbz2")
         | ("xz", "txz")
         | ("zstd", "tzst")
+        | ("lz4", "tlz4")
+        | ("brotli", "tbr")
         | ("z", "taz") => ".tar",
         (_, "") => "~",
         _ => "",
@@ -219,6 +224,10 @@ pub(super) fn is_tar_stream(entry: &Entry, source: &Path) -> bool {
             ".txz",
             ".tar.zst",
             ".tzst",
+            ".tar.lz4",
+            ".tlz4",
+            ".tar.br",
+            ".tbr",
             ".tar.lzma",
             ".tar.z",
             ".taz",

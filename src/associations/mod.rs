@@ -256,6 +256,58 @@ pub const FORMAT_SPECS: &[FormatSpec] = &[
         most_used: false,
     },
     FormatSpec {
+        extension: ".lz4",
+        #[cfg(any(windows, test))]
+        id: "Lz4",
+        #[cfg(any(windows, test))]
+        label: "LZ4",
+        #[cfg(any(windows, test))]
+        prog_id: "MithrilZip.Lz4",
+        #[cfg(any(target_os = "linux", test))]
+        mime_types: &["application/x-lz4"],
+        group: FormatGroup::Unix,
+        most_used: false,
+    },
+    FormatSpec {
+        extension: ".tlz4",
+        #[cfg(any(windows, test))]
+        id: "Lz4",
+        #[cfg(any(windows, test))]
+        label: "LZ4",
+        #[cfg(any(windows, test))]
+        prog_id: "MithrilZip.Lz4",
+        #[cfg(any(target_os = "linux", test))]
+        mime_types: &["application/x-lz4-compressed-tar"],
+        group: FormatGroup::Unix,
+        most_used: false,
+    },
+    FormatSpec {
+        extension: ".br",
+        #[cfg(any(windows, test))]
+        id: "Brotli",
+        #[cfg(any(windows, test))]
+        label: "BR",
+        #[cfg(any(windows, test))]
+        prog_id: "MithrilZip.Brotli",
+        #[cfg(any(target_os = "linux", test))]
+        mime_types: &["application/x-brotli"],
+        group: FormatGroup::Unix,
+        most_used: false,
+    },
+    FormatSpec {
+        extension: ".tbr",
+        #[cfg(any(windows, test))]
+        id: "Brotli",
+        #[cfg(any(windows, test))]
+        label: "BR",
+        #[cfg(any(windows, test))]
+        prog_id: "MithrilZip.Brotli",
+        #[cfg(any(target_os = "linux", test))]
+        mime_types: &["application/x-brotli-compressed-tar"],
+        group: FormatGroup::Unix,
+        most_used: false,
+    },
+    FormatSpec {
         extension: ".zipx",
         #[cfg(any(windows, test))]
         id: "Zipx",

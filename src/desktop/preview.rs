@@ -976,13 +976,13 @@ pub(crate) fn classify_entry(name: &str, directory: bool) -> PreviewKind {
             // Known binary formats (skip 7z invocation immediately)
             "exe" | "dll" | "so" | "dylib" | "bin" | "dat" | "o" | "a" | "lib" | "obj" | "pdb"
             | "class" | "jar" | "war" | "pyc" | "pyo" | "wasm" | "zip" | "7z" | "rar" | "tar"
-            | "gz" | "bz2" | "xz" | "zst" | "lzma" | "cab" | "iso" | "img" | "dmg" | "msi"
-            | "deb" | "rpm" | "apk" | "ipa" | "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt"
-            | "pptx" | "odt" | "ods" | "odp" | "mp3" | "wav" | "flac" | "ogg" | "aac" | "m4a"
-            | "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "ttf" | "otf" | "woff" | "woff2"
-            | "eot" | "sqlite" | "db" | "webp" | "gif" | "tiff" | "tif" | "psd" | "ai"
-            | "blend" | "fbx" | "glb" | "pak" | "bsa" | "ba2" | "esp" | "esm" | "esl" | "dds"
-            | "tga" | "exr" | "hdr" => PreviewKind::Binary,
+            | "gz" | "bz2" | "xz" | "zst" | "lz4" | "br" | "lzma" | "cab" | "iso" | "img"
+            | "dmg" | "msi" | "deb" | "rpm" | "apk" | "ipa" | "pdf" | "doc" | "docx" | "xls"
+            | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp" | "mp3" | "wav" | "flac" | "ogg"
+            | "aac" | "m4a" | "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" | "ttf" | "otf"
+            | "woff" | "woff2" | "eot" | "sqlite" | "db" | "webp" | "gif" | "tiff" | "tif"
+            | "psd" | "ai" | "blend" | "fbx" | "glb" | "pak" | "bsa" | "ba2" | "esp" | "esm"
+            | "esl" | "dds" | "tga" | "exr" | "hdr" => PreviewKind::Binary,
 
             _ => PreviewKind::Heuristic,
         };

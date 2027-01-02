@@ -34,6 +34,8 @@ enum Codec {
     Bzip2,
     Xz,
     Zstd,
+    Lz4,
+    Brotli,
 }
 
 impl Codec {
@@ -44,6 +46,8 @@ impl Codec {
             Self::Bzip2 => "BZip2",
             Self::Xz => "XZ",
             Self::Zstd => "Zstd",
+            Self::Lz4 => "LZ4",
+            Self::Brotli => "Brotli",
         }
     }
 
@@ -53,6 +57,8 @@ impl Codec {
             Self::Bzip2 => "bzip2",
             Self::Xz => "xz",
             Self::Zstd => "zstd",
+            Self::Lz4 => "lz4",
+            Self::Brotli => "brotli",
         }
     }
 
@@ -62,6 +68,8 @@ impl Codec {
             Self::Bzip2 => ".bz2",
             Self::Xz => ".xz",
             Self::Zstd => ".zst",
+            Self::Lz4 => ".lz4",
+            Self::Brotli => ".br",
         }
     }
 
@@ -71,6 +79,8 @@ impl Codec {
             Self::Bzip2 => head.starts_with(b"BZh"),
             Self::Xz => head.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0x00]),
             Self::Zstd => head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]),
+            Self::Lz4 => head.starts_with(&[0x04, 0x22, 0x4d, 0x18]),
+            Self::Brotli => brotli_head_looks_valid(head),
         }
     }
 
@@ -81,7 +91,36 @@ impl Codec {
             Self::Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(reader)),
             Self::Xz => Box::new(lzma_rust2::XzReader::new(reader, true)),
             Self::Zstd => Box::new(zstd::stream::read::Decoder::new(reader)?),
+            Self::Lz4 => Box::new(lz4_flex::frame::FrameDecoder::new(reader)),
+            Self::Brotli => Box::new(brotli::Decompressor::new(reader, CHUNK_SIZE)),
         })
+    }
+}
+
+/// Brotli (RFC 7932) has no fixed magic header, so routing relies on `.br`/`.tar.br`/`.tbr`
+/// extensions combined with a lightweight prefix check: reject empty files and known non-Brotli
+/// archive signatures, then probe-decode the leading bytes so invalid streams fall back cleanly.
+fn brotli_head_looks_valid(head: &[u8]) -> bool {
+    if head.is_empty() {
+        return false;
+    }
+    if head.starts_with(b"PK\x03\x04")
+        || head.starts_with(b"PK\x05\x06")
+        || head.starts_with(b"7z\xbc\xaf\x27\x1c")
+        || head.starts_with(b"Rar!")
+        || Codec::Gzip.magic_matches(head)
+        || Codec::Bzip2.magic_matches(head)
+        || Codec::Xz.magic_matches(head)
+        || Codec::Zstd.magic_matches(head)
+        || Codec::Lz4.magic_matches(head)
+    {
+        return false;
+    }
+    let mut probe = brotli::Decompressor::new(head, 4096);
+    let mut scratch = [0u8; 64];
+    match probe.read_exact(&mut scratch) {
+        Ok(()) => true,
+        Err(err) => err.kind() == io::ErrorKind::UnexpectedEof,
     }
 }
 
@@ -476,7 +515,7 @@ fn detect_flavor(path: &Path) -> Option<TarFlavor> {
         .file_name()
         .map(|s| s.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    const TAR_STREAMS: [(&str, Codec); 9] = [
+    const TAR_STREAMS: [(&str, Codec); 13] = [
         (".tar.gz", Codec::Gzip),
         (".tgz", Codec::Gzip),
         (".tar.bz2", Codec::Bzip2),
@@ -486,6 +525,10 @@ fn detect_flavor(path: &Path) -> Option<TarFlavor> {
         (".txz", Codec::Xz),
         (".tar.zst", Codec::Zstd),
         (".tzst", Codec::Zstd),
+        (".tar.lz4", Codec::Lz4),
+        (".tlz4", Codec::Lz4),
+        (".tar.br", Codec::Brotli),
+        (".tbr", Codec::Brotli),
     ];
     if let Some((_, codec)) = TAR_STREAMS.iter().find(|(s, _)| name.ends_with(s)) {
         return Some(TarFlavor::Tar(*codec));
@@ -493,10 +536,17 @@ fn detect_flavor(path: &Path) -> Option<TarFlavor> {
     if name.ends_with(".tar") {
         return Some(TarFlavor::PlainTar);
     }
-    [Codec::Gzip, Codec::Bzip2, Codec::Xz, Codec::Zstd]
-        .into_iter()
-        .find(|codec| name.ends_with(codec.standalone_suffix()))
-        .map(TarFlavor::Standalone)
+    [
+        Codec::Gzip,
+        Codec::Bzip2,
+        Codec::Xz,
+        Codec::Zstd,
+        Codec::Lz4,
+        Codec::Brotli,
+    ]
+    .into_iter()
+    .find(|codec| name.ends_with(codec.standalone_suffix()))
+    .map(TarFlavor::Standalone)
 }
 
 fn list_plain_tar(
@@ -736,6 +786,155 @@ fn push_tar_entry<R: Read>(
     });
 }
 
+enum TarEntryAction {
+    Skip,
+    ExtractFile(PathBuf),
+}
+
+/// Shared single-pass TAR stream extraction core used by both selective (`extract_tar_stream`)
+/// and direct (`extract_tar_stream_all`) extraction. Enforces path normalization, link-escape
+/// blocking, truncation checks, metadata restoration, trailer draining, and progress reporting.
+#[allow(clippy::too_many_arguments)]
+fn stream_extract_tar<R, F>(
+    reader: R,
+    drain_trailer: bool,
+    file_size: u64,
+    compressed_read: &AtomicU64,
+    progress: Option<&AtomicU8>,
+    last_pct: &AtomicU8,
+    cancel: &AtomicBool,
+    mut on_entry: F,
+) -> BackendResult<ExtractReport>
+where
+    R: Read,
+    F: FnMut(&str, tar::EntryType, bool) -> BackendResult<TarEntryAction>,
+{
+    let mut tar = tar::Archive::new(reader);
+    let mut buf = vec![0u8; CHUNK_SIZE];
+    let mut files_extracted = 0usize;
+    let mut bytes_written = 0u64;
+
+    {
+        let iter = tar.entries().map_err(|e| map_stream_io_error("TAR", e))?;
+        for item in iter {
+            check(cancel)?;
+            let mut item = item.map_err(|e| map_stream_io_error("TAR", e))?;
+            let entry_type = item.header().entry_type();
+
+            // Safely ignore device nodes, FIFOs, and TAR metadata headers.
+            if entry_type.is_character_special()
+                || entry_type.is_block_special()
+                || entry_type.is_fifo()
+                || entry_type.is_pax_global_extensions()
+                || entry_type.is_pax_local_extensions()
+                || entry_type.is_gnu_longname()
+                || entry_type.is_gnu_longlink()
+            {
+                continue;
+            }
+
+            let raw_bytes = item.path_bytes();
+            let raw = String::from_utf8_lossy(&raw_bytes).into_owned();
+            let is_dir = entry_type.is_dir() || raw.ends_with(['/', '\\']);
+            let Some(norm_path) = normalize(&raw) else {
+                return Err(Error::new(format!("Unsafe path in TAR archive: {raw}")).into());
+            };
+            if norm_path.is_empty() {
+                if !is_dir {
+                    return Err(Error::new(format!("Unsafe path in TAR archive: {raw}")).into());
+                }
+                continue;
+            }
+
+            // Strictly block symlinks and hardlinks whose target escapes the extraction root.
+            if (entry_type.is_symlink() || entry_type.is_hard_link())
+                && let Some(link_bytes) = item.link_name_bytes()
+            {
+                let target = String::from_utf8_lossy(&link_bytes);
+                if is_link_target_escaping(&norm_path, &target, entry_type.is_hard_link()) {
+                    return Err(Error::new(format!(
+                        "Blocked unsafe link escaping destination: {norm_path} -> {target}"
+                    ))
+                    .into());
+                }
+            }
+
+            let dest_path = match on_entry(&norm_path, entry_type, is_dir)? {
+                TarEntryAction::Skip => continue,
+                TarEntryAction::ExtractFile(path) => path,
+            };
+
+            let mode_bits = item.header().mode().ok();
+            let mtime = item
+                .header()
+                .mtime()
+                .ok()
+                .filter(|&t| t > 0)
+                .and_then(|secs| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs)));
+
+            let declared_size = item.size();
+            let mut entry_written = 0u64;
+            let mut out = File::create(&dest_path)?;
+            loop {
+                check(cancel)?;
+                let n = match item.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        drop(out);
+                        let _ = fs::remove_file(&dest_path);
+                        return Err(map_stream_io_error("TAR", e));
+                    }
+                };
+                if n == 0 {
+                    break;
+                }
+                if let Err(err) = out.write_all(&buf[..n]) {
+                    drop(out);
+                    let _ = fs::remove_file(&dest_path);
+                    return Err(err.into());
+                }
+                entry_written = entry_written.saturating_add(n as u64);
+                bytes_written = bytes_written.saturating_add(n as u64);
+                report_progress(
+                    progress,
+                    last_pct,
+                    compressed_read.load(Ordering::Relaxed),
+                    file_size,
+                );
+            }
+            if entry_written != declared_size {
+                drop(out);
+                let _ = fs::remove_file(&dest_path);
+                return Err(unexpected_eof_error(format!(
+                    "Truncated TAR entry {norm_path} (expected {declared_size} bytes, got {entry_written})."
+                ))
+                .into());
+            }
+
+            if let Some(t) = mtime {
+                let _ = out.set_modified(t);
+            }
+            drop(out);
+            apply_safe_unix_permissions(&dest_path, mode_bits);
+            files_extracted += 1;
+        }
+    }
+
+    if drain_trailer {
+        let mut inner = tar.into_inner();
+        drain_to_eof(&mut inner, cancel).map_err(|e| map_stream_io_error("TAR", e))?;
+    }
+
+    if let Some(p) = progress {
+        p.store(100, Ordering::Relaxed);
+    }
+
+    Ok(ExtractReport {
+        files_extracted,
+        bytes_written,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn extract_tar_stream<R: Read>(
     req: &ExtractRequest<'_>,
@@ -808,135 +1007,92 @@ fn extract_tar_stream<R: Read>(
     }
 
     // Phase B: single-pass streaming extraction.
-    let mut tar = tar::Archive::new(reader);
-    let mut buf = vec![0u8; CHUNK_SIZE];
-    let mut files_extracted = 0usize;
-    let mut bytes_written = 0u64;
-
-    {
-        let iter = tar.entries().map_err(|e| map_stream_io_error("TAR", e))?;
-        for item in iter {
-            check(cancel)?;
-            let mut item = item.map_err(|e| map_stream_io_error("TAR", e))?;
-            let entry_type = item.header().entry_type();
-
-            // Safely ignore device nodes and FIFOs.
-            if entry_type.is_character_special()
-                || entry_type.is_block_special()
-                || entry_type.is_fifo()
-            {
-                continue;
-            }
-
-            let raw_bytes = item.path_bytes();
-            let raw = String::from_utf8_lossy(&raw_bytes).into_owned();
-            let Some(norm_path) = normalize(&raw) else {
-                return Err(Error::new(format!("Unsafe path in TAR archive: {raw}")).into());
-            };
-            if norm_path.is_empty() {
-                continue;
-            }
-
-            // Strictly block symlinks and hardlinks (especially escaping targets).
+    stream_extract_tar(
+        reader,
+        drain_trailer,
+        file_size,
+        compressed_read,
+        progress,
+        last_pct,
+        cancel,
+        |norm_path, entry_type, is_dir| {
             if entry_type.is_symlink() || entry_type.is_hard_link() {
-                if let Some(link_bytes) = item.link_name_bytes() {
-                    let target = String::from_utf8_lossy(&link_bytes);
-                    if is_link_target_escaping(&norm_path, &target, entry_type.is_hard_link()) {
-                        return Err(Error::new(format!(
-                            "Blocked unsafe link escaping destination: {norm_path} -> {target}"
-                        ))
-                        .into());
-                    }
-                }
-                if expected_kind.contains_key(norm_path.as_str()) {
+                if expected_kind.contains_key(norm_path) {
                     return Err(Error::new(format!(
                         "Links and special items cannot be extracted: {norm_path}"
                     ))
                     .into());
                 }
-                continue;
+                return Ok(TarEntryAction::Skip);
             }
+            if is_dir || !(entry_type.is_file() || entry_type.is_contiguous()) {
+                return Ok(TarEntryAction::Skip);
+            }
+            Ok(match selected_files.get(norm_path) {
+                Some(dest_path) => TarEntryAction::ExtractFile(dest_path.clone()),
+                None => TarEntryAction::Skip,
+            })
+        },
+    )
+}
 
-            if entry_type.is_dir() {
-                continue;
-            }
-            if !(entry_type.is_file() || entry_type.is_contiguous()) {
-                continue;
-            }
-
-            let Some(dest_path) = selected_files.get(norm_path.as_str()) else {
-                continue;
-            };
-
-            let mode_bits = item.header().mode().ok();
-            let mtime = item
-                .header()
-                .mtime()
-                .ok()
-                .filter(|&t| t > 0)
-                .and_then(|secs| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs)));
-
-            let declared_size = item.size();
-            let mut entry_written = 0u64;
-            let mut out = File::create(dest_path)?;
-            loop {
-                check(cancel)?;
-                let n = match item.read(&mut buf) {
-                    Ok(n) => n,
-                    Err(e) => {
-                        drop(out);
-                        let _ = fs::remove_file(dest_path);
-                        return Err(map_stream_io_error("TAR", e));
-                    }
-                };
-                if n == 0 {
-                    break;
-                }
-                if let Err(err) = out.write_all(&buf[..n]) {
-                    drop(out);
-                    let _ = fs::remove_file(dest_path);
-                    return Err(err.into());
-                }
-                entry_written = entry_written.saturating_add(n as u64);
-                bytes_written = bytes_written.saturating_add(n as u64);
-                report_progress(
-                    progress,
-                    last_pct,
-                    compressed_read.load(Ordering::Relaxed),
-                    file_size,
-                );
-            }
-            if entry_written != declared_size {
-                drop(out);
-                let _ = fs::remove_file(dest_path);
-                return Err(unexpected_eof_error(format!(
-                    "Truncated TAR entry {norm_path} (expected {declared_size} bytes, got {entry_written})."
-                ))
-                .into());
-            }
-
-            if let Some(t) = mtime {
-                let _ = out.set_modified(t);
-            }
-            drop(out);
-            apply_safe_unix_permissions(dest_path, mode_bits);
-            files_extracted += 1;
-        }
+#[allow(clippy::too_many_arguments)]
+fn extract_standalone_to_path(
+    archive_path: &Path,
+    dest_path: &Path,
+    codec: Codec,
+    file_size: u64,
+    compressed_read: &Arc<AtomicU64>,
+    progress: Option<&AtomicU8>,
+    last_pct: &AtomicU8,
+    cancel: &AtomicBool,
+) -> BackendResult<u64> {
+    if let Some(dir) = dest_path.parent() {
+        fs::create_dir_all(dir)?;
     }
 
-    if drain_trailer {
-        let mut inner = tar.into_inner();
-        drain_to_eof(&mut inner, cancel).map_err(|e| map_stream_io_error("TAR", e))?;
+    let mut decoder = open_guarded_decoder(
+        codec,
+        counting_file(archive_path, compressed_read)?,
+        compressed_read,
+        DEFAULT_BOMB_POLICY,
+    )?;
+    let mut out = File::create(dest_path)?;
+    let mut buf = vec![0u8; CHUNK_SIZE];
+    let mut bytes_written = 0u64;
+
+    loop {
+        check(cancel)?;
+        let n = match decoder.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                drop(out);
+                let _ = fs::remove_file(dest_path);
+                return Err(map_stream_io_error(codec.method(), e));
+            }
+        };
+        if n == 0 {
+            break;
+        }
+        if let Err(err) = out.write_all(&buf[..n]) {
+            drop(out);
+            let _ = fs::remove_file(dest_path);
+            return Err(err.into());
+        }
+        bytes_written = bytes_written.saturating_add(n as u64);
+        report_progress(
+            progress,
+            last_pct,
+            compressed_read.load(Ordering::Relaxed),
+            file_size,
+        );
     }
 
     if let Some(p) = progress {
         p.store(100, Ordering::Relaxed);
     }
 
-    Ok(ExtractReport {
-        files_extracted,
-        bytes_written,
-    })
+    Ok(bytes_written)
 }
 
 fn extract_standalone(
@@ -952,50 +1108,16 @@ fn extract_standalone(
         return Ok(ExtractReport::default());
     };
     let dest_path = safe_path(req.destination, &entry.path)?;
-    if let Some(dir) = dest_path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-
-    let mut decoder = open_guarded_decoder(
+    let bytes_written = extract_standalone_to_path(
+        &req.archive.payload,
+        &dest_path,
         codec,
-        counting_file(&req.archive.payload, compressed_read)?,
+        file_size,
         compressed_read,
-        DEFAULT_BOMB_POLICY,
+        progress,
+        last_pct,
+        cancel,
     )?;
-    let mut out = File::create(&dest_path)?;
-    let mut buf = vec![0u8; CHUNK_SIZE];
-    let mut bytes_written = 0u64;
-
-    loop {
-        check(cancel)?;
-        let n = match decoder.read(&mut buf) {
-            Ok(n) => n,
-            Err(e) => {
-                drop(out);
-                let _ = fs::remove_file(&dest_path);
-                return Err(map_stream_io_error(codec.method(), e));
-            }
-        };
-        if n == 0 {
-            break;
-        }
-        if let Err(err) = out.write_all(&buf[..n]) {
-            drop(out);
-            let _ = fs::remove_file(&dest_path);
-            return Err(err.into());
-        }
-        bytes_written = bytes_written.saturating_add(n as u64);
-        report_progress(
-            progress,
-            last_pct,
-            compressed_read.load(Ordering::Relaxed),
-            file_size,
-        );
-    }
-
-    if let Some(p) = progress {
-        p.store(100, Ordering::Relaxed);
-    }
 
     Ok(ExtractReport {
         files_extracted: 1,
@@ -1021,68 +1143,30 @@ fn extract_tar_stream_all<R: Read>(
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut extracted_files: Vec<PathBuf> = Vec::new();
 
-    let mut tar = tar::Archive::new(reader);
-    let mut buf = vec![0u8; CHUNK_SIZE];
-
-    {
-        let iter = tar.entries().map_err(|e| map_stream_io_error("TAR", e))?;
-        for item in iter {
-            check(cancel)?;
-            let mut item = item.map_err(|e| map_stream_io_error("TAR", e))?;
-            let entry_type = item.header().entry_type();
-
-            // Safely ignore device nodes, FIFOs, and TAR metadata headers.
-            if entry_type.is_character_special()
-                || entry_type.is_block_special()
-                || entry_type.is_fifo()
-                || entry_type.is_pax_global_extensions()
-                || entry_type.is_pax_local_extensions()
-                || entry_type.is_gnu_longname()
-                || entry_type.is_gnu_longlink()
-            {
-                continue;
-            }
-
-            let raw_bytes = item.path_bytes();
-            let raw = String::from_utf8_lossy(&raw_bytes).into_owned();
-            let is_dir = entry_type.is_dir() || raw.ends_with(['/', '\\']);
-            let Some(norm_path) = normalize(&raw) else {
-                return Err(Error::new(format!("Unsafe path in TAR archive: {raw}")).into());
-            };
-            if norm_path.is_empty() {
-                if !is_dir {
-                    return Err(Error::new(format!("Unsafe path in TAR archive: {raw}")).into());
-                }
-                continue;
-            }
-
+    stream_extract_tar(
+        reader,
+        drain_trailer,
+        file_size,
+        compressed_read,
+        progress,
+        last_pct,
+        cancel,
+        |norm_path, entry_type, is_dir| {
             // Strictly block symlinks, hardlinks, and other special items.
-            if entry_type.is_symlink() || entry_type.is_hard_link() {
-                if let Some(link_bytes) = item.link_name_bytes() {
-                    let target = String::from_utf8_lossy(&link_bytes);
-                    if is_link_target_escaping(&norm_path, &target, entry_type.is_hard_link()) {
-                        return Err(Error::new(format!(
-                            "Blocked unsafe link escaping destination: {norm_path} -> {target}"
-                        ))
-                        .into());
-                    }
-                }
-                return Err(Error::new(format!(
-                    "Links and special items cannot be extracted: {norm_path}"
-                ))
-                .into());
-            }
-            if !(is_dir || entry_type.is_file() || entry_type.is_contiguous()) {
+            if entry_type.is_symlink()
+                || entry_type.is_hard_link()
+                || !(is_dir || entry_type.is_file() || entry_type.is_contiguous())
+            {
                 return Err(Error::new(format!(
                     "Links and special items cannot be extracted: {norm_path}"
                 ))
                 .into());
             }
 
-            let dest_path = safe_path(destination, &norm_path)?;
+            let dest_path = safe_path(destination, norm_path)?;
 
             // On-the-fly file/folder conflict, duplicate, and case-insensitive collision checks.
-            if let Some(&prev_is_dir) = seen_kind.get(&norm_path) {
+            if let Some(&prev_is_dir) = seen_kind.get(norm_path) {
                 if prev_is_dir != is_dir {
                     return Err(Error::new(format!(
                         "Path is both a file and a folder: {norm_path}"
@@ -1090,18 +1174,18 @@ fn extract_tar_stream_all<R: Read>(
                     .into());
                 }
             } else {
-                let key = disk_key(&norm_path);
+                let key = disk_key(norm_path);
                 if seen_keys.contains_key(&key) {
                     return Err(Error::new(format!("Conflicting output path: {norm_path}")).into());
                 }
-                seen_keys.insert(key, norm_path.clone());
-                seen_kind.insert(norm_path.clone(), is_dir);
+                seen_keys.insert(key, norm_path.to_owned());
+                seen_kind.insert(norm_path.to_owned(), is_dir);
             }
-            if !explicit_entries.insert(norm_path.clone()) {
+            if !explicit_entries.insert(norm_path.to_owned()) {
                 return Err(Error::new(format!("Duplicate archive entry: {norm_path}")).into());
             }
 
-            let mut ancestor = parent(&norm_path);
+            let mut ancestor = parent(norm_path);
             while !ancestor.is_empty() {
                 if let Some(&prev_is_dir) = seen_kind.get(ancestor) {
                     if !prev_is_dir {
@@ -1121,7 +1205,7 @@ fn extract_tar_stream_all<R: Read>(
                 ancestor = parent(ancestor);
             }
 
-            let root_name = norm_path.split('/').next().unwrap_or(&norm_path);
+            let root_name = norm_path.split('/').next().unwrap_or(norm_path);
             if root_names.insert(root_name.to_owned()) {
                 roots.push(safe_path(destination, root_name)?);
             }
@@ -1134,76 +1218,16 @@ fn extract_tar_stream_all<R: Read>(
                     compressed_read.load(Ordering::Relaxed),
                     file_size,
                 );
-                continue;
+                return Ok(TarEntryAction::Skip);
             }
 
             if let Some(dir) = dest_path.parent() {
                 fs::create_dir_all(dir)?;
             }
-
-            let mode_bits = item.header().mode().ok();
-            let mtime = item
-                .header()
-                .mtime()
-                .ok()
-                .filter(|&t| t > 0)
-                .and_then(|secs| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs)));
-
-            let declared_size = item.size();
-            let mut entry_written = 0u64;
-            let mut out = File::create(&dest_path)?;
-            loop {
-                check(cancel)?;
-                let n = match item.read(&mut buf) {
-                    Ok(n) => n,
-                    Err(e) => {
-                        drop(out);
-                        let _ = fs::remove_file(&dest_path);
-                        return Err(map_stream_io_error("TAR", e));
-                    }
-                };
-                if n == 0 {
-                    break;
-                }
-                if let Err(err) = out.write_all(&buf[..n]) {
-                    drop(out);
-                    let _ = fs::remove_file(&dest_path);
-                    return Err(err.into());
-                }
-                entry_written = entry_written.saturating_add(n as u64);
-                report_progress(
-                    progress,
-                    last_pct,
-                    compressed_read.load(Ordering::Relaxed),
-                    file_size,
-                );
-            }
-            if entry_written != declared_size {
-                drop(out);
-                let _ = fs::remove_file(&dest_path);
-                return Err(unexpected_eof_error(format!(
-                    "Truncated TAR entry {norm_path} (expected {declared_size} bytes, got {entry_written})."
-                ))
-                .into());
-            }
-
-            if let Some(t) = mtime {
-                let _ = out.set_modified(t);
-            }
-            drop(out);
-            apply_safe_unix_permissions(&dest_path, mode_bits);
-            extracted_files.push(dest_path);
-        }
-    }
-
-    if drain_trailer {
-        let mut inner = tar.into_inner();
-        drain_to_eof(&mut inner, cancel).map_err(|e| map_stream_io_error("TAR", e))?;
-    }
-
-    if let Some(p) = progress {
-        p.store(100, Ordering::Relaxed);
-    }
+            extracted_files.push(dest_path.clone());
+            Ok(TarEntryAction::ExtractFile(dest_path))
+        },
+    )?;
 
     Ok(DirectExtractResult {
         roots,
@@ -1225,48 +1249,16 @@ fn extract_standalone_direct(
     let raw_name = standalone_entry_name(path, codec);
     let norm = normalize(&raw_name).unwrap_or_else(|| "data".to_owned());
     let dest_path = safe_path(destination, &norm)?;
-    if let Some(dir) = dest_path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-
-    let mut decoder = open_guarded_decoder(
+    extract_standalone_to_path(
+        path,
+        &dest_path,
         codec,
-        counting_file(path, compressed_read)?,
+        file_size,
         compressed_read,
-        DEFAULT_BOMB_POLICY,
+        progress,
+        last_pct,
+        cancel,
     )?;
-    let mut out = File::create(&dest_path)?;
-    let mut buf = vec![0u8; CHUNK_SIZE];
-
-    loop {
-        check(cancel)?;
-        let n = match decoder.read(&mut buf) {
-            Ok(n) => n,
-            Err(e) => {
-                drop(out);
-                let _ = fs::remove_file(&dest_path);
-                return Err(map_stream_io_error(codec.method(), e));
-            }
-        };
-        if n == 0 {
-            break;
-        }
-        if let Err(err) = out.write_all(&buf[..n]) {
-            drop(out);
-            let _ = fs::remove_file(&dest_path);
-            return Err(err.into());
-        }
-        report_progress(
-            progress,
-            last_pct,
-            compressed_read.load(Ordering::Relaxed),
-            file_size,
-        );
-    }
-
-    if let Some(p) = progress {
-        p.store(100, Ordering::Relaxed);
-    }
 
     Ok(DirectExtractResult {
         roots: vec![dest_path.clone()],
@@ -1686,6 +1678,28 @@ mod tests {
         ));
         assert!(!stream_magic_matches("a.bz2", &[0x1f, 0x8b], small));
         assert!(!stream_magic_matches("a.zip", &[0x1f, 0x8b], small));
+
+        // LZ4 requires frame magic `04 22 4D 18` and stays native at any size.
+        let lz4_magic = [0x04, 0x22, 0x4d, 0x18, 0x60, 0x40];
+        assert!(stream_magic_matches("a.lz4", &lz4_magic, u64::MAX));
+        assert!(stream_magic_matches("a.tar.lz4", &lz4_magic, u64::MAX));
+        assert!(stream_magic_matches("a.tlz4", &lz4_magic, u64::MAX));
+        assert!(!stream_magic_matches("a.lz4", b"not-lz4", small));
+        assert!(!stream_magic_matches("a.txt", &lz4_magic, small));
+
+        // Brotli requires `.br`/`.tar.br`/`.tbr` + valid prefix (no false positives on empty/other formats).
+        let br_sample = encode_brotli(b"hello brotli routing");
+        assert!(stream_magic_matches("a.br", &br_sample, u64::MAX));
+        assert!(stream_magic_matches("a.tar.br", &br_sample, u64::MAX));
+        assert!(stream_magic_matches("a.tbr", &br_sample, u64::MAX));
+        assert!(!stream_magic_matches("a.txt", &br_sample, small));
+        assert!(!stream_magic_matches("a.br", &[], small));
+        assert!(!stream_magic_matches("a.br", b"PK\x03\x04rest", small));
+        assert!(!stream_magic_matches(
+            "a.br",
+            &[0x1f, 0x8b, 0x08, 0x00],
+            small
+        ));
     }
 
     #[test]
@@ -1772,6 +1786,34 @@ mod tests {
         let mut full = raw_tar.to_vec();
         full.extend(std::iter::repeat_n(0u8, 1024));
         zstd::stream::encode_all(io::Cursor::new(full), 3).unwrap()
+    }
+
+    fn encode_lz4(data: &[u8]) -> Vec<u8> {
+        let mut enc = lz4_flex::frame::FrameEncoder::new(Vec::new());
+        enc.write_all(data).unwrap();
+        enc.finish().unwrap()
+    }
+
+    fn finish_raw_tar_lz4(raw_tar: &[u8]) -> Vec<u8> {
+        let mut full = raw_tar.to_vec();
+        full.extend(std::iter::repeat_n(0u8, 1024));
+        encode_lz4(&full)
+    }
+
+    fn encode_brotli(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = brotli::CompressorWriter::new(&mut out, 4096, 5, 22);
+            enc.write_all(data).unwrap();
+            enc.flush().unwrap();
+        }
+        out
+    }
+
+    fn finish_raw_tar_br(raw_tar: &[u8]) -> Vec<u8> {
+        let mut full = raw_tar.to_vec();
+        full.extend(std::iter::repeat_n(0u8, 1024));
+        encode_brotli(&full)
     }
 
     #[test]
@@ -2059,5 +2101,287 @@ mod tests {
             !dest.join("zeros.bin").exists(),
             "partial bomb output file must be cleaned up"
         );
+    }
+
+    #[test]
+    fn roundtrip_tar_lz4_and_standalone_lz4_via_direct_and_open_extract() {
+        let work = tempfile::tempdir().unwrap();
+        let mut raw_tar = Vec::new();
+        append_raw_tar_entry(&mut raw_tar, "pkg/", tar::EntryType::Directory, None, &[]);
+        append_raw_tar_entry(
+            &mut raw_tar,
+            "pkg/hello.txt",
+            tar::EntryType::Regular,
+            None,
+            b"hello lz4 tar",
+        );
+        append_raw_tar_entry(
+            &mut raw_tar,
+            "README.md",
+            tar::EntryType::Regular,
+            None,
+            b"# LZ4 Archive\n",
+        );
+        let tar_lz4 = work.path().join("sample.tar.lz4");
+        fs::write(&tar_lz4, finish_raw_tar_lz4(&raw_tar)).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let engine = super::super::Engine::new(PathBuf::from("nonexistent-7zz"));
+
+        // 1. `.tar.lz4` via extract_direct
+        let direct_dest = work.path().join("out-tar-direct");
+        fs::create_dir(&direct_dest).unwrap();
+        let roots = engine
+            .extract_direct(&tar_lz4, &direct_dest, None, &cancel)
+            .expect("tar.lz4 extract_direct should succeed without 7zz");
+        assert_eq!(
+            roots,
+            vec![direct_dest.join("pkg"), direct_dest.join("README.md")]
+        );
+        assert_eq!(
+            fs::read(direct_dest.join("pkg/hello.txt")).unwrap(),
+            b"hello lz4 tar"
+        );
+        assert_eq!(
+            fs::read(direct_dest.join("README.md")).unwrap(),
+            b"# LZ4 Archive\n"
+        );
+
+        // 2. `.tar.lz4` via open + extract + test
+        let arc = engine.open(&tar_lz4, None, &cancel).unwrap();
+        assert_eq!(arc.backend, BackendKind::NativeTar);
+        assert_eq!(arc.format, "tar + lz4");
+        assert!(!arc.editable);
+        let open_dest = work.path().join("out-tar-open");
+        fs::create_dir(&open_dest).unwrap();
+        engine
+            .extract(&arc, &open_dest, None, None, &cancel)
+            .unwrap();
+        assert_eq!(
+            fs::read(open_dest.join("pkg/hello.txt")).unwrap(),
+            b"hello lz4 tar"
+        );
+        engine.test(&arc, None, &cancel).unwrap();
+
+        // 3. Standalone `.lz4` via extract_direct and open + extract
+        let standalone_lz4 = work.path().join("notes.txt.lz4");
+        fs::write(&standalone_lz4, encode_lz4(b"standalone lz4 payload")).unwrap();
+
+        let s_direct = work.path().join("out-standalone-direct");
+        fs::create_dir(&s_direct).unwrap();
+        let s_roots = engine
+            .extract_direct(&standalone_lz4, &s_direct, None, &cancel)
+            .unwrap();
+        assert_eq!(s_roots, vec![s_direct.join("notes.txt")]);
+        assert_eq!(
+            fs::read(s_direct.join("notes.txt")).unwrap(),
+            b"standalone lz4 payload"
+        );
+
+        let s_arc = engine.open(&standalone_lz4, None, &cancel).unwrap();
+        assert_eq!(s_arc.backend, BackendKind::NativeTar);
+        assert_eq!(s_arc.format, "lz4");
+        assert_eq!(s_arc.file_count, 1);
+        let s_open = work.path().join("out-standalone-open");
+        fs::create_dir(&s_open).unwrap();
+        engine
+            .extract(&s_arc, &s_open, None, None, &cancel)
+            .unwrap();
+        assert_eq!(
+            fs::read(s_open.join("notes.txt")).unwrap(),
+            b"standalone lz4 payload"
+        );
+        engine.test(&s_arc, None, &cancel).unwrap();
+    }
+
+    #[test]
+    fn roundtrip_tar_br_and_standalone_br_via_direct_and_open_extract() {
+        let work = tempfile::tempdir().unwrap();
+        let mut raw_tar = Vec::new();
+        append_raw_tar_entry(&mut raw_tar, "pkg/", tar::EntryType::Directory, None, &[]);
+        append_raw_tar_entry(
+            &mut raw_tar,
+            "pkg/hello.txt",
+            tar::EntryType::Regular,
+            None,
+            b"hello brotli tar",
+        );
+        append_raw_tar_entry(
+            &mut raw_tar,
+            "README.md",
+            tar::EntryType::Regular,
+            None,
+            b"# Brotli Archive\n",
+        );
+        let tar_br = work.path().join("sample.tar.br");
+        fs::write(&tar_br, finish_raw_tar_br(&raw_tar)).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let engine = super::super::Engine::new(PathBuf::from("nonexistent-7zz"));
+
+        // 1. `.tar.br` via extract_direct
+        let direct_dest = work.path().join("out-tar-direct");
+        fs::create_dir(&direct_dest).unwrap();
+        let roots = engine
+            .extract_direct(&tar_br, &direct_dest, None, &cancel)
+            .expect("tar.br extract_direct should succeed without 7zz");
+        assert_eq!(
+            roots,
+            vec![direct_dest.join("pkg"), direct_dest.join("README.md")]
+        );
+        assert_eq!(
+            fs::read(direct_dest.join("pkg/hello.txt")).unwrap(),
+            b"hello brotli tar"
+        );
+        assert_eq!(
+            fs::read(direct_dest.join("README.md")).unwrap(),
+            b"# Brotli Archive\n"
+        );
+
+        // 2. `.tar.br` via open + extract + test
+        let arc = engine.open(&tar_br, None, &cancel).unwrap();
+        assert_eq!(arc.backend, BackendKind::NativeTar);
+        assert_eq!(arc.format, "tar + brotli");
+        assert!(!arc.editable);
+        let open_dest = work.path().join("out-tar-open");
+        fs::create_dir(&open_dest).unwrap();
+        engine
+            .extract(&arc, &open_dest, None, None, &cancel)
+            .unwrap();
+        assert_eq!(
+            fs::read(open_dest.join("pkg/hello.txt")).unwrap(),
+            b"hello brotli tar"
+        );
+        engine.test(&arc, None, &cancel).unwrap();
+
+        // 3. Standalone `.br` via extract_direct and open + extract
+        let standalone_br = work.path().join("notes.txt.br");
+        fs::write(&standalone_br, encode_brotli(b"standalone brotli payload")).unwrap();
+
+        let s_direct = work.path().join("out-standalone-direct");
+        fs::create_dir(&s_direct).unwrap();
+        let s_roots = engine
+            .extract_direct(&standalone_br, &s_direct, None, &cancel)
+            .unwrap();
+        assert_eq!(s_roots, vec![s_direct.join("notes.txt")]);
+        assert_eq!(
+            fs::read(s_direct.join("notes.txt")).unwrap(),
+            b"standalone brotli payload"
+        );
+
+        let s_arc = engine.open(&standalone_br, None, &cancel).unwrap();
+        assert_eq!(s_arc.backend, BackendKind::NativeTar);
+        assert_eq!(s_arc.format, "brotli");
+        assert_eq!(s_arc.file_count, 1);
+        let s_open = work.path().join("out-standalone-open");
+        fs::create_dir(&s_open).unwrap();
+        engine
+            .extract(&s_arc, &s_open, None, None, &cancel)
+            .unwrap();
+        assert_eq!(
+            fs::read(s_open.join("notes.txt")).unwrap(),
+            b"standalone brotli payload"
+        );
+        engine.test(&s_arc, None, &cancel).unwrap();
+    }
+
+    #[test]
+    fn lz4_and_brotli_block_path_traversal_and_enforce_bomb_guard_and_truncation() {
+        let work = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+
+        // 1. Path traversal blocked in `.tar.lz4` and `.tar.br`.
+        let mut trav_tar = Vec::new();
+        append_raw_tar_entry(
+            &mut trav_tar,
+            "../escaped.txt",
+            tar::EntryType::Regular,
+            None,
+            b"pwned",
+        );
+        for (name, bytes) in [
+            ("traversal.tar.lz4", finish_raw_tar_lz4(&trav_tar)),
+            ("traversal.tar.br", finish_raw_tar_br(&trav_tar)),
+        ] {
+            let path = work.path().join(name);
+            fs::write(&path, bytes).unwrap();
+            let dest = work.path().join(format!("out-{name}"));
+            fs::create_dir(&dest).unwrap();
+            let err = match NativeTarBackend::new().extract_all_direct(&path, &dest, None, &cancel)
+            {
+                Err(BackendError::Fatal(err)) => err,
+                other => panic!("expected fatal traversal error for {name}, got {other:?}"),
+            };
+            assert!(
+                err.detail.contains("Unsafe path in TAR archive"),
+                "unexpected error for {name}: {err}"
+            );
+            assert!(!work.path().join("escaped.txt").exists());
+        }
+
+        // 2. BombGuard trips on highly-compressible LZ4 and Brotli streams.
+        let tight_policy = BombPolicy {
+            min_bytes_before_ratio_check: 64 * 1024,
+            max_ratio: 50,
+            max_bytes: 2 * 1024 * 1024,
+        };
+        let zeros = vec![0u8; 512 * 1024];
+        for (codec, payload) in [
+            (Codec::Lz4, encode_lz4(&zeros)),
+            (Codec::Brotli, encode_brotli(&zeros)),
+        ] {
+            let counter = Arc::new(AtomicU64::new(0));
+            let counting = CountingReader::new(io::Cursor::new(payload), Arc::clone(&counter));
+            let mut guarded =
+                open_guarded_decoder(codec, counting, &counter, tight_policy).unwrap();
+            let mut sink = Vec::new();
+            let err = guarded.read_to_end(&mut sink).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert!(
+                err.to_string().contains("Decompression bomb detected"),
+                "unexpected bomb error for {codec:?}: {err}"
+            );
+        }
+
+        // 3. Truncated and corrupted `.lz4` and `.br` streams fail cleanly without leaving partial files.
+        let payload = b"MithrilZip integrity payload 0123456789abcdef\n".repeat(400);
+        let full_lz4 = encode_lz4(&payload);
+        let full_br = encode_brotli(&payload);
+
+        let trunc_lz4 = work.path().join("trunc.txt.lz4");
+        fs::write(&trunc_lz4, &full_lz4[..full_lz4.len() / 2]).unwrap();
+        let trunc_br = work.path().join("trunc.txt.br");
+        fs::write(&trunc_br, &full_br[..full_br.len() / 2]).unwrap();
+
+        let mut corrupt_lz4_bytes = full_lz4.clone();
+        let mid_lz4 = corrupt_lz4_bytes.len() / 2;
+        corrupt_lz4_bytes[mid_lz4] ^= 0xff;
+        let corrupt_lz4 = work.path().join("corrupt.txt.lz4");
+        fs::write(&corrupt_lz4, &corrupt_lz4_bytes).unwrap();
+
+        let mut corrupt_br_bytes = full_br.clone();
+        let mid_br = corrupt_br_bytes.len() / 2;
+        corrupt_br_bytes[mid_br] ^= 0xff;
+        let corrupt_br = work.path().join("corrupt.txt.br");
+        fs::write(&corrupt_br, &corrupt_br_bytes).unwrap();
+
+        for (label, path, expected_out_name) in [
+            ("trunc_lz4", &trunc_lz4, "trunc.txt"),
+            ("trunc_br", &trunc_br, "trunc.txt"),
+            ("corrupt_lz4", &corrupt_lz4, "corrupt.txt"),
+            ("corrupt_br", &corrupt_br, "corrupt.txt"),
+        ] {
+            let dest = work.path().join(format!("out-{label}"));
+            fs::create_dir(&dest).unwrap();
+            let res = NativeTarBackend::new().extract_all_direct(path, &dest, None, &cancel);
+            assert!(
+                matches!(res, Err(BackendError::Fatal(_))),
+                "expected fatal error for {label}, got {res:?}"
+            );
+            assert!(
+                !dest.join(expected_out_name).exists(),
+                "partial output file must be cleaned up for {label}"
+            );
+        }
     }
 }
