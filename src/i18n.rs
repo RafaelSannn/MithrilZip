@@ -1118,7 +1118,10 @@ impl Lang {
         match kind {
             mithrilzip::archive::BackendKind::NativeZip
             | mithrilzip::archive::BackendKind::NativeTar
-            | mithrilzip::archive::BackendKind::NativeSevenZip => {
+            | mithrilzip::archive::BackendKind::NativeSevenZip
+            | mithrilzip::archive::BackendKind::NativeIso
+            | mithrilzip::archive::BackendKind::NativeDeb
+            | mithrilzip::archive::BackendKind::NativeCab => {
                 self.text("Rust nativo", "Native Rust", "Rust nativo")
             }
             mithrilzip::archive::BackendKind::SevenZip => "7-Zip",

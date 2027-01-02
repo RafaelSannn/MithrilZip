@@ -1559,6 +1559,7 @@ pub(crate) fn is_archive_path(path: &Path) -> bool {
             | "tbr"
             | "cab"
             | "iso"
+            | "udf"
             | "wim"
             | "esd"
             | "001"

@@ -20,6 +20,9 @@ pub enum BackendKind {
     NativeZip,
     NativeTar,
     NativeSevenZip,
+    NativeIso,
+    NativeDeb,
+    NativeCab,
     SevenZip,
 }
 
@@ -61,6 +64,8 @@ pub struct ArchiveListing {
     pub temporary: Option<TempDir>,
     pub zip_meta: Option<Arc<ZipArchiveMetadata>>,
     pub sevenz_meta: Option<Arc<sevenz_rust2::Archive>>,
+    pub(super) iso_meta: Option<Arc<super::native_iso::IsoMeta>>,
+    pub(super) deb_meta: Option<Arc<super::native_deb::DebMeta>>,
 }
 
 pub struct ExtractRequest<'a> {
@@ -262,6 +267,24 @@ pub fn probe_backend(path: &Path) -> BackendKind {
         return BackendKind::NativeSevenZip;
     }
 
+    // Debian binary packages (`.deb`) with Unix `ar` magic (`!<arch>\n`) route to NativeDeb,
+    // which seeks directly to members and reuses NativeTar for `control.tar.*` / `data.tar.*`.
+    if ext == "deb" && super::native_deb::is_ar_magic(magic) {
+        return BackendKind::NativeDeb;
+    }
+
+    // Microsoft Cabinet (`.cab`) with `MSCF` magic routes to NativeCab (None/MSZIP/LZX native;
+    // Quantum and multi-cabinet/spanned CABs transparently fall back to 7-Zip).
+    if ext == "cab" && super::native_cab::is_cab_magic(magic) {
+        return BackendKind::NativeCab;
+    }
+
+    // ISO 9660 / UDF optical disc images (`.iso`, `.udf`) verified via seek-based sector 16 /
+    // AVDP magic probe route to NativeIso.
+    if matches!(ext, "iso" | "udf") && super::native_iso::iso_or_udf_magic_matches(path) {
+        return BackendKind::NativeIso;
+    }
+
     // Extension-agnostic magic-byte fast-path for renamed ZIP archives: require both a ZIP
     // leading signature and a valid single-disk EOCD to avoid false positives on truncated headers.
     if !has_split_sibling && has_zip_magic && has_zip_eocd(path) {
@@ -352,6 +375,8 @@ impl ArchiveBackend for SevenZipBackend<'_> {
             temporary: cache,
             zip_meta: None,
             sevenz_meta: None,
+            iso_meta: None,
+            deb_meta: None,
         })
     }
 

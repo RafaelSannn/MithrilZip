@@ -29,7 +29,7 @@ const PREVIEW_CHUNK_SIZE: usize = 8 * 1024;
 const TAR_PREVIEW_SCAN_BUDGET: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Codec {
+pub(super) enum Codec {
     Gzip,
     Bzip2,
     Xz,
@@ -40,7 +40,7 @@ enum Codec {
 
 impl Codec {
     /// Human-readable method label shown in listings and error messages.
-    fn method(self) -> &'static str {
+    pub(super) fn method(self) -> &'static str {
         match self {
             Self::Gzip => "GZip",
             Self::Bzip2 => "BZip2",
@@ -51,7 +51,7 @@ impl Codec {
         }
     }
 
-    fn wrapper(self) -> &'static str {
+    pub(super) fn wrapper(self) -> &'static str {
         match self {
             Self::Gzip => "gzip",
             Self::Bzip2 => "bzip2",
@@ -73,7 +73,7 @@ impl Codec {
         }
     }
 
-    fn magic_matches(self, head: &[u8]) -> bool {
+    pub(super) fn magic_matches(self, head: &[u8]) -> bool {
         match self {
             Self::Gzip => head.starts_with(&[0x1f, 0x8b]),
             Self::Bzip2 => head.starts_with(b"BZh"),
@@ -84,8 +84,29 @@ impl Codec {
         }
     }
 
+    /// Parses an inner `.tar` or `.tar.<ext>` member name (e.g. `data.tar.xz` inside a `.deb`).
+    /// Returns `Some(None)` for plain `.tar`, `Some(Some(codec))` for supported compressed TARs,
+    /// and `None` for non-TAR or unsupported compression extensions.
+    pub(super) fn from_tar_member_name(name: &str) -> Option<Option<Self>> {
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".tar") {
+            return Some(None);
+        }
+        [
+            (".tar.gz", Self::Gzip),
+            (".tar.bz2", Self::Bzip2),
+            (".tar.xz", Self::Xz),
+            (".tar.zst", Self::Zstd),
+            (".tar.lz4", Self::Lz4),
+            (".tar.br", Self::Brotli),
+        ]
+        .into_iter()
+        .find(|(suffix, _)| lower.ends_with(suffix))
+        .map(|(_, codec)| Some(codec))
+    }
+
     /// Wraps `reader` in the pure-Rust streaming decoder for this codec.
-    fn decoder<'a, R: Read + 'a>(self, reader: R) -> io::Result<Box<dyn Read + 'a>> {
+    pub(super) fn decoder<'a, R: Read + 'a>(self, reader: R) -> io::Result<Box<dyn Read + 'a>> {
         Ok(match self {
             Self::Gzip => Box::new(MultiGzDecoder::new(reader)),
             Self::Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(reader)),
@@ -156,7 +177,7 @@ pub(super) const DEFAULT_BOMB_POLICY: BombPolicy = BombPolicy {
     max_bytes: 64 * 1024 * 1024 * 1024,
 };
 
-struct BombGuardReader<R> {
+pub(super) struct BombGuardReader<R> {
     inner: R,
     compressed_read: Arc<AtomicU64>,
     decompressed: u64,
@@ -164,7 +185,7 @@ struct BombGuardReader<R> {
 }
 
 impl<R> BombGuardReader<R> {
-    fn new(inner: R, compressed_read: Arc<AtomicU64>, policy: BombPolicy) -> Self {
+    pub(super) fn new(inner: R, compressed_read: Arc<AtomicU64>, policy: BombPolicy) -> Self {
         Self {
             inner,
             compressed_read,
@@ -306,7 +327,7 @@ fn open_decoder<'a, R: Read + 'a>(codec: Codec, reader: R) -> BackendResult<Box<
         .map_err(|e| map_stream_io_error(codec.method(), e))
 }
 
-fn open_guarded_decoder<'a, R: Read + 'a>(
+pub(super) fn open_guarded_decoder<'a, R: Read + 'a>(
     codec: Codec,
     reader: R,
     compressed_read: &Arc<AtomicU64>,
@@ -595,6 +616,8 @@ fn list_plain_tar(
         temporary: None,
         zip_meta: None,
         sevenz_meta: None,
+        iso_meta: None,
+        deb_meta: None,
     })
 }
 
@@ -648,6 +671,8 @@ fn list_tar_stream<R: Read>(
         temporary: None,
         zip_meta: None,
         sevenz_meta: None,
+        iso_meta: None,
+        deb_meta: None,
     })
 }
 
@@ -726,6 +751,8 @@ fn list_standalone(
         temporary: None,
         zip_meta: None,
         sevenz_meta: None,
+        iso_meta: None,
+        deb_meta: None,
     })
 }
 
@@ -1319,7 +1346,164 @@ fn preview_tar_stream<R: Read>(
     Err(Error::new(format!("Entry not found in TAR archive: {}", target.path)).into())
 }
 
-fn verify_tar_stream<R: Read>(
+/// Reusable TAR listing core for embedded TAR streams (e.g. `control.tar.*` / `data.tar.*`
+/// inside `.deb`). Prefixes every normalized entry path with `prefix` (when non-empty).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn list_tar_entries_prefixed<R: Read>(
+    reader: R,
+    prefix: &str,
+    method: &str,
+    drain_trailer: bool,
+    file_size: u64,
+    compressed_read: &AtomicU64,
+    progress: Option<&AtomicU8>,
+    last_pct: &AtomicU8,
+    cancel: &AtomicBool,
+) -> BackendResult<(Vec<Entry>, usize)> {
+    let mut tar = tar::Archive::new(reader);
+    let mut entries = Vec::new();
+    let mut hidden = 0usize;
+    {
+        let iter = tar.entries().map_err(|e| map_stream_io_error(method, e))?;
+        for (idx, item) in iter.enumerate() {
+            if idx.is_multiple_of(256) {
+                check(cancel)?;
+            }
+            let item = item.map_err(|e| map_stream_io_error(method, e))?;
+            report_progress(
+                progress,
+                last_pct,
+                compressed_read.load(Ordering::Relaxed),
+                file_size,
+            );
+            let before = entries.len();
+            push_tar_entry(&item, idx, method, &mut entries, &mut hidden);
+            if !prefix.is_empty() && entries.len() > before {
+                let entry = &mut entries[before];
+                entry.path = format!("{prefix}/{}", entry.path);
+            }
+        }
+    }
+
+    if drain_trailer {
+        let mut inner = tar.into_inner();
+        drain_to_eof(&mut inner, cancel).map_err(|e| map_stream_io_error(method, e))?;
+    }
+
+    Ok((entries, hidden))
+}
+
+/// Reusable TAR extraction core for embedded TAR streams (e.g. `.deb`).
+/// `selected_files` maps inner normalized TAR paths (without the container prefix) to target
+/// filesystem paths; `selected_all` tracks every inner path (files + dirs) to reject links.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn extract_tar_entries_map<R: Read>(
+    reader: R,
+    selected_files: &HashMap<String, PathBuf>,
+    selected_all: &HashSet<String>,
+    drain_trailer: bool,
+    file_size: u64,
+    compressed_read: &AtomicU64,
+    progress: Option<&AtomicU8>,
+    last_pct: &AtomicU8,
+    cancel: &AtomicBool,
+) -> BackendResult<ExtractReport> {
+    stream_extract_tar(
+        reader,
+        drain_trailer,
+        file_size,
+        compressed_read,
+        progress,
+        last_pct,
+        cancel,
+        |norm_path, entry_type, is_dir| {
+            if entry_type.is_symlink() || entry_type.is_hard_link() {
+                if selected_all.contains(norm_path) {
+                    return Err(Error::new(format!(
+                        "Links and special items cannot be extracted: {norm_path}"
+                    ))
+                    .into());
+                }
+                return Ok(TarEntryAction::Skip);
+            }
+            if is_dir || !(entry_type.is_file() || entry_type.is_contiguous()) {
+                return Ok(TarEntryAction::Skip);
+            }
+            Ok(match selected_files.get(norm_path) {
+                Some(dest_path) => TarEntryAction::ExtractFile(dest_path.clone()),
+                None => TarEntryAction::Skip,
+            })
+        },
+    )
+}
+
+pub(super) fn preview_tar_entry_in_seekable<R: Read + Seek>(
+    reader: R,
+    inner_path: &str,
+    inner_index: Option<usize>,
+    max_bytes: usize,
+    cancel: &AtomicBool,
+) -> BackendResult<PreviewPayload> {
+    let mut tar = tar::Archive::new(reader);
+    let iter = tar
+        .entries_with_seek()
+        .map_err(|e| map_stream_io_error("TAR", e))?;
+    for (idx, item) in iter.enumerate() {
+        if idx.is_multiple_of(256) {
+            check(cancel)?;
+        }
+        let mut item = item.map_err(|e| map_stream_io_error("TAR", e))?;
+        if matches_tar_target_by_path(&item, idx, inner_path, inner_index) {
+            return read_preview_bounded(&mut item, max_bytes, cancel);
+        }
+    }
+    Err(Error::new(format!("Entry not found in TAR archive: {inner_path}")).into())
+}
+
+pub(super) fn preview_tar_entry_in_stream<R: Read>(
+    reader: R,
+    inner_path: &str,
+    inner_index: Option<usize>,
+    max_bytes: usize,
+    cancel: &AtomicBool,
+) -> BackendResult<PreviewPayload> {
+    let mut tar = tar::Archive::new(reader);
+    let iter = tar.entries().map_err(|e| map_stream_io_error("TAR", e))?;
+    let mut scanned_bytes = 0u64;
+
+    for (idx, item) in iter.enumerate() {
+        check(cancel)?;
+        let mut item = item.map_err(|e| map_stream_io_error("TAR", e))?;
+        if matches_tar_target_by_path(&item, idx, inner_path, inner_index) {
+            return read_preview_bounded(&mut item, max_bytes, cancel);
+        }
+        scanned_bytes = scanned_bytes.saturating_add(item.size().saturating_add(512));
+        if scanned_bytes > TAR_PREVIEW_SCAN_BUDGET {
+            return Err(Error::new(
+                "Entry is beyond the quick preview scan limit for compressed TAR streams.",
+            )
+            .into());
+        }
+    }
+
+    Err(Error::new(format!("Entry not found in TAR archive: {inner_path}")).into())
+}
+
+fn matches_tar_target_by_path<R: Read>(
+    item: &tar::Entry<'_, R>,
+    idx: usize,
+    inner_path: &str,
+    inner_index: Option<usize>,
+) -> bool {
+    if inner_index == Some(idx) {
+        return true;
+    }
+    let raw_bytes = item.path_bytes();
+    let raw = String::from_utf8_lossy(&raw_bytes);
+    normalize(&raw).is_some_and(|p| p == inner_path)
+}
+
+pub(super) fn verify_tar_stream<R: Read>(
     reader: R,
     drain_trailer: bool,
     file_size: u64,
@@ -1390,7 +1574,7 @@ fn matches_tar_target<R: Read>(item: &tar::Entry<'_, R>, idx: usize, target: &En
     normalize(&raw).is_some_and(|p| p == target.path)
 }
 
-fn read_preview_bounded(
+pub(super) fn read_preview_bounded(
     input: &mut impl Read,
     max_bytes: usize,
     cancel: &AtomicBool,
@@ -1536,7 +1720,7 @@ fn map_stream_io_error(format: &str, err: io::Error) -> BackendError {
     BackendError::Fatal(Error::new(format!("{format} archive error: {err}")))
 }
 
-fn unexpected_eof_error(detail: String) -> Error {
+pub(super) fn unexpected_eof_error(detail: String) -> Error {
     Error {
         detail,
         needs_password: false,
@@ -1545,13 +1729,13 @@ fn unexpected_eof_error(detail: String) -> Error {
     }
 }
 
-struct CountingReader<R> {
+pub(super) struct CountingReader<R> {
     inner: R,
     counter: Arc<AtomicU64>,
 }
 
 impl<R> CountingReader<R> {
-    fn new(inner: R, counter: Arc<AtomicU64>) -> Self {
+    pub(super) fn new(inner: R, counter: Arc<AtomicU64>) -> Self {
         Self { inner, counter }
     }
 }
@@ -1565,7 +1749,12 @@ impl<R: Read> Read for CountingReader<R> {
 }
 
 #[inline]
-fn report_progress(progress: Option<&AtomicU8>, last_pct: &AtomicU8, done: u64, total: u64) {
+pub(super) fn report_progress(
+    progress: Option<&AtomicU8>,
+    last_pct: &AtomicU8,
+    done: u64,
+    total: u64,
+) {
     let Some(target) = progress else {
         return;
     };
@@ -1579,7 +1768,7 @@ fn report_progress(progress: Option<&AtomicU8>, last_pct: &AtomicU8, done: u64, 
     }
 }
 
-fn format_unix_timestamp(secs: u64) -> String {
+pub(super) fn format_unix_timestamp(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     let hour = rem / 3_600;
@@ -1623,7 +1812,7 @@ fn format_tar_mode(mode: Option<u32>, entry_type: tar::EntryType) -> String {
 }
 
 #[cfg(unix)]
-fn apply_safe_unix_permissions(path: &Path, unix_mode: Option<u32>) {
+pub(super) fn apply_safe_unix_permissions(path: &Path, unix_mode: Option<u32>) {
     use std::os::unix::fs::PermissionsExt;
     if let Some(mode) = unix_mode {
         let safe = mode & 0o777;
@@ -1634,7 +1823,7 @@ fn apply_safe_unix_permissions(path: &Path, unix_mode: Option<u32>) {
 }
 
 #[cfg(not(unix))]
-fn apply_safe_unix_permissions(_path: &Path, _unix_mode: Option<u32>) {}
+pub(super) fn apply_safe_unix_permissions(_path: &Path, _unix_mode: Option<u32>) {}
 
 #[cfg(test)]
 mod tests {

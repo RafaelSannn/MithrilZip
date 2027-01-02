@@ -408,6 +408,8 @@ impl ArchiveBackend for NativeZipBackend {
             temporary: None,
             zip_meta: Some(zip_meta),
             sevenz_meta: None,
+            iso_meta: None,
+            deb_meta: None,
         })
     }
 

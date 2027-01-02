@@ -9,6 +9,9 @@ use super::{
     },
     listing::stream,
     native_7z::NativeSevenZipBackend,
+    native_cab::NativeCabBackend,
+    native_deb::NativeDebBackend,
+    native_iso::NativeIsoBackend,
     native_tar::NativeTarBackend,
     native_zip::NativeZipBackend,
 };
@@ -74,6 +77,12 @@ impl Engine {
                 BackendKind::NativeTar => NativeTarBackend::new()
                     .preview_entry(archive, entry, password, max_bytes, cancel),
                 BackendKind::NativeSevenZip => NativeSevenZipBackend::new()
+                    .preview_entry(archive, entry, password, max_bytes, cancel),
+                BackendKind::NativeIso => NativeIsoBackend::new()
+                    .preview_entry(archive, entry, password, max_bytes, cancel),
+                BackendKind::NativeDeb => NativeDebBackend::new()
+                    .preview_entry(archive, entry, password, max_bytes, cancel),
+                BackendKind::NativeCab => NativeCabBackend::new()
                     .preview_entry(archive, entry, password, max_bytes, cancel),
                 BackendKind::SevenZip => SevenZipBackend::new(self)
                     .preview_entry(archive, entry, password, max_bytes, cancel),

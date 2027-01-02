@@ -208,6 +208,8 @@ impl ArchiveBackend for NativeSevenZipBackend {
             temporary: None,
             zip_meta: None,
             sevenz_meta: Some(Arc::new(sz_archive)),
+            iso_meta: None,
+            deb_meta: None,
         })
     }
 

@@ -1,6 +1,6 @@
 [package]
 name = "mithrilzip"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/RafaelSannn/MithrilZip"
@@ -32,6 +32,11 @@ bzip2 = "0.6"
 lz4_flex = { version = "1.0", default-features = false, features = ["frame"] }
 brotli = { version = "9.1", default-features = false, features = ["std"] }
 sevenz-rust2 = { version = "0.30", default-features = false, features = ["bzip2", "deflate", "zstd", "brotli"] }
+hadris-fs = { version = "3.0.0-rc.5", default-features = false, features = ["std", "sync"] }
+hadris-storage = { version = "3.0.0-rc.5", default-features = false, features = ["std", "sync"] }
+hadris-iso = { version = "3.0.0-rc.5", default-features = false, features = ["std", "sync"] }
+hadris-udf = { version = "3.0.0-rc.5", default-features = false, features = ["std", "sync"] }
+cab = "0.6"
 
 [build-dependencies]
 embed-resource = "3"
@@ -58,3 +63,5 @@ codegen-units = 1
 
 [dev-dependencies]
 lzma-rust2 = { version = "0.27", features = ["xz", "encoder"] }
+hadris-iso = { version = "3.0.0-rc.5", default-features = false, features = ["std", "sync", "write"] }
+hadris-udf = { version = "3.0.0-rc.5", default-features = false, features = ["std", "sync", "write"] }

@@ -5,6 +5,12 @@ mod listing;
 #[forbid(unsafe_code)]
 mod native_7z;
 #[forbid(unsafe_code)]
+mod native_cab;
+#[forbid(unsafe_code)]
+mod native_deb;
+#[forbid(unsafe_code)]
+mod native_iso;
+#[forbid(unsafe_code)]
 mod native_tar;
 #[forbid(unsafe_code)]
 mod native_zip;
@@ -28,6 +34,9 @@ use self::backend::SevenZipBackend;
 use self::exec::{classify_7z_error, replace, validate_password, zip_password};
 use self::listing::{arg, disk_key, flag, index, inputs, safe_path, verify, write_list};
 use self::native_7z::NativeSevenZipBackend;
+use self::native_cab::NativeCabBackend;
+use self::native_deb::NativeDebBackend;
+use self::native_iso::NativeIsoBackend;
 use self::native_tar::NativeTarBackend;
 use self::native_zip::NativeZipBackend;
 use crate::performance::Controller;
@@ -410,6 +419,8 @@ impl Entry {
 pub(super) enum NativeMeta {
     Zip(Arc<zip::read::ZipArchiveMetadata>),
     SevenZip(Arc<sevenz_rust2::Archive>),
+    Iso(Arc<native_iso::IsoMeta>),
+    Deb(Arc<native_deb::DebMeta>),
 }
 
 #[derive(Debug)]
@@ -446,6 +457,20 @@ impl Archive {
     pub(super) fn sevenz_meta(&self) -> Option<&Arc<sevenz_rust2::Archive>> {
         match self.native_meta.as_deref() {
             Some(NativeMeta::SevenZip(meta)) => Some(meta),
+            _ => None,
+        }
+    }
+
+    pub(super) fn iso_meta(&self) -> Option<&Arc<native_iso::IsoMeta>> {
+        match self.native_meta.as_deref() {
+            Some(NativeMeta::Iso(meta)) => Some(meta),
+            _ => None,
+        }
+    }
+
+    pub(super) fn deb_meta(&self) -> Option<&Arc<native_deb::DebMeta>> {
+        match self.native_meta.as_deref() {
+            Some(NativeMeta::Deb(meta)) => Some(meta),
             _ => None,
         }
     }
@@ -882,6 +907,8 @@ impl Engine {
                 .zip_meta
                 .map(NativeMeta::Zip)
                 .or_else(|| listing.sevenz_meta.map(NativeMeta::SevenZip))
+                .or_else(|| listing.iso_meta.map(NativeMeta::Iso))
+                .or_else(|| listing.deb_meta.map(NativeMeta::Deb))
                 .map(Arc::new),
         };
         archive.check()?;
@@ -905,6 +932,15 @@ impl Engine {
             }
             BackendKind::NativeSevenZip => {
                 NativeSevenZipBackend::new().list(path, password, progress, cancel)
+            }
+            BackendKind::NativeIso => {
+                NativeIsoBackend::new().list(path, password, progress, cancel)
+            }
+            BackendKind::NativeDeb => {
+                NativeDebBackend::new().list(path, password, progress, cancel)
+            }
+            BackendKind::NativeCab => {
+                NativeCabBackend::new().list(path, password, progress, cancel)
             }
             BackendKind::SevenZip => {
                 SevenZipBackend::new(self).list(path, password, progress, cancel)
@@ -1009,6 +1045,9 @@ impl Engine {
                 NativeSevenZipBackend::with_extract_mode(self.sevenz_extract_mode)
                     .extract(&req, progress, cancel)
             }
+            BackendKind::NativeIso => NativeIsoBackend::new().extract(&req, progress, cancel),
+            BackendKind::NativeDeb => NativeDebBackend::new().extract(&req, progress, cancel),
+            BackendKind::NativeCab => NativeCabBackend::new().extract(&req, progress, cancel),
             BackendKind::SevenZip => SevenZipBackend::new(self).extract(&req, progress, cancel),
         };
         match primary {
@@ -1102,6 +1141,15 @@ impl Engine {
             BackendKind::NativeSevenZip => {
                 NativeSevenZipBackend::with_extract_mode(self.sevenz_extract_mode)
                     .test_integrity(archive, password, progress, cancel)
+            }
+            BackendKind::NativeIso => {
+                NativeIsoBackend::new().test_integrity(archive, password, progress, cancel)
+            }
+            BackendKind::NativeDeb => {
+                NativeDebBackend::new().test_integrity(archive, password, progress, cancel)
+            }
+            BackendKind::NativeCab => {
+                NativeCabBackend::new().test_integrity(archive, password, progress, cancel)
             }
             BackendKind::SevenZip => {
                 SevenZipBackend::new(self).test_integrity(archive, password, progress, cancel)
