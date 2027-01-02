@@ -87,7 +87,7 @@ Windows uses the file icon from the selected default association. If an upgrade 
 
 Open **Actions → Release → Run workflow**. Leave the tag field blank to run a dry-run across both the Windows VM (`build`) and the Ubuntu 22.04 container (`build-linux`: `GLIBC <= 2.35`, portable tarball, AppImage, icons, MIME XML, and `install.sh`/`uninstall.sh` smoke tests). GitHub Actions keeps the resulting packages as run artifacts for testing without creating a release.
 
-To publish, update `Cargo.toml` and `Cargo.lock` to the same stable version and push a matching signed tag such as `v0.11.3`. An existing release tag can also be supplied through **Run workflow**. Once both `build` and `build-linux` pass, the `publish` job creates a unified `SHA256SUMS.txt` and uploads the Windows installer, Linux `.tar.gz`, and Linux `.AppImage` together to the GitHub Release. [GitHub release CLI](https://cli.github.com/manual/gh_release_create)
+To publish, update `Cargo.toml` and `Cargo.lock` to the same stable version and push a matching signed tag such as `v0.11.4`. An existing release tag can also be supplied through **Run workflow**. Once both `build` and `build-linux` pass, the `publish` job creates a unified `SHA256SUMS.txt` and uploads the Windows installer, Linux `.tar.gz`, and Linux `.AppImage` together to the GitHub Release. [GitHub release CLI](https://cli.github.com/manual/gh_release_create)
 
 ### Automated WinGet updates (`RafaelSannn.MithrilZip`)
 
