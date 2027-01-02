@@ -168,18 +168,15 @@ fn main() {
             let path = PathBuf::from(&args[2]);
             let dest = PathBuf::from(&args[3]);
             fs::create_dir_all(&dest).unwrap();
-            let t0 = Instant::now();
-            let archive = engine.open(&path, None, &stop).expect("open archive");
+            let backend = mithrilzip::archive::probe_backend(&path);
             assert!(
-                matches!(
-                    archive.backend,
-                    BackendKind::NativeZip | BackendKind::NativeTar
-                ),
+                matches!(backend, BackendKind::NativeZip | BackendKind::NativeTar),
                 "expected native backend, got {:?}",
-                archive.backend
+                backend
             );
+            let t0 = Instant::now();
             engine
-                .extract(&archive, &dest, None, None, &stop)
+                .extract_direct(&path, &dest, None, &stop)
                 .expect("extract archive");
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             println!("{ms:.3}");

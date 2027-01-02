@@ -484,12 +484,7 @@ impl Archive {
                 useful_files += 1;
             }
         }
-        let total = useful_files + useful_dirs;
-        match total {
-            0 | 1 => false,
-            2 => useful_dirs > 0,
-            _ => true,
-        }
+        smart_needs_subfolder_counts(useful_files, useful_dirs)
     }
 
     /// Returns direct children of `folder` when `query` is empty, or recursively searches
@@ -668,6 +663,36 @@ fn is_os_metadata_root(name: &str) -> bool {
         || name.eq_ignore_ascii_case(".DS_Store")
         || name.eq_ignore_ascii_case("Thumbs.db")
         || name.eq_ignore_ascii_case("desktop.ini")
+}
+
+fn smart_needs_subfolder_counts(useful_files: usize, useful_dirs: usize) -> bool {
+    match useful_files + useful_dirs {
+        0 | 1 => false,
+        2 => useful_dirs > 0,
+        _ => true,
+    }
+}
+
+/// Evaluates the Smart extraction subfolder heuristic directly from top-level extracted paths
+/// in a staging directory, avoiding a separate pre-listing pass for streaming archives.
+pub fn smart_needs_subfolder_for_roots(roots: &[PathBuf]) -> bool {
+    let mut useful_files = 0usize;
+    let mut useful_dirs = 0usize;
+    for path in roots {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
+        if is_os_metadata_root(&name) {
+            continue;
+        }
+        if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir()) {
+            useful_dirs += 1;
+        } else {
+            useful_files += 1;
+        }
+    }
+    smart_needs_subfolder_counts(useful_files, useful_dirs)
 }
 
 pub fn temporary(parent: Option<&Path>) -> Result<TempDir> {
@@ -959,6 +984,56 @@ impl Engine {
             .iter()
             .map(|id| safe_path(destination, &archive.entries[*id].path))
             .collect()
+    }
+
+    /// Extracts an entire archive directly to `destination` without a prior `open()` listing pass
+    /// when backed by `NativeTarBackend` (single-pass streaming decompression). Falls back
+    /// transparently to `open` + `extract` for other backends or recoverable `Fallback` errors.
+    pub fn extract_direct(
+        &self,
+        path: &Path,
+        destination: &Path,
+        password: Option<&str>,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<PathBuf>> {
+        check(cancel)?;
+        let requested = env::current_dir()?.join(path);
+        let resolved = match resolve_primary_volume(&requested) {
+            VolumeResolution::Primary(p) => p,
+            VolumeResolution::Redirected { primary, .. } => primary,
+            VolumeResolution::MissingPrimary { expected_name, .. } => {
+                return Err(Error::missing_primary_volume(expected_name));
+            }
+        };
+        if fs::read_dir(destination)?.next().is_some() {
+            return Err(Error::new("Extraction staging directory is not empty."));
+        }
+
+        if probe_backend(&resolved) == BackendKind::NativeTar {
+            let zone_identifier = read_zone_identifier(&resolved);
+            let progress = self.extract_progress.as_deref();
+            match NativeTarBackend::new().extract_all_direct(
+                &resolved,
+                destination,
+                progress,
+                cancel,
+            ) {
+                Ok(direct) => {
+                    check(cancel)?;
+                    propagate_zone_identifier(
+                        zone_identifier.as_deref(),
+                        &direct.extracted_files,
+                        cancel,
+                    )?;
+                    return Ok(direct.roots);
+                }
+                Err(BackendError::Fallback) => {}
+                Err(BackendError::Fatal(error)) => return Err(error),
+            }
+        }
+
+        let archive = self.open(&resolved, password, cancel)?;
+        self.extract(&archive, destination, None, password, cancel)
     }
 
     pub fn test(

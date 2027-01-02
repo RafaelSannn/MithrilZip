@@ -182,11 +182,72 @@ pub(super) fn stream_magic_matches(name: &str, magic: &[u8], packed_len: u64) ->
     }
 }
 
+#[derive(Debug)]
+pub(super) struct DirectExtractResult {
+    pub(super) roots: Vec<PathBuf>,
+    pub(super) extracted_files: Vec<PathBuf>,
+}
+
 pub(super) struct NativeTarBackend;
 
 impl NativeTarBackend {
     pub(super) fn new() -> Self {
         Self
+    }
+
+    pub(super) fn extract_all_direct(
+        &self,
+        path: &Path,
+        destination: &Path,
+        progress: Option<&AtomicU8>,
+        cancel: &AtomicBool,
+    ) -> BackendResult<DirectExtractResult> {
+        check(cancel)?;
+        let flavor = detect_flavor(path).ok_or(BackendError::Fallback)?;
+        let file_size = fs::metadata(path)?.len();
+        let compressed_read = Arc::new(AtomicU64::new(0));
+        let last_pct = AtomicU8::new(u8::MAX);
+
+        match flavor {
+            TarFlavor::Standalone(codec) => extract_standalone_direct(
+                path,
+                destination,
+                codec,
+                file_size,
+                &compressed_read,
+                progress,
+                &last_pct,
+                cancel,
+            ),
+            TarFlavor::PlainTar => extract_tar_stream_all(
+                destination,
+                counting_file(path, &compressed_read)?,
+                false,
+                file_size,
+                &compressed_read,
+                progress,
+                &last_pct,
+                cancel,
+            ),
+            TarFlavor::Tar(codec) => {
+                let decoder = open_guarded_decoder(
+                    codec,
+                    counting_file(path, &compressed_read)?,
+                    &compressed_read,
+                    DEFAULT_BOMB_POLICY,
+                )?;
+                extract_tar_stream_all(
+                    destination,
+                    decoder,
+                    true,
+                    file_size,
+                    &compressed_read,
+                    progress,
+                    &last_pct,
+                    cancel,
+                )
+            }
+        }
     }
 }
 
@@ -942,6 +1003,277 @@ fn extract_standalone(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+fn extract_tar_stream_all<R: Read>(
+    destination: &Path,
+    reader: R,
+    drain_trailer: bool,
+    file_size: u64,
+    compressed_read: &AtomicU64,
+    progress: Option<&AtomicU8>,
+    last_pct: &AtomicU8,
+    cancel: &AtomicBool,
+) -> BackendResult<DirectExtractResult> {
+    let mut seen_kind: HashMap<String, bool> = HashMap::new();
+    let mut seen_keys: HashMap<String, String> = HashMap::new();
+    let mut explicit_entries: HashSet<String> = HashSet::new();
+    let mut root_names: HashSet<String> = HashSet::new();
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut extracted_files: Vec<PathBuf> = Vec::new();
+
+    let mut tar = tar::Archive::new(reader);
+    let mut buf = vec![0u8; CHUNK_SIZE];
+
+    {
+        let iter = tar.entries().map_err(|e| map_stream_io_error("TAR", e))?;
+        for item in iter {
+            check(cancel)?;
+            let mut item = item.map_err(|e| map_stream_io_error("TAR", e))?;
+            let entry_type = item.header().entry_type();
+
+            // Safely ignore device nodes, FIFOs, and TAR metadata headers.
+            if entry_type.is_character_special()
+                || entry_type.is_block_special()
+                || entry_type.is_fifo()
+                || entry_type.is_pax_global_extensions()
+                || entry_type.is_pax_local_extensions()
+                || entry_type.is_gnu_longname()
+                || entry_type.is_gnu_longlink()
+            {
+                continue;
+            }
+
+            let raw_bytes = item.path_bytes();
+            let raw = String::from_utf8_lossy(&raw_bytes).into_owned();
+            let is_dir = entry_type.is_dir() || raw.ends_with(['/', '\\']);
+            let Some(norm_path) = normalize(&raw) else {
+                return Err(Error::new(format!("Unsafe path in TAR archive: {raw}")).into());
+            };
+            if norm_path.is_empty() {
+                if !is_dir {
+                    return Err(Error::new(format!("Unsafe path in TAR archive: {raw}")).into());
+                }
+                continue;
+            }
+
+            // Strictly block symlinks, hardlinks, and other special items.
+            if entry_type.is_symlink() || entry_type.is_hard_link() {
+                if let Some(link_bytes) = item.link_name_bytes() {
+                    let target = String::from_utf8_lossy(&link_bytes);
+                    if is_link_target_escaping(&norm_path, &target, entry_type.is_hard_link()) {
+                        return Err(Error::new(format!(
+                            "Blocked unsafe link escaping destination: {norm_path} -> {target}"
+                        ))
+                        .into());
+                    }
+                }
+                return Err(Error::new(format!(
+                    "Links and special items cannot be extracted: {norm_path}"
+                ))
+                .into());
+            }
+            if !(is_dir || entry_type.is_file() || entry_type.is_contiguous()) {
+                return Err(Error::new(format!(
+                    "Links and special items cannot be extracted: {norm_path}"
+                ))
+                .into());
+            }
+
+            let dest_path = safe_path(destination, &norm_path)?;
+
+            // On-the-fly file/folder conflict, duplicate, and case-insensitive collision checks.
+            if let Some(&prev_is_dir) = seen_kind.get(&norm_path) {
+                if prev_is_dir != is_dir {
+                    return Err(Error::new(format!(
+                        "Path is both a file and a folder: {norm_path}"
+                    ))
+                    .into());
+                }
+            } else {
+                let key = disk_key(&norm_path);
+                if seen_keys.contains_key(&key) {
+                    return Err(Error::new(format!("Conflicting output path: {norm_path}")).into());
+                }
+                seen_keys.insert(key, norm_path.clone());
+                seen_kind.insert(norm_path.clone(), is_dir);
+            }
+            if !explicit_entries.insert(norm_path.clone()) {
+                return Err(Error::new(format!("Duplicate archive entry: {norm_path}")).into());
+            }
+
+            let mut ancestor = parent(&norm_path);
+            while !ancestor.is_empty() {
+                if let Some(&prev_is_dir) = seen_kind.get(ancestor) {
+                    if !prev_is_dir {
+                        return Err(Error::new(format!(
+                            "Path is both a file and a folder: {ancestor}"
+                        ))
+                        .into());
+                    }
+                    break;
+                }
+                let key = disk_key(ancestor);
+                if seen_keys.contains_key(&key) {
+                    return Err(Error::new(format!("Conflicting output path: {ancestor}")).into());
+                }
+                seen_keys.insert(key, ancestor.to_owned());
+                seen_kind.insert(ancestor.to_owned(), true);
+                ancestor = parent(ancestor);
+            }
+
+            let root_name = norm_path.split('/').next().unwrap_or(&norm_path);
+            if root_names.insert(root_name.to_owned()) {
+                roots.push(safe_path(destination, root_name)?);
+            }
+
+            if is_dir {
+                fs::create_dir_all(&dest_path)?;
+                report_progress(
+                    progress,
+                    last_pct,
+                    compressed_read.load(Ordering::Relaxed),
+                    file_size,
+                );
+                continue;
+            }
+
+            if let Some(dir) = dest_path.parent() {
+                fs::create_dir_all(dir)?;
+            }
+
+            let mode_bits = item.header().mode().ok();
+            let mtime = item
+                .header()
+                .mtime()
+                .ok()
+                .filter(|&t| t > 0)
+                .and_then(|secs| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs)));
+
+            let declared_size = item.size();
+            let mut entry_written = 0u64;
+            let mut out = File::create(&dest_path)?;
+            loop {
+                check(cancel)?;
+                let n = match item.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        drop(out);
+                        let _ = fs::remove_file(&dest_path);
+                        return Err(map_stream_io_error("TAR", e));
+                    }
+                };
+                if n == 0 {
+                    break;
+                }
+                if let Err(err) = out.write_all(&buf[..n]) {
+                    drop(out);
+                    let _ = fs::remove_file(&dest_path);
+                    return Err(err.into());
+                }
+                entry_written = entry_written.saturating_add(n as u64);
+                report_progress(
+                    progress,
+                    last_pct,
+                    compressed_read.load(Ordering::Relaxed),
+                    file_size,
+                );
+            }
+            if entry_written != declared_size {
+                drop(out);
+                let _ = fs::remove_file(&dest_path);
+                return Err(unexpected_eof_error(format!(
+                    "Truncated TAR entry {norm_path} (expected {declared_size} bytes, got {entry_written})."
+                ))
+                .into());
+            }
+
+            if let Some(t) = mtime {
+                let _ = out.set_modified(t);
+            }
+            drop(out);
+            apply_safe_unix_permissions(&dest_path, mode_bits);
+            extracted_files.push(dest_path);
+        }
+    }
+
+    if drain_trailer {
+        let mut inner = tar.into_inner();
+        drain_to_eof(&mut inner, cancel).map_err(|e| map_stream_io_error("TAR", e))?;
+    }
+
+    if let Some(p) = progress {
+        p.store(100, Ordering::Relaxed);
+    }
+
+    Ok(DirectExtractResult {
+        roots,
+        extracted_files,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn extract_standalone_direct(
+    path: &Path,
+    destination: &Path,
+    codec: Codec,
+    file_size: u64,
+    compressed_read: &Arc<AtomicU64>,
+    progress: Option<&AtomicU8>,
+    last_pct: &AtomicU8,
+    cancel: &AtomicBool,
+) -> BackendResult<DirectExtractResult> {
+    let raw_name = standalone_entry_name(path, codec);
+    let norm = normalize(&raw_name).unwrap_or_else(|| "data".to_owned());
+    let dest_path = safe_path(destination, &norm)?;
+    if let Some(dir) = dest_path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+
+    let mut decoder = open_guarded_decoder(
+        codec,
+        counting_file(path, compressed_read)?,
+        compressed_read,
+        DEFAULT_BOMB_POLICY,
+    )?;
+    let mut out = File::create(&dest_path)?;
+    let mut buf = vec![0u8; CHUNK_SIZE];
+
+    loop {
+        check(cancel)?;
+        let n = match decoder.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                drop(out);
+                let _ = fs::remove_file(&dest_path);
+                return Err(map_stream_io_error(codec.method(), e));
+            }
+        };
+        if n == 0 {
+            break;
+        }
+        if let Err(err) = out.write_all(&buf[..n]) {
+            drop(out);
+            let _ = fs::remove_file(&dest_path);
+            return Err(err.into());
+        }
+        report_progress(
+            progress,
+            last_pct,
+            compressed_read.load(Ordering::Relaxed),
+            file_size,
+        );
+    }
+
+    if let Some(p) = progress {
+        p.store(100, Ordering::Relaxed);
+    }
+
+    Ok(DirectExtractResult {
+        roots: vec![dest_path.clone()],
+        extracted_files: vec![dest_path],
+    })
+}
+
 fn preview_plain_tar<R: Read + Seek>(
     reader: R,
     target: &Entry,
@@ -1404,5 +1736,328 @@ mod tests {
     fn unix_timestamp_formats_epoch_and_modern_dates() {
         assert_eq!(format_unix_timestamp(0), "1970-01-01 00:00:00");
         assert_eq!(format_unix_timestamp(1_700_000_000), "2023-11-14 22:13:20");
+    }
+
+    fn append_raw_tar_entry(
+        out: &mut Vec<u8>,
+        path: &str,
+        entry_type: tar::EntryType,
+        link_target: Option<&str>,
+        data: &[u8],
+    ) {
+        let mut header = tar::Header::new_ustar();
+        header.set_entry_type(entry_type);
+        header.set_size(data.len() as u64);
+        header.set_mode(if entry_type.is_dir() { 0o755 } else { 0o644 });
+        header.set_mtime(1_700_000_000);
+        let raw = header.as_mut_bytes();
+        let path_bytes = path.as_bytes();
+        assert!(path_bytes.len() <= 100);
+        raw[..path_bytes.len()].copy_from_slice(path_bytes);
+        if let Some(target) = link_target {
+            let link_bytes = target.as_bytes();
+            assert!(link_bytes.len() <= 100);
+            raw[157..157 + link_bytes.len()].copy_from_slice(link_bytes);
+        }
+        header.set_cksum();
+        out.extend_from_slice(header.as_bytes());
+        out.extend_from_slice(data);
+        let rem = data.len() % 512;
+        if rem != 0 {
+            out.extend(std::iter::repeat_n(0u8, 512 - rem));
+        }
+    }
+
+    fn finish_raw_tar_zst(raw_tar: &[u8]) -> Vec<u8> {
+        let mut full = raw_tar.to_vec();
+        full.extend(std::iter::repeat_n(0u8, 1024));
+        zstd::stream::encode_all(io::Cursor::new(full), 3).unwrap()
+    }
+
+    #[test]
+    fn single_pass_tar_zst_and_standalone_extract_direct() {
+        let work = tempfile::tempdir().unwrap();
+        let mut raw_tar = Vec::new();
+        append_raw_tar_entry(&mut raw_tar, "pkg/", tar::EntryType::Directory, None, &[]);
+        append_raw_tar_entry(
+            &mut raw_tar,
+            "pkg/hello.txt",
+            tar::EntryType::Regular,
+            None,
+            b"hello single-pass",
+        );
+        append_raw_tar_entry(
+            &mut raw_tar,
+            "pkg/sub/data.bin",
+            tar::EntryType::Regular,
+            None,
+            b"\x01\x02\x03\x04",
+        );
+        append_raw_tar_entry(
+            &mut raw_tar,
+            "README.md",
+            tar::EntryType::Regular,
+            None,
+            b"# MithrilZip\n",
+        );
+        let archive_path = work.path().join("sample.tar.zst");
+        fs::write(&archive_path, finish_raw_tar_zst(&raw_tar)).unwrap();
+
+        let dest = work.path().join("out");
+        fs::create_dir(&dest).unwrap();
+        let cancel = AtomicBool::new(false);
+        let progress = Arc::new(AtomicU8::new(0));
+        let engine = super::super::Engine::new(PathBuf::from("nonexistent-7zz"))
+            .with_extract_progress(progress.clone());
+
+        let roots = engine
+            .extract_direct(&archive_path, &dest, None, &cancel)
+            .expect("single-pass tar.zst extraction should succeed without 7zz");
+        assert_eq!(progress.load(Ordering::Relaxed), 100);
+        assert_eq!(roots, vec![dest.join("pkg"), dest.join("README.md")]);
+        assert_eq!(
+            fs::read(dest.join("pkg/hello.txt")).unwrap(),
+            b"hello single-pass"
+        );
+        assert_eq!(
+            fs::read(dest.join("pkg/sub/data.bin")).unwrap(),
+            b"\x01\x02\x03\x04"
+        );
+        assert_eq!(fs::read(dest.join("README.md")).unwrap(), b"# MithrilZip\n");
+
+        // Non-empty destination must be rejected.
+        let err = engine
+            .extract_direct(&archive_path, &dest, None, &cancel)
+            .unwrap_err();
+        assert!(err.detail.contains("not empty"), "unexpected error: {err}");
+
+        // Standalone `.zst` also extracts cleanly in a single pass.
+        let standalone_path = work.path().join("notes.txt.zst");
+        let zst_bytes = zstd::stream::encode_all(io::Cursor::new(b"standalone ok"), 3).unwrap();
+        fs::write(&standalone_path, zst_bytes).unwrap();
+        let standalone_dest = work.path().join("out-standalone");
+        fs::create_dir(&standalone_dest).unwrap();
+        let standalone_roots = engine
+            .extract_direct(&standalone_path, &standalone_dest, None, &cancel)
+            .expect("standalone zst extract_direct should succeed");
+        assert_eq!(standalone_roots, vec![standalone_dest.join("notes.txt")]);
+        assert_eq!(
+            fs::read(standalone_dest.join("notes.txt")).unwrap(),
+            b"standalone ok"
+        );
+    }
+
+    #[test]
+    fn single_pass_blocks_path_traversal() {
+        let work = tempfile::tempdir().unwrap();
+        let mut raw_tar = Vec::new();
+        append_raw_tar_entry(
+            &mut raw_tar,
+            "../escaped.txt",
+            tar::EntryType::Regular,
+            None,
+            b"pwned",
+        );
+        let archive_path = work.path().join("traversal.tar.zst");
+        fs::write(&archive_path, finish_raw_tar_zst(&raw_tar)).unwrap();
+
+        let dest = work.path().join("out");
+        fs::create_dir(&dest).unwrap();
+        let cancel = AtomicBool::new(false);
+        let err =
+            match NativeTarBackend::new().extract_all_direct(&archive_path, &dest, None, &cancel) {
+                Err(BackendError::Fatal(err)) => err,
+                other => panic!("expected fatal traversal error, got {other:?}"),
+            };
+        assert!(
+            err.detail.contains("Unsafe path in TAR archive"),
+            "unexpected error: {err}"
+        );
+        assert!(!work.path().join("escaped.txt").exists());
+    }
+
+    #[test]
+    fn single_pass_blocks_symlinks_and_hardlinks() {
+        let work = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+
+        // 1. Escaping symlink
+        let mut sym_tar = Vec::new();
+        append_raw_tar_entry(
+            &mut sym_tar,
+            "a/evil_sym",
+            tar::EntryType::Symlink,
+            Some("../../etc/passwd"),
+            &[],
+        );
+        let sym_path = work.path().join("sym.tar.zst");
+        fs::write(&sym_path, finish_raw_tar_zst(&sym_tar)).unwrap();
+        let dest1 = work.path().join("out1");
+        fs::create_dir(&dest1).unwrap();
+        let err1 =
+            match NativeTarBackend::new().extract_all_direct(&sym_path, &dest1, None, &cancel) {
+                Err(BackendError::Fatal(err)) => err,
+                other => panic!("expected fatal escaping symlink error, got {other:?}"),
+            };
+        assert!(
+            err1.detail
+                .contains("Blocked unsafe link escaping destination"),
+            "unexpected error: {err1}"
+        );
+
+        // 2. Escaping hardlink
+        let mut hard_tar = Vec::new();
+        append_raw_tar_entry(
+            &mut hard_tar,
+            "a/evil_hard",
+            tar::EntryType::Link,
+            Some("../outside.txt"),
+            &[],
+        );
+        let hard_path = work.path().join("hard.tar.zst");
+        fs::write(&hard_path, finish_raw_tar_zst(&hard_tar)).unwrap();
+        let dest2 = work.path().join("out2");
+        fs::create_dir(&dest2).unwrap();
+        let err2 =
+            match NativeTarBackend::new().extract_all_direct(&hard_path, &dest2, None, &cancel) {
+                Err(BackendError::Fatal(err)) => err,
+                other => panic!("expected fatal escaping hardlink error, got {other:?}"),
+            };
+        assert!(
+            err2.detail
+                .contains("Blocked unsafe link escaping destination"),
+            "unexpected error: {err2}"
+        );
+
+        // 3. Non-escaping symlink is still rejected as a special item
+        let mut local_sym_tar = Vec::new();
+        append_raw_tar_entry(
+            &mut local_sym_tar,
+            "a/local_sym",
+            tar::EntryType::Symlink,
+            Some("sibling.txt"),
+            &[],
+        );
+        let local_sym_path = work.path().join("local_sym.tar.zst");
+        fs::write(&local_sym_path, finish_raw_tar_zst(&local_sym_tar)).unwrap();
+        let dest3 = work.path().join("out3");
+        fs::create_dir(&dest3).unwrap();
+        let err3 = match NativeTarBackend::new().extract_all_direct(
+            &local_sym_path,
+            &dest3,
+            None,
+            &cancel,
+        ) {
+            Err(BackendError::Fatal(err)) => err,
+            other => panic!("expected fatal link error, got {other:?}"),
+        };
+        assert!(
+            err3.detail
+                .contains("Links and special items cannot be extracted"),
+            "unexpected error: {err3}"
+        );
+    }
+
+    #[test]
+    fn single_pass_blocks_file_and_folder_conflicts() {
+        let work = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+
+        // 1. File `item` followed by `item/child.txt`
+        let mut raw1 = Vec::new();
+        append_raw_tar_entry(&mut raw1, "item", tar::EntryType::Regular, None, b"file");
+        append_raw_tar_entry(
+            &mut raw1,
+            "item/child.txt",
+            tar::EntryType::Regular,
+            None,
+            b"child",
+        );
+        let path1 = work.path().join("conflict1.tar.zst");
+        fs::write(&path1, finish_raw_tar_zst(&raw1)).unwrap();
+        let dest1 = work.path().join("out1");
+        fs::create_dir(&dest1).unwrap();
+        let err1 = match NativeTarBackend::new().extract_all_direct(&path1, &dest1, None, &cancel) {
+            Err(BackendError::Fatal(err)) => err,
+            other => panic!("expected fatal file/folder conflict, got {other:?}"),
+        };
+        assert!(
+            err1.detail.contains("Path is both a file and a folder"),
+            "unexpected error: {err1}"
+        );
+
+        // 2. `item/child.txt` followed by file `item`
+        let mut raw2 = Vec::new();
+        append_raw_tar_entry(
+            &mut raw2,
+            "item/child.txt",
+            tar::EntryType::Regular,
+            None,
+            b"child",
+        );
+        append_raw_tar_entry(&mut raw2, "item", tar::EntryType::Regular, None, b"file");
+        let path2 = work.path().join("conflict2.tar.zst");
+        fs::write(&path2, finish_raw_tar_zst(&raw2)).unwrap();
+        let dest2 = work.path().join("out2");
+        fs::create_dir(&dest2).unwrap();
+        let err2 = match NativeTarBackend::new().extract_all_direct(&path2, &dest2, None, &cancel) {
+            Err(BackendError::Fatal(err)) => err,
+            other => panic!("expected fatal file/folder conflict, got {other:?}"),
+        };
+        assert!(
+            err2.detail.contains("Path is both a file and a folder"),
+            "unexpected error: {err2}"
+        );
+    }
+
+    #[test]
+    fn single_pass_enforces_bomb_guard() {
+        let work = tempfile::tempdir().unwrap();
+        let dest = work.path().join("out");
+        fs::create_dir(&dest).unwrap();
+
+        let mut raw_tar = Vec::new();
+        append_raw_tar_entry(
+            &mut raw_tar,
+            "zeros.bin",
+            tar::EntryType::Regular,
+            None,
+            &vec![0u8; 512 * 1024],
+        );
+        let bomb_zst = finish_raw_tar_zst(&raw_tar);
+        assert!(bomb_zst.len() < 2048);
+
+        let tight_policy = BombPolicy {
+            min_bytes_before_ratio_check: 64 * 1024,
+            max_ratio: 50,
+            max_bytes: 2 * 1024 * 1024,
+        };
+        let counter = Arc::new(AtomicU64::new(0));
+        let counting = CountingReader::new(io::Cursor::new(bomb_zst.clone()), Arc::clone(&counter));
+        let decoder = open_guarded_decoder(Codec::Zstd, counting, &counter, tight_policy).unwrap();
+        let last_pct = AtomicU8::new(u8::MAX);
+        let cancel = AtomicBool::new(false);
+
+        let err = match extract_tar_stream_all(
+            &dest,
+            decoder,
+            true,
+            bomb_zst.len() as u64,
+            &counter,
+            None,
+            &last_pct,
+            &cancel,
+        ) {
+            Err(BackendError::Fatal(err)) => err,
+            other => panic!("expected fatal BombGuard error, got {other:?}"),
+        };
+        assert!(
+            err.detail.contains("Decompression bomb detected"),
+            "unexpected error: {err}"
+        );
+        assert!(
+            !dest.join("zeros.bin").exists(),
+            "partial bomb output file must be cleaned up"
+        );
     }
 }

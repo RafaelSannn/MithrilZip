@@ -192,25 +192,24 @@ fn run_extract_job(
         phase.store(PHASE_OPENING, Ordering::Release);
         progress.store(archive::PROGRESS_UNKNOWN, Ordering::Release);
         let engine = Engine::discover()?.with_performance(Controller::new(profile));
-        let archive = engine.open(path, password, cancel)?;
+        let requested = std::env::current_dir()?.join(path);
+        let resolved_path = match archive::resolve_primary_volume(&requested) {
+            archive::VolumeResolution::Primary(p) => p,
+            archive::VolumeResolution::Redirected { primary, .. } => primary,
+            archive::VolumeResolution::MissingPrimary { .. } => requested,
+        };
+        let stage_parent = resolved_path.parent().unwrap_or(Path::new("."));
+        let stage = archive::temporary(Some(stage_parent))?;
+
+        phase.store(PHASE_EXTRACTING, Ordering::Release);
+        let files = engine
+            .with_extract_progress(progress.clone())
+            .extract_direct(&resolved_path, stage.path(), password, cancel)?;
         archive::check(cancel)?;
 
-        let (to, auto_folder) =
-            resolve_extract_target(&archive.path, mode, archive.smart_needs_subfolder());
-        phase.store(PHASE_EXTRACTING, Ordering::Release);
-        let stage = archive::temporary(if auto_folder {
-            to.parent()
-        } else {
-            Some(to.as_path())
-        })?;
-        let files = engine.with_extract_progress(progress.clone()).extract(
-            &archive,
-            stage.path(),
-            None,
-            password,
-            cancel,
-        )?;
-        archive::check(cancel)?;
+        let smart_subfolder =
+            matches!(mode, Destination::Smart) && archive::smart_needs_subfolder_for_roots(&files);
+        let (to, auto_folder) = resolve_extract_target(&resolved_path, mode, smart_subfolder);
 
         phase.store(PHASE_FINALIZING, Ordering::Release);
         progress.store(100, Ordering::Release);
