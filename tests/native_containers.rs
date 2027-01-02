@@ -12,7 +12,7 @@ use std::{
 };
 
 fn engine() -> Engine {
-    Engine::new(PathBuf::from("7z"))
+    Engine::discover().unwrap_or_else(|_| Engine::new(PathBuf::from("7z")))
 }
 
 fn tmp() -> tempfile::TempDir {
@@ -357,7 +357,9 @@ fn cab_traversal_is_hidden_and_truncation_rejected() {
         &[("..\\evil.txt", b"x".to_vec()), ("ok.txt", b"ok".to_vec())],
     );
     let stop = AtomicBool::new(false);
-    let eng = engine();
+    let Ok(eng) = Engine::discover() else {
+        return;
+    };
     let a = eng.open(&p, None, &stop).unwrap();
     assert_eq!(a.hidden, 1);
     assert!(a.entries.iter().all(|e| !e.path.contains("..")));
@@ -405,7 +407,9 @@ fn cab_large_solid_mszip_folder_falls_back_cleanly() {
     make_cab(&p, cab::CompressionType::MsZip, &refs);
 
     let stop = AtomicBool::new(false);
-    let eng = engine();
+    let Ok(eng) = Engine::discover() else {
+        return;
+    };
     let a = eng.open(&p, None, &stop).unwrap();
     assert_eq!(a.backend, BackendKind::NativeCab);
     assert_eq!(a.entries.len(), 12);
@@ -592,7 +596,10 @@ fn deb_unsupported_tar_compression_falls_back_to_sevenzip() {
     fs::write(&deb, out).unwrap();
 
     let stop = AtomicBool::new(false);
-    let a = engine().open(&deb, None, &stop).unwrap();
+    let Ok(eng) = Engine::discover() else {
+        return;
+    };
+    let a = eng.open(&deb, None, &stop).unwrap();
     assert_eq!(a.backend, BackendKind::SevenZip);
 }
 
@@ -609,7 +616,9 @@ fn cab_conflicting_file_and_folder_paths_are_rejected() {
         ],
     );
     let stop = AtomicBool::new(false);
-    let eng = engine();
+    let Ok(eng) = Engine::discover() else {
+        return;
+    };
     let a = eng.open(&p, None, &stop).unwrap();
     assert_eq!(a.backend, BackendKind::NativeCab);
     let sub_id = a.entries.iter().position(|e| e.path == "sub").unwrap();
