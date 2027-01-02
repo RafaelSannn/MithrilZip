@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 556" width="900" height="556" role="img" aria-label="MithrilZip v0.10.0 Benchmark Comparison">
+  <rect width="900" height="556" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1"/>
+  <text x="28" y="34" fill="#e6edf3" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="18" font-weight="700">MithrilZip v0.10.0 — Hybrid Engine Latency (lower is faster)</text>
+  <text x="28" y="54" fill="#8b949e" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif" font-size="12">AMD Ryzen 7 5700X (16T) · CachyOS Linux · Median of 5 runs (+1 warmup) · Release binary: 14.66 MiB</text>
+  <rect x="568" y="22" width="12" height="12" rx="3" fill="#3fb950"/>
+  <text x="586" y="32" fill="#e6edf3" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="600">MithrilZip Native</text>
+  <rect x="704" y="22" width="12" height="12" rx="3" fill="#58a6ff"/>
+  <text x="722" y="32" fill="#e6edf3" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">7zz 26.06</text>
+  <rect x="792" y="22" width="12" height="12" rx="3" fill="#d29922"/>
+  <text x="810" y="32" fill="#e6edf3" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12">ark -b</text>
+  <rect x="28" y="74" width="844" height="74" rx="8" fill="#161b22" stroke="#21262d" stroke-width="1"/>
+  <text x="42" y="104" fill="#e6edf3" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">Cold listing (10,000 files, .zip)</text>
+  <text x="42" y="124" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">9.21x vs 7zz</text>
+  <rect x="276" y="92" width="46.7" height="18" rx="4" fill="#3fb950"/>
+  <text x="330.7" y="107" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">8.0 ms (MithrilZip)</text>
+  <rect x="276" y="118" width="430.0" height="18" rx="4" fill="#58a6ff"/>
+  <text x="714.0" y="133" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">73.6 ms (7zz)</text>
+  <rect x="28" y="158" width="844" height="74" rx="8" fill="#161b22" stroke="#21262d" stroke-width="1"/>
+  <text x="42" y="188" fill="#e6edf3" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">Small-file extract (5,000 files, .zip)</text>
+  <text x="42" y="208" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">6.78x vs 7zz</text>
+  <rect x="276" y="170" width="44.6" height="14" rx="4" fill="#3fb950"/>
+  <text x="328.6" y="181" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">42.9 ms (MithrilZip)</text>
+  <rect x="276" y="189" width="303.0" height="14" rx="4" fill="#58a6ff"/>
+  <text x="587.0" y="200" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">291.2 ms (7zz)</text>
+  <rect x="276" y="208" width="430.0" height="14" rx="4" fill="#d29922"/>
+  <text x="714.0" y="219" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">413.3 ms (ark -b)</text>
+  <rect x="28" y="242" width="844" height="74" rx="8" fill="#161b22" stroke="#21262d" stroke-width="1"/>
+  <text x="42" y="272" fill="#e6edf3" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">Large extract (256 MiB, .zip)</text>
+  <text x="42" y="292" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">16.79x vs 7zz</text>
+  <rect x="276" y="254" width="25.6" height="14" rx="4" fill="#3fb950"/>
+  <text x="309.6" y="265" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">31.0 ms (MithrilZip)</text>
+  <rect x="276" y="273" width="430.0" height="14" rx="4" fill="#58a6ff"/>
+  <text x="714.0" y="284" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">520.9 ms (7zz)</text>
+  <rect x="276" y="292" width="345.6" height="14" rx="4" fill="#d29922"/>
+  <text x="629.6" y="303" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">418.6 ms (ark -b)</text>
+  <rect x="28" y="326" width="844" height="74" rx="8" fill="#161b22" stroke="#21262d" stroke-width="1"/>
+  <text x="42" y="356" fill="#e6edf3" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">Large extract (256 MiB, .tar.zst)</text>
+  <text x="42" y="376" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">0.92x vs 7zz</text>
+  <rect x="276" y="338" width="330.0" height="14" rx="4" fill="#3fb950"/>
+  <text x="614.0" y="349" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">274.1 ms (MithrilZip)</text>
+  <rect x="276" y="357" width="302.8" height="14" rx="4" fill="#58a6ff"/>
+  <text x="586.8" y="368" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">251.5 ms (7zz)</text>
+  <rect x="276" y="376" width="430.0" height="14" rx="4" fill="#d29922"/>
+  <text x="714.0" y="387" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">357.2 ms (ark -b)</text>
+  <rect x="28" y="410" width="844" height="74" rx="8" fill="#161b22" stroke="#21262d" stroke-width="1"/>
+  <text x="42" y="440" fill="#e6edf3" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600">Quick Preview (50 reads, 5k .zip)</text>
+  <text x="42" y="460" fill="#3fb950" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600">116.09x vs 7zz</text>
+  <rect x="276" y="428" width="4.0" height="18" rx="4" fill="#3fb950"/>
+  <text x="288.0" y="443" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">1.3 ms (MithrilZip)</text>
+  <rect x="276" y="454" width="430.0" height="18" rx="4" fill="#58a6ff"/>
+  <text x="714.0" y="469" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5">151.9 ms (7zz)</text>
+  <text x="28" y="538" fill="#8b949e" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11">Reproduce: ./scripts/benchmark.sh · MithrilZip timings include Zip-Slip, symlink, BombGuardReader, CRC-32, and post-extract verification.</text>
+</svg>

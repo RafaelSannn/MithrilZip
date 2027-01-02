@@ -1,58 +1,136 @@
-<p align="center">
-  <img src="docs/media/mithrilzip.png" width="76" height="76" alt="MithrilZip logo">
+<div align="center">
+
+<img src="docs/media/mithrilzip.png" width="84" height="84" alt="MithrilZip logo">
+
+<h1>MithrilZip</h1>
+
+<p><strong>Native Rust archive manager with a lock-free Hybrid Engine, hardened extraction, deep Windows &amp; Linux integration, and zero telemetry.</strong></p>
+
+<p>
+  <a href="https://github.com/RafaelSannn/MithrilZip/releases/latest"><img src="https://img.shields.io/github/v/release/RafaelSannn/MithrilZip?style=for-the-badge&amp;label=Release&amp;color=2ea44f" alt="Latest release"></a>
+  <a href="https://github.com/RafaelSannn/MithrilZip/releases"><img src="https://img.shields.io/github/downloads/RafaelSannn/MithrilZip/total?style=for-the-badge&amp;label=Downloads&amp;color=0969da" alt="Total downloads"></a>
+  <a href="https://github.com/RafaelSannn/MithrilZip/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/RafaelSannn/MithrilZip/ci.yml?branch=main&amp;style=for-the-badge&amp;label=CI" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--only-blue?style=for-the-badge" alt="GPL-3.0-only License"></a>
 </p>
 
-<h1 align="center">MithrilZip</h1>
-
-<p align="center">
-  <strong>Native Rust archive manager with a lock-free Hybrid Engine, deep Windows &amp; Linux integration, and zero telemetry.</strong>
+<p>
+  <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-2ea44f?style=flat-square" alt="Windows and Linux">
+  <img src="https://img.shields.io/badge/Built%20with-Rust-dea584?style=flat-square&amp;logo=rust&amp;logoColor=white" alt="Built with Rust">
+  <img src="https://img.shields.io/badge/Runtime-No%20Electron-58a6ff?style=flat-square" alt="No Electron">
+  <a href="#install"><img src="https://img.shields.io/badge/WinGet-RafaelSannn.MithrilZip-0078d4?style=flat-square&amp;logo=windows" alt="WinGet package"></a>
+  <a href="#security--verification"><img src="https://img.shields.io/badge/Supply%20Chain-SLSA%20Provenance-8957e5?style=flat-square" alt="SLSA Provenance"></a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/RafaelSannn/MithrilZip/actions/workflows/ci.yml"><img src="https://github.com/RafaelSannn/MithrilZip/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/RafaelSannn/MithrilZip/releases/latest"><img src="https://img.shields.io/github/v/release/RafaelSannn/MithrilZip?label=release" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--only-blue.svg" alt="GPL-3.0-only License"></a>
-  <img src="https://img.shields.io/badge/built%20with-Rust-dea584.svg" alt="Built with Rust">
-  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-2ea44f.svg" alt="Windows and Linux">
-</p>
-
-<p align="center">
-  <a href="#download">Download</a> ·
-  <a href="#hybrid-engine-benchmarks">Benchmarks</a> ·
-  <a href="#themes">Themes</a> ·
+<p>
+  <a href="#install">Download</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="#security--verification">Security</a> ·
+  <a href="#architecture--for-developers">Architecture</a> ·
   <a href="https://rafaelsannn.github.io/MithrilZip/">Website</a> ·
   <a href="docs/en.md">User Guide</a> ·
   <a href="docs/pt-br.md">Português (BR)</a> ·
   <a href="docs/es.md">Español</a>
 </p>
 
+<br>
+
+<img src="docs/assets/themes/dark.webp" width="820" alt="MithrilZip v0.10.0 Dark theme showing Native Rust Hybrid Engine and archive comment panel">
+
+</div>
+
+<details>
+<summary><strong>Table of Contents</strong></summary>
+
+- [Why MithrilZip](#why-mithrilzip)
+- [What's New in v0.10.0](#whats-new-in-v0100)
+- [See It in Action &amp; Themes](#see-it-in-action--themes)
+- [Install](#install)
+- [Security &amp; Verification](#security--verification)
+- [Benchmarks](#benchmarks)
+- [Architecture &amp; For Developers](#architecture--for-developers)
+- [License, Trademarks &amp; Support](#license-trademarks--support)
+
+</details>
+
 ---
 
-Open an archive in milliseconds, preview files with `Space` without touching disk, edit inside `.zip`/`.7z`/`.tar`/`.wim` packages like a native file manager, or copy only the files you need (`Ctrl+C`) and paste straight into **Windows File Explorer**, **KDE Dolphin**, or any Linux file manager (`Ctrl+V`).
+## Why MithrilZip
 
-## What's New in 0.9.0
+> **14.66 MiB** stripped Rust binary · **8.0 ms** 10,000-file `.zip` cold listing · **16.79×** faster 256 MiB `.zip` extraction vs `7zz` · **116.09×** faster Quick Preview · **Zero telemetry**
 
-- **Hybrid Engine (Pure-Rust Fast-Path + Invisible `7zz` Fallback):** Zero-`unsafe` Rust backends handle single-volume `.zip` (`rayon` + `flate2`/`zlib-rs` + `crc32fast`) and streaming `.tar` / `.tar.gz` / `.tgz` / `.tar.bz2` / `.tbz2` / `.tar.xz` / `.txz` / `.tar.zst` / `.tzst` / `.zst` / `.gz` / `.bz2` / `.xz` (`tar` + `zstd`) with millisecond Central Directory listing, lock-free parallel extraction, and zero-spawn Quick Preview — automatically falling back to bundled `7zz`/`7z` for `.7z`, `.rar`, `.iso`, encrypted ZIPs, exotic methods, split volumes, and in-archive writes.
-- **Direct In-Archive Manipulation:** Right-click inside an open archive (or use shortcuts) to **Preview** (`Space` / `Ctrl+P`), **Open externally / Open With…**, **Rename** (`F2`), **Remove** (`Del`), **Cut / Copy / Paste** (`Ctrl+X` / `Ctrl+C` / `Ctrl+V` — both internally and with Explorer/Dolphin), and **Add files or folders** (`Alt+A`) into the current subfolder. Toggle optional technical columns (**Rate %**, **CRC**, **Method**, **Mode**) and view a conditional collapsible **Comment** bar whenever an archive contains one. Read-only formats (`.rar`, `.iso`, multi-volume) keep actions visible but clearly disabled with tooltips.
-- **Organic Extract Smart:** Automatically inspects the archive root (ignoring `__MACOSX`, `.DS_Store`, `Thumbs.db`, and `desktop.ini`): extracts directly for `1` useful root item or `2` loose root files, and creates a clean wrapper folder (stripping composite stems like `.tar.gz`, `.tar.zst`, `.part1.rar`, `.7z.001`) for `3+` items or `2` items containing a folder.
-- **Transparent SHA-256 Auto-Update:** Lightweight GitHub Release check with a clickable top banner, live `0% → 100%` download progress modal with cancel, mandatory `SHA256SUMS.txt` verification before touching disk, atomic swap + automatic relaunch on Linux (`$APPIMAGE` and `~/.local/` anti-`ETXTBSY`) and Windows (`/RELAUNCH`), and safe read-only detection.
-- **Native OS Integration & Live Progress:** Ordered right-click menus in **Windows Explorer** and **KDE Dolphin** with dedicated action icons, custom archive format MIME icons, compact silent extraction/compression cards, real percentage progress across tasks, built-in **SHA-256** verification, and **zero telemetry**.
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <strong>Hybrid Engine</strong><br>
+      Zero-<code>unsafe</code> Rust fast-path for <code>.zip</code> (<code>rayon</code> + <code>zlib-rs</code>) and streaming <code>.tar</code> / <code>.gz</code> / <code>.bz2</code> / <code>.xz</code> / <code>.zst</code>, with invisible fallback to bundled <code>7zz</code> for <code>.7z</code>, <code>.rar</code>, <code>.iso</code>, encrypted packages, and large <code>.xz</code>/<code>.bz2</code>.
+    </td>
+    <td width="33%" valign="top">
+      <strong>Security-First Extraction</strong><br>
+      Staged extraction with <code>BombGuardReader</code> (anti-decompression bomb), Zip-Slip / symlink / hardlink escape rejection, Windows reserved-name &amp; ADS guards, and automatic Mark-of-the-Web (<code>Zone.Identifier</code>) propagation.
+    </td>
+    <td width="33%" valign="top">
+      <strong>Native &amp; Lightweight</strong><br>
+      Pure Rust + <code>egui</code> desktop UI — no Electron, no WebView, no JVM. Launches instantly, previews files with <code>Space</code> in memory without writing temp files, and edits inside <code>.zip</code>/<code>.7z</code>/<code>.tar</code>/<code>.wim</code> like a file manager.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <strong>Explorer &amp; Desktop Integration</strong><br>
+      Copy selected files inside an archive (<code>Ctrl+C</code>) and paste straight into File Explorer or KDE Dolphin (<code>Ctrl+V</code>). Ordered context menus, custom format icons, organic <em>Extract Smart</em>, and silent compact progress cards.
+    </td>
+    <td width="33%" valign="top">
+      <strong>Zero Telemetry</strong><br>
+      No analytics, no crash beacons, no background uploads. The only optional network request is an HTTPS check against the official GitHub Releases API, downloading updates only on explicit user action.
+    </td>
+    <td width="33%" valign="top">
+      <strong>Verifiable Builds</strong><br>
+      Compiled exclusively in public GitHub Actions with <code>cargo-deny</code> + <code>cargo audit</code>, SHA-pinned workflows, unified <code>SHA256SUMS.txt</code>, and SLSA build provenance attestations.
+    </td>
+  </tr>
+</table>
 
-## Hybrid Engine Benchmarks
+---
 
-Measured on CachyOS Linux (AMD Ryzen 7 5700X, 16 threads, `--release`, 1 warmup + 5 timed runs; median reported, end-to-end safety validation included). Full environment, methodology, and reproduction steps in [docs/benchmarks.md](docs/benchmarks.md).
+## What's New in v0.10.0
 
-| Scenario | MithrilZip Native | `7zz` | KDE `ark -b` | Speedup vs `7zz` | Speedup vs `ark` |
-| --- | --- | --- | --- | --- | --- |
-| **Cold listing** (10,000 files, `.zip`) | **8.8 ms** | 71.7 ms | N/A | **8.16×** | N/A |
-| **Small-file extract** (5,000 files, ~100 MiB `.zip`) | **44.8 ms** | 285.8 ms | 376.5 ms | **6.39×** | **8.41×** |
-| **Large extract `.zip`** (16 files, 256 MiB raw) | **32.7 ms** | 520.6 ms | 411.1 ms | **15.90×** | **12.56×** |
-| **Large extract `.tar.zst`** (16 files, 256 MiB raw) | **271.4 ms** | 242.8 ms | 337.8 ms | **0.89×** | **1.24×** |
-| **Quick Preview** (50 reads in 5,000-entry `.zip`) | **1.4 ms** | 175.6 ms | N/A | **122.43×** | N/A |
+- **Pure-Rust Stream Codecs:** Unified zero-`unsafe` streaming backend for `.gz`, `.bz2`/`.tar.bz2`/`.tbz2`/`.tbz`, and `.xz`/`.tar.xz`/`.txz` (`flate2`/`zlib-rs`, `bzip2`/`libbz2-rs-sys`, `lzma-rust2`) with strict magic-byte validation and automatic fallback to multi-threaded `7zz` for `.xz`/`.bz2` above **8 MiB packed**.
+- **Decompression Bomb Guard (`BombGuardReader`):** Protects all Pure-Rust stream decoders against anomalous expansion bombs (`250:1` ratio cap after `64 MiB` output; `64 GiB` ceiling), aborting cleanly and removing partial files.
+- **Windows MotW &amp; Path/Link Hardening:** Propagates Windows Mark-of-the-Web (`Zone.Identifier` ADS) onto extracted files across all backends, and blocks escaping symlinks/hardlinks, `\\?\` prefixes, and (on Windows) Alternate Data Streams (`:`) and reserved device names (`CON`, `NUL`, `AUX`, `PRN`, `COM0–9`, `LPT0–9`).
+- **Supply-Chain &amp; Governance:** Added `cargo-deny` (`advisories` + `licenses`), full-SHA pinned GitHub Actions, SLSA build provenance attestations (`actions/attest-build-provenance`), and transitioned source licensing to **`GPL-3.0-only`** with brand protection in [TRADEMARKS.md](TRADEMARKS.md).
 
-## Themes
+---
 
-MithrilZip ships with **11 built-in themes** (plus **System** auto-follow via Windows DWM / Linux XDG Desktop Portal), including accessibility-tested **Protanopia Comfort** palettes. Click any preview to inspect full size.
+## See It in Action & Themes
+
+### Core Workflows
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/media/app-en.jpg"><img src="docs/media/app-en.jpg" width="420" alt="Archive browsing, selective copy-paste, and inspector"></a><br>
+      <sub><b>Archive Browser &amp; Selective Copy-Paste</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/media/browser-en.jpg"><img src="docs/media/browser-en.jpg" width="420" alt="Built-in file browser in Liquid Glass Dark"></a><br>
+      <sub><b>Built-in File Browser (Liquid Glass Dark)</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/media/associations-en.jpg"><img src="docs/media/associations-en.jpg" width="420" alt="Per-user default file associations dialog"></a><br>
+      <sub><b>Per-User File Associations (No Admin / No Sudo)</b></sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/media/batch-en.jpg"><img src="docs/media/batch-en.jpg" width="420" alt="Concurrent batch extraction report"></a><br>
+      <sub><b>Concurrent Batch Extraction</b></sub>
+    </td>
+  </tr>
+</table>
+
+### Built-in Themes (11 + System Auto-Sync)
+
+Follow Windows DWM / Linux XDG Desktop Portal automatically or choose from **11 built-in themes**, including accessibility-tested **Protanopia Comfort** palettes. Click any card to inspect full size.
 
 <table>
   <tr>
@@ -84,57 +162,165 @@ MithrilZip ships with **11 built-in themes** (plus **System** auto-follow via Wi
 </table>
 </details>
 
-## Download
+---
 
-All official builds are compiled exclusively by GitHub Actions and published with a unified `SHA256SUMS.txt` on [GitHub Releases](https://github.com/RafaelSannn/MithrilZip/releases).
+## Install
+
+All official artifacts are built exclusively by GitHub Actions and published on [GitHub Releases](https://github.com/RafaelSannn/MithrilZip/releases) with a unified `SHA256SUMS.txt`.
 
 ### Windows (x64)
 
-- **[Download MithrilZip-Setup-win-x64.exe](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe)** · [Release notes &amp; SHA256SUMS.txt](https://github.com/RafaelSannn/MithrilZip/releases)
-- **WinGet:**
-  ```powershell
-  winget install RafaelSannn.MithrilZip
-  ```
-- Installs per-user (no admin required), bundles 7-Zip, registers optional Explorer context menus + custom format icons, and supports interactive SHA-256 auto-updates with automatic relaunch. Uninstall anytime via **Settings → Apps → Installed apps**.
+```powershell
+winget install RafaelSannn.MithrilZip
+```
 
-### Linux (x64)
+Or download the per-user installer directly (no administrator rights required): **[MithrilZip-Setup-win-x64.exe](https://github.com/RafaelSannn/MithrilZip/releases/latest/download/MithrilZip-Setup-win-x64.exe)**.
 
-Built on Ubuntu 22.04 (`glibc >= 2.35`, OpenSSL 3) with static `engine/7zz` bundled, Wayland/X11 clipboard (`wl-copy` / `xclip` / `xsel`), FreeDesktop Trash, XDG Portal theme/accent sync, KDE Dolphin (`user-places.xbel`) &amp; GTK bookmarks, custom MIME icons, per-user `xdg-mime` associations (no `sudo`), and ordered KDE Dolphin service menus.
+### Linux (x64 — `glibc >= 2.35`, OpenSSL 3)
 
-- **Universal AppImage (`zstd`-compressed, atomic SHA-256 auto-update):**
-  ```bash
-  chmod +x MithrilZip-*-linux-x64.AppImage
-  ./MithrilZip-*-linux-x64.AppImage
-  ```
-- **Portable tarball + per-user installer (no `sudo`):**
-  ```bash
-  tar -xzf MithrilZip-*-linux-x64.tar.gz
-  cd MithrilZip-*-linux-x64
-  ./install.sh     # installs app, format icons, and auto-configures KDE Dolphin menus
-                   # flags: --dolphin | --no-mime-icons  ·  remove cleanly with ./uninstall.sh
-  ```
+**Universal AppImage** (`zstd`-compressed, atomic SHA-256 auto-update):
 
-## Supported Formats & Quick Reference
+```bash
+chmod +x MithrilZip-*-linux-x64.AppImage
+./MithrilZip-*-linux-x64.AppImage
+```
 
-- **Pure-Rust Fast-Path:** Single-volume `.zip`, `.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz2`, `.tar.xz`/`.txz`, `.tar.zst`/`.tzst` and standalone `.gz`, `.bz2`, `.xz`, `.zst` streams (`.xz`/`.bz2` above 8 MiB packed are delegated to multi-threaded `7zz`, which benchmarked faster).
-- **Open, Test &amp; Extract (`7zz` fallback):** `.7z`, `.rar`/`.rar5`, `.zipx`, `.tar.bz2`, `.tar.xz`, `.gz`, `.bz2`, `.xz`, `.cab`, `.iso`, `.wim`, `.rpm`, `.deb`, `.dmg`, and split multi-volume archives (`.part1.rar`, `.001`, `.r00`, `.z01` — opening any secondary volume automatically resolves volume 1 when present).
-- **Create &amp; Edit:** Create `.zip`, `.7z`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.wim` (with AES/password encryption for ZIP &amp; 7z, solid mode, and split volumes). Direct in-archive edit supported for single-volume `.zip`, `.7z`, `.tar`, and `.wim`.
-- **CLI &amp; Automation:** `mithrilzip --version`, `mithrilzip --help`, and unattended `--batch-cli --dest <dir> -- <archives...>` (see [docs/en.md](docs/en.md) and [docs/dev.md](docs/dev.md)).
+**Portable tarball + per-user installer** (no `sudo`, includes custom MIME icons and KDE Dolphin service menus):
 
-## Security, Code Signing Policy & Licenses
+```bash
+tar -xzf MithrilZip-*-linux-x64.tar.gz
+cd MithrilZip-*-linux-x64
+./install.sh
+```
 
-- **Code signing policy:** Official releases are built solely in public GitHub Actions (`.github/workflows/release.yml`), with repository owner `RafaelSannn` acting as Committer, Reviewer, and Approver. Applying for free open-source code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). Until Authenticode signing is active, Windows SmartScreen may prompt on new releases — verify your download against `SHA256SUMS.txt`:
-  ```powershell
-  Get-FileHash .\MithrilZip-Setup-win-x64.exe -Algorithm SHA256
-  ```
+<details>
+<summary>Advanced installation, CLI flags, supported formats &amp; auto-update details</summary>
+
+- **Linux installer flags:** `./install.sh --dolphin` (force KDE Dolphin menus), `./install.sh --no-mime-icons` (keep system icon theme), `./uninstall.sh` (clean removal without deleting preferences).
+- **Silent Windows Setup:** `MithrilZip-Setup-win-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` (never launches GUI; `/RELAUNCH` is reserved for the built-in updater).
+- **CLI &amp; unattended batch:** `mithrilzip --version`, `mithrilzip --help`, and `mithrilzip --batch-cli --dest <dir> -- <archives...>`.
+- **Supported formats:**
+  - *Pure-Rust Fast-Path:* single-volume `.zip`, `.tar`, `.tar.gz`/`.tgz`, `.tar.zst`/`.tzst`, `.gz`, `.zst`, plus `.tar.bz2`/`.tbz2`/`.tbz`, `.tar.xz`/`.txz`, `.bz2`, and `.xz` up to `8 MiB` packed (larger `.xz`/`.bz2` archives auto-delegate to multi-threaded `7zz`).
+  - *Open, Test &amp; Extract (`7zz` fallback):* `.7z`, `.rar`/`.rar5`, `.zipx`, `.cab`, `.iso`, `.wim`, `.rpm`, `.deb`, `.dmg`, encrypted ZIPs, exotic methods, and split multi-volume archives (`.part1.rar`, `.001`, `.r00`, `.z01` — opening any secondary volume automatically resolves volume 1 when present).
+  - *Create &amp; Edit:* create `.zip`, `.7z`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.wim` (with AES/password encryption, solid mode, and split volumes); direct in-archive editing (`F2` rename, `Del` remove, `Ctrl+X/C/V`, `Alt+A` subfolder add) for single-volume `.zip`, `.7z`, `.tar`, and `.wim`.
+- **Interactive Auto-Update:** optional GitHub Releases banner with live `0% → 100%` progress, cancel button, mandatory `SHA256SUMS.txt` verification, atomic swap (`$APPIMAGE`, `~/.local/` anti-`ETXTBSY`, Windows `/RELAUNCH`), and automatic read-only install detection. See [docs/en.md](docs/en.md).
+
+</details>
+
+---
+
+## Security & Verification
+
+### Code Signing Policy & Verification
+
+- **Code signing policy:** Official releases are built solely in public GitHub Actions (`.github/workflows/release.yml`), with repository owner `RafaelSannn` acting as Committer, Reviewer, and Approver. Applying for free open-source code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). Until Authenticode signing is active, Windows SmartScreen may prompt on new releases — verify your download cryptographically before running:
+
+```powershell
+# Windows — verify SHA-256 against SHA256SUMS.txt from the GitHub Release
+Get-FileHash .\MithrilZip-Setup-win-x64.exe -Algorithm SHA256
+```
+
+```bash
+# Linux — verify SHA-256 against SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt --ignore-missing
+
+# SLSA Build Provenance — verify the artifact was built by this repository's GitHub Actions workflow
+gh attestation verify MithrilZip-Setup-win-x64.exe --repo RafaelSannn/MithrilZip
+```
+
 - **Privacy policy:** Zero telemetry, zero analytics, zero background data collection. Network access is limited strictly to optional HTTPS update checks against the official GitHub Releases API, and binaries are never downloaded until requested.
-- **Governance &amp; Licenses:**
-  - Source code: [GNU GPL v3.0 (`GPL-3.0-only`)](LICENSE) starting with `v0.10.0` (versions up to `v0.9.1` were released under the MIT License)
-  - Brand name, logos &amp; visual assets (`assets/`): All Rights Reserved — see [TRADEMARKS.md](TRADEMARKS.md)
-  - Third-party engines, Rust crates, icons &amp; palettes (including 7-Zip GNU LGPL v2.1+ / unRAR notice): [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
-  - Vulnerability reporting &amp; extraction safety guarantees: [SECURITY.md](SECURITY.md)
-  - Contribution guidelines &amp; validation checklist: [CONTRIBUTING.md](CONTRIBUTING.md)
 
-## Support
+### Supply-Chain & Extraction Defenses
 
-MithrilZip is free, open-source, and maintained independently. If it saves you time every day, you can support ongoing development on [Ko-fi](https://ko-fi.com/rafaelsannn).
+- **Supply-chain gates:** Every CI and release build runs `cargo-deny` (`advisories` + `licenses` via [deny.toml](deny.toml)), `cargo audit` against RustSec, full-SHA pinned GitHub Actions, and `actions/attest-build-provenance` (SLSA) on release publishing.
+- **Decompression bomb guard (`BombGuardReader`):** Pure-Rust stream decoders (`.gz`, `.bz2`, `.xz`, `.zst`, `.tar.*`) enforce an expansion-ratio ceiling (`250:1` once past `64 MiB` output) and a `64 GiB` hard cap, aborting immediately and deleting partial files on violation.
+- **Path, link &amp; OS hardening:** Rejects Zip-Slip (`..`), absolute and `\\?\` paths, escaping symlinks/hardlinks, and on Windows blocks Alternate Data Streams (`:`) and reserved device names (`CON`, `NUL`, `AUX`, `PRN`, `COM0–9`, `LPT0–9`).
+- **Windows Mark-of-the-Web (`Zone.Identifier`):** Automatically propagates the source archive's `Zone.Identifier` ADS onto extracted files across all backends.
+- **Zero `unsafe` in native engine:** `src/archive/{backend,native_zip,native_tar}.rs` contain zero `unsafe` blocks. Full disclosure policy in [SECURITY.md](SECURITY.md).
+
+---
+
+## Benchmarks
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/benchmark-light.svg">
+    <img src="docs/assets/benchmark-light.svg" width="860" alt="MithrilZip v0.10.0 Hybrid Engine benchmark comparison vs 7zz and KDE ark">
+  </picture>
+</div>
+
+| Scenario | MithrilZip `v0.10.0` | `7zz 26.06` | KDE `ark -b` | Speedup vs `7zz` | Speedup vs `ark` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Cold listing** (10,000 files, `.zip`) | **8.0 ms** | 73.6 ms | N/A | **9.21×** | N/A |
+| **Small-file extract** (5,000 files, `.zip`) | **42.9 ms** | 291.2 ms | 413.3 ms | **6.78×** | **9.62×** |
+| **Large extract** (16 files, 256 MiB `.zip`) | **31.0 ms** | 520.9 ms | 418.6 ms | **16.79×** | **13.49×** |
+| **Large extract** (16 files, 256 MiB `.tar.zst`) | **274.1 ms** | 251.5 ms | 357.2 ms | **0.92×** | **1.30×** |
+| **Quick Preview** (50 reads, 5k `.zip`) | **1.3 ms** | 151.9 ms | N/A | **116.09×** | N/A |
+
+<details>
+<summary>Full methodology, hardware specs, stream codecs (<code>.gz</code>/<code>.bz2</code>/<code>.xz</code>), caveats &amp; reproduction</summary>
+
+- **Environment:** CachyOS Linux (`7.4.0-6-cachyos`), AMD Ryzen 7 5700X (8C / 16T), 15.5 GiB RAM, `rustc 1.99.1`, `7-Zip (z) 26.06 (x64)`, `ark 26.12.0`.
+- **Binary size (`--release`, `strip = true`, `lto = "thin"`, `codegen-units = 1`):** `14.66 MiB` (`15,370,496` bytes).
+- **Methodology:** Deterministic synthetic corpus in `/tmp/mithrilzip-bench` (removed on exit). Every engine runs **1 warmup + 5 timed runs** into a fresh empty directory; median wall time is reported.
+- **Standalone stream codecs (48 MiB text payload, `--release`, best of 3):** `.gz` **213 ms** vs `7zz` 225 ms (**1.06× faster**, RSS 12/12 MiB); `.bz2` 2290 ms vs `7zz` **595 ms** (RSS 12/12 MiB); `.xz` 1135 ms vs `7zz` **348 ms** (RSS 17/12 MiB).
+- **Honest caveats:**
+  1. On 256 MiB `.tar.zst`, `7zz` is slightly faster in raw CLI wall time (**0.92×**) because MithrilZip's `extract-native` performs full `Engine::open` + `Engine::extract` + `verify()` (reading the Zstd stream twice end-to-end), while still beating `ark -b` (**1.30×**) and avoiding `7zz`'s temporary `.tar` extraction in the GUI.
+  2. Single-threaded pure-Rust `.xz` (`lzma-rust2`) and `.bz2` (`bzip2`/`libbz2-rs-sys`) decoders are >3× slower than multi-threaded `7zz` on large files — therefore MithrilZip automatically delegates `.xz`/`.bz2` (and `.tar.xz`/`.tar.bz2`) above **8 MiB packed** to `7zz`, keeping smaller archives native with zero process spawn.
+  3. All ZIP extraction numbers include Zip-Slip, symlink, `BombGuardReader`, CRC-32, and post-extraction staging verification.
+- **Reproduce locally:**
+  ```bash
+  ./scripts/benchmark.sh
+  ```
+  Full tables and history in [docs/benchmarks.md](docs/benchmarks.md).
+
+</details>
+
+---
+
+## Architecture & For Developers
+
+```mermaid
+flowchart TD
+    A["Input Archive"] --> B["probe_backend() — magic bytes + extension + size"]
+    B -->|".zip (single-volume, PK magic)"| C["NativeZipBackend (rayon + zlib-rs + crc32fast)"]
+    B -->|".tar / .gz / .zst / .bz2 ≤8MiB / .xz ≤8MiB"| D["NativeTarBackend (Codec + BombGuardReader)"]
+    B -->|".7z / .rar / .iso / split / encrypted / large .xz & .bz2"| E["SevenZipBackend (isolated 7zz / 7z child)"]
+    C -->|"Exotic method or encrypted"| E
+    D -->|"Magic mismatch or unsupported"| E
+    C --> F["Isolated Staging + Path/Link verify()"]
+    D --> F
+    E --> F
+    F --> G["Atomic Publish + Windows MotW (Zone.Identifier)"]
+```
+
+### Repository Layout
+
+| Path | Responsibility |
+| --- | --- |
+| `src/archive/` | Hybrid engine (`backend.rs`, `native_zip.rs`, `native_tar.rs` + `BombGuardReader`, `exec.rs` + MotW, `listing.rs`, `preview.rs`). |
+| `src/desktop/` | `egui` desktop UI, Quick Preview panel, compact silent extract/compress cards, CLI dispatcher. |
+| `src/associations/` | Per-user Windows (`HKCU` / `UserChoice` / localized `MUIVerb`) and Linux (`xdg-mime` / KDE Dolphin) integration. |
+| `src/update.rs` | Optional HTTPS GitHub Releases updater with mandatory `SHA256SUMS.txt` check and atomic swap. |
+| `tests/hybrid_engine.rs` | Native vs `7zz` byte-for-byte parity, fallback, cancellation, decompression bomb, and adversarial path/link tests. |
+| `scripts/` | Windows/Linux packaging (`Empacotar-Windows.ps1`, `package-linux.sh`) and reproducible benchmarks (`benchmark.sh`). |
+
+### Build & Test
+
+```bash
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all-targets
+```
+
+See [docs/dev.md](docs/dev.md) for Windows/Linux prerequisites, overlay hooks (`MITHRILZIP_OVERLAY_DIR`), and packaging guides, and [CONTRIBUTING.md](CONTRIBUTING.md) for PR rules and the CLA.
+
+---
+
+## License, Trademarks & Support
+
+- **Source code:** Licensed under the **[GNU General Public License v3.0 (`GPL-3.0-only`)](LICENSE)** starting with `v0.10.0`. Earlier releases up to `v0.9.1` were published under the MIT License.
+- **Trademarks &amp; brand assets:** The **MithrilZip** name, logos, and artwork in `assets/` are **All Rights Reserved** and excluded from GPLv3 — unofficial forks must use a distinct name, icon, and package ID. See **[TRADEMARKS.md](TRADEMARKS.md)**.
+- **Third-party notices:** Bundled 7-Zip (`GNU LGPL v2.1+` + unRAR restriction), Rust crates, icons, and color palettes are documented in **[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)**.
+- **Support:** MithrilZip is free, open-source, and independently maintained. If it saves you time every day, you can support development on [Ko-fi](https://ko-fi.com/rafaelsannn).
