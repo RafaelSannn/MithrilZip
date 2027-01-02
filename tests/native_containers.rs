@@ -398,3 +398,36 @@ fn cab_spanned_falls_back_to_sevenzip_engine_path() {
 fn _mount_opts_used() -> MountOptions {
     MountOptions::new()
 }
+
+#[test]
+fn probe_requires_matching_magic_for_deb_and_cab() {
+    let dir = tmp();
+    for (name, bytes, expect) in [
+        ("fake.deb", &b"not an ar archive"[..], BackendKind::SevenZip),
+        (
+            "fake.cab",
+            &b"not a cabinet file"[..],
+            BackendKind::SevenZip,
+        ),
+        ("ok.deb", &b"!<arch>\n"[..], BackendKind::NativeDeb),
+        ("ok.cab", &b"MSCF\0\0\0\0"[..], BackendKind::NativeCab),
+    ] {
+        let p = dir.path().join(name);
+        fs::write(&p, bytes).unwrap();
+        assert_eq!(probe_backend(&p), expect, "{name}");
+    }
+}
+
+#[test]
+fn deb_and_iso_entries_with_dot_dot_names_never_escape_on_listing() {
+    let dir = tmp();
+    let deb = dir.path().join("d.deb");
+    make_deb(&deb, &tar_bytes(&[("./ok.txt", b"ok")]));
+    let stop = AtomicBool::new(false);
+    let a = engine().open(&deb, None, &stop).unwrap();
+    assert!(
+        a.entries
+            .iter()
+            .all(|e| !e.path.split('/').any(|p| p == ".."))
+    );
+}

@@ -43,7 +43,7 @@
 <summary><strong>Table of Contents</strong></summary>
 
 - [Why MithrilZip](#why-mithrilzip)
-- [What's New in v0.10.0](#whats-new-in-v0100)
+- [What's New in v0.11.0](#whats-new-in-v0110)
 - [See It in Action &amp; Themes](#see-it-in-action--themes)
 - [Install](#install)
 - [Security &amp; Verification](#security--verification)
@@ -57,13 +57,13 @@
 
 ## Why MithrilZip
 
-> **14.66 MiB** stripped Rust binary · **8.0 ms** 10,000-file `.zip` cold listing · **16.79×** faster 256 MiB `.zip` extraction vs `7zz` · **116.09×** faster Quick Preview · **Zero telemetry**
+> **Measured for `v0.10.0`:** **14.66 MiB** stripped Rust binary · **8.0 ms** 10,000-file `.zip` cold listing · **16.79×** faster 256 MiB `.zip` extraction vs `7zz` · **116.09×** faster Quick Preview · **Zero telemetry**
 
 <table>
   <tr>
     <td width="33%" valign="top">
       <strong>Hybrid Engine</strong><br>
-      Zero-<code>unsafe</code> Rust fast-path for <code>.zip</code> (<code>rayon</code> + <code>zlib-rs</code>) and streaming <code>.tar</code> / <code>.gz</code> / <code>.bz2</code> / <code>.xz</code> / <code>.zst</code>, with invisible fallback to bundled <code>7zz</code> for <code>.7z</code>, <code>.rar</code>, <code>.iso</code>, encrypted packages, and large <code>.xz</code>/<code>.bz2</code>.
+      Zero-<code>unsafe</code> Rust fast-path for <code>.zip</code> (<code>rayon</code> + <code>zlib-rs</code>), streaming <code>.tar.*</code> / <code>.gz</code> / <code>.bz2</code> / <code>.xz</code> / <code>.zst</code> / <code>.lz4</code> / <code>.br</code>, native <code>.7z</code> listing &amp; preview, and <code>seek</code>-based <code>.iso</code> / <code>.deb</code> / <code>.cab</code>, with invisible fallback to bundled <code>7zz</code> for <code>.rar</code>, <code>.wim</code>, <code>.dmg</code>, encrypted packages, and variants outside the native subset.
     </td>
     <td width="33%" valign="top">
       <strong>Security-First Extraction</strong><br>
@@ -92,7 +92,18 @@
 
 ---
 
-## What's New in v0.10.0
+## What's New in v0.11.0
+
+- **Native `seek`-based containers:** `.iso` (ISO 9660 and UDF via `hadris-iso` / `hadris-udf`), `.deb` (`ar` parser + the existing `.tar.*` engine for `control.tar.*` / `data.tar.*`), and `.cab` (`cab` crate: Store, MSZIP, LZX) support listing, Quick Preview (partial read by `seek`, no full-container extraction), extraction and integrity test. Quantum, multi-cabinet CABs, and anything the native parser rejects fall back to `7zz`.
+- **Single-pass `.tar.*` and new codecs:** streaming extraction in one pass, plus native `lz4` and `brotli` (`.lz4`, `.tar.lz4`/`.tlz4`, `.br`, `.tar.br`/`.tbr`).
+- **ZIP Level 2:** magic-byte routing (renamed ZIPs and `.apk`/`.jar`/`.epub`/`.docx`/… containers), Zstd-in-ZIP, and raw in-archive edits that copy compressed streams without recompression.
+- **Native `.7z` (benchmark-gated):** listing, Quick Preview and non-solid extraction run in pure Rust; solid archives, deep previews (beyond a 4 MiB solid scan budget), single blocks above 8 MiB packed, encrypted entries/headers and BCJ2 transparently use `7zz`.
+- **Unchanged guarantees:** every native route keeps `BombGuardReader`, `normalize` + `safe_path`, escaping symlink/hardlink rejection, conflict detection, truncation checks, cancellation and Mark-of-the-Web propagation.
+- **Quarantined on `7zz` (permanent):** `.rar`/`.rar5`, `.wim`/`.esd`, `.dmg`, multi-volume sets and archive creation.
+- **Dependency note:** `hadris-iso`, `hadris-udf`, `hadris-fs` and `hadris-storage` are pinned to `3.0.0-rc.5` (release candidate; the stable 2.x line has a different API). All are MIT-licensed and require Rust ≥ 1.89.
+- **Binary size (local `--release` measurement):** `17,450,368` bytes (16.64 MiB) after adding these crates; the `14.66 MiB` figure above belongs to the `v0.10.0` benchmark build.
+
+### Previously in v0.10.0
 
 - **Pure-Rust Stream Codecs:** Unified zero-`unsafe` streaming backend for `.gz`, `.bz2`/`.tar.bz2`/`.tbz2`/`.tbz`, and `.xz`/`.tar.xz`/`.txz` (`flate2`/`zlib-rs`, `bzip2`/`libbz2-rs-sys`, `lzma-rust2`) with strict magic-byte validation and automatic fallback to multi-threaded `7zz` for `.xz`/`.bz2` above **8 MiB packed**.
 - **Decompression Bomb Guard (`BombGuardReader`):** Protects all Pure-Rust stream decoders against anomalous expansion bombs (`250:1` ratio cap after `64 MiB` output; `64 GiB` ceiling), aborting cleanly and removing partial files.
@@ -200,8 +211,9 @@ cd MithrilZip-*-linux-x64
 - **Silent Windows Setup:** `MithrilZip-Setup-win-x64.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` (never launches GUI; `/RELAUNCH` is reserved for the built-in updater).
 - **CLI &amp; unattended batch:** `mithrilzip --version`, `mithrilzip --help`, and `mithrilzip --batch-cli --dest <dir> -- <archives...>`.
 - **Supported formats:**
-  - *Pure-Rust Fast-Path:* single-volume `.zip`, `.tar`, `.tar.gz`/`.tgz`, `.tar.zst`/`.tzst`, `.gz`, `.zst`, plus `.tar.bz2`/`.tbz2`/`.tbz`, `.tar.xz`/`.txz`, `.bz2`, and `.xz` up to `8 MiB` packed (larger `.xz`/`.bz2` archives auto-delegate to multi-threaded `7zz`).
-  - *Open, Test &amp; Extract (`7zz` fallback):* `.7z`, `.rar`/`.rar5`, `.zipx`, `.cab`, `.iso`, `.wim`, `.rpm`, `.deb`, `.dmg`, encrypted ZIPs, exotic methods, and split multi-volume archives (`.part1.rar`, `.001`, `.r00`, `.z01` — opening any secondary volume automatically resolves volume 1 when present).
+  - *Pure-Rust Fast-Path:* single-volume `.zip`, `.tar`, `.tar.gz`/`.tgz`, `.tar.zst`/`.tzst`, `.tar.lz4`, `.tar.br`, `.gz`, `.zst`, `.lz4`, `.br`, plus `.tar.bz2`/`.tbz2`/`.tbz`, `.tar.xz`/`.txz`, `.bz2`, and `.xz` up to `8 MiB` packed (larger `.xz`/`.bz2` archives auto-delegate to multi-threaded `7zz`).
+  - *Native `seek` containers:* `.iso` (ISO 9660 / UDF), `.deb`, `.cab` (Store/MSZIP/LZX) and `.7z` listing/preview/non-solid extraction.
+  - *Open, Test &amp; Extract (`7zz` fallback):* solid or deep-preview `.7z`, `.rar`/`.rar5`, `.zipx`, Quantum/multi-cabinet `.cab`, unrecognized `.iso`, `.wim`, `.rpm`, `.dmg`, encrypted ZIPs, exotic methods, and split multi-volume archives (`.part1.rar`, `.001`, `.r00`, `.z01` — opening any secondary volume automatically resolves volume 1 when present).
   - *Create &amp; Edit:* create `.zip`, `.7z`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.wim` (with AES/password encryption, solid mode, and split volumes); direct in-archive editing (`F2` rename, `Del` remove, `Ctrl+X/C/V`, `Alt+A` subfolder add) for single-volume `.zip`, `.7z`, `.tar`, and `.wim`.
 - **Interactive Auto-Update:** optional GitHub Releases banner with live `0% → 100%` progress, cancel button, mandatory `SHA256SUMS.txt` verification, atomic swap (`$APPIMAGE`, `~/.local/` anti-`ETXTBSY`, Windows `/RELAUNCH`), and automatic read-only install detection. See [docs/en.md](docs/en.md).
 
@@ -236,7 +248,7 @@ gh attestation verify MithrilZip-Setup-win-x64.exe --repo RafaelSannn/MithrilZip
 - **Decompression bomb guard (`BombGuardReader`):** Pure-Rust stream decoders (`.gz`, `.bz2`, `.xz`, `.zst`, `.tar.*`) enforce an expansion-ratio ceiling (`250:1` once past `64 MiB` output) and a `64 GiB` hard cap, aborting immediately and deleting partial files on violation.
 - **Path, link &amp; OS hardening:** Rejects Zip-Slip (`..`), absolute and `\\?\` paths, escaping symlinks/hardlinks, and on Windows blocks Alternate Data Streams (`:`) and reserved device names (`CON`, `NUL`, `AUX`, `PRN`, `COM0–9`, `LPT0–9`).
 - **Windows Mark-of-the-Web (`Zone.Identifier`):** Automatically propagates the source archive's `Zone.Identifier` ADS onto extracted files across all backends.
-- **Zero `unsafe` in native engine:** `src/archive/{backend,native_zip,native_tar}.rs` contain zero `unsafe` blocks. Full disclosure policy in [SECURITY.md](SECURITY.md).
+- **Zero `unsafe` in native engine:** `src/archive/{native_zip,native_tar,native_7z,native_iso,native_deb,native_cab}.rs` are `#[forbid(unsafe_code)]`. Full disclosure policy in [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -249,6 +261,8 @@ gh attestation verify MithrilZip-Setup-win-x64.exe --repo RafaelSannn/MithrilZip
     <img src="docs/assets/benchmark-light.svg" width="860" alt="MithrilZip v0.10.0 Hybrid Engine benchmark comparison vs 7zz and KDE ark">
   </picture>
 </div>
+
+> **Note:** the numbers below were measured on `v0.10.0` and have **not** been re-run for `v0.11.0`. No benchmark exists yet for native `.iso`/`.deb`/`.cab`/`.7z`, so none is claimed.
 
 | Scenario | MithrilZip `v0.10.0` | `7zz 26.06` | KDE `ark -b` | Speedup vs `7zz` | Speedup vs `ark` |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -286,11 +300,23 @@ flowchart TD
     A["Input Archive"] --> B["probe_backend() — magic bytes + extension + size"]
     B -->|".zip (single-volume, PK magic)"| C["NativeZipBackend (rayon + zlib-rs + crc32fast)"]
     B -->|".tar / .gz / .zst / .bz2 ≤8MiB / .xz ≤8MiB"| D["NativeTarBackend (Codec + BombGuardReader)"]
-    B -->|".7z / .rar / .iso / split / encrypted / large .xz & .bz2"| E["SevenZipBackend (isolated 7zz / 7z child)"]
+    B -->|".7z (7z magic)"| H["NativeSevenZipBackend (list / preview / non-solid)"]
+    B -->|".iso ISO9660 / UDF"| I["NativeIsoBackend (seek)"]
+    B -->|".deb (ar magic)"| J["NativeDebBackend (ar + NativeTar core)"]
+    B -->|".cab (MSCF magic)"| K["NativeCabBackend (Store / MSZIP / LZX)"]
+    B -->|".rar / .wim / .dmg / split / encrypted / large .xz & .bz2"| E["SevenZipBackend (isolated 7zz / 7z child)"]
+    H -->|"Solid / deep preview / encrypted / BCJ2"| E
+    I -->|"Unsupported image"| E
+    J -->|"Unsupported member"| E
+    K -->|"Quantum / multi-cabinet"| E
     C -->|"Exotic method or encrypted"| E
     D -->|"Magic mismatch or unsupported"| E
     C --> F["Isolated Staging + Path/Link verify()"]
     D --> F
+    H --> F
+    I --> F
+    J --> F
+    K --> F
     E --> F
     F --> G["Atomic Publish + Windows MotW (Zone.Identifier)"]
 ```
@@ -299,10 +325,11 @@ flowchart TD
 
 | Path | Responsibility |
 | --- | --- |
-| `src/archive/` | Hybrid engine (`backend.rs`, `native_zip.rs`, `native_tar.rs` + `BombGuardReader`, `exec.rs` + MotW, `listing.rs`, `preview.rs`). |
+| `src/archive/` | Hybrid engine (`backend.rs`, `native_zip.rs`, `native_tar.rs` + `BombGuardReader`, `native_7z.rs`, `native_iso.rs`, `native_deb.rs`, `native_cab.rs`, `exec.rs` + MotW, `listing.rs`, `preview.rs`). |
 | `src/desktop/` | `egui` desktop UI, Quick Preview panel, compact silent extract/compress cards, CLI dispatcher. |
 | `src/associations/` | Per-user Windows (`HKCU` / `UserChoice` / localized `MUIVerb`) and Linux (`xdg-mime` / KDE Dolphin) integration. |
 | `src/update.rs` | Optional HTTPS GitHub Releases updater with mandatory `SHA256SUMS.txt` check and atomic swap. |
+| `tests/native_containers.rs` | `.iso` (ISO 9660 / UDF), `.deb` and `.cab` list/preview/extract/test, path traversal, escaping links, truncation and fallback. |
 | `tests/hybrid_engine.rs` | Native vs `7zz` byte-for-byte parity, fallback, cancellation, decompression bomb, and adversarial path/link tests. |
 | `scripts/` | Windows/Linux packaging (`Empacotar-Windows.ps1`, `package-linux.sh`) and reproducible benchmarks (`benchmark.sh`). |
 
