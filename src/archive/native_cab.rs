@@ -32,8 +32,10 @@ const FLAG_NEXT_CABINET: u16 = 0x0002;
 const CHUNK_SIZE: usize = 64 * 1024;
 /// Maximum number of selected files in a single compressed (MSZIP/LZX) CAB folder before
 /// delegating extraction/verification to `7zz`. In `cab 0.6`, `Cabinet::read_file()` re-decodes
-/// the folder from byte 0 per file ($O(N^2)$ on large solid folders), while `7zz` streams it once.
-const CAB_SOLID_FOLDER_MAX_FILES_NATIVE: usize = 8;
+/// the folder from byte 0 per file ($O(N^2)$ on solid folders), while `7zz` streams it once.
+/// With a cutoff of `1`, single-file extraction, `Store` folders, listing, and Quick Preview stay
+/// 100% native, while extracting `>= 2` files from a compressed solid folder delegates to `7zz`.
+const CAB_SOLID_FOLDER_MAX_FILES_NATIVE: usize = 1;
 
 pub(super) fn is_cab_magic(head: &[u8]) -> bool {
     head.starts_with(CAB_MAGIC)
@@ -628,5 +630,43 @@ mod tests {
             err.to_string().contains("Decompression bomb detected"),
             "expected bomb error, got: {err}"
         );
+    }
+
+    #[test]
+    fn solid_folder_budget_allows_single_compressed_and_multi_store_but_delegates_two_compressed() {
+        let mut builder = cab::CabinetBuilder::new();
+        {
+            let store = builder.add_folder(CompressionType::None);
+            store.add_file("s1.txt");
+            store.add_file("s2.txt");
+            store.add_file("s3.txt");
+        }
+        {
+            let mszip = builder.add_folder(CompressionType::MsZip);
+            mszip.add_file("c1.txt");
+            mszip.add_file("c2.txt");
+        }
+        let mut writer = builder.build(Cursor::new(Vec::new())).unwrap();
+        while let Some(mut w) = writer.next_file().unwrap() {
+            w.write_all(b"payload").unwrap();
+        }
+        let cab_bytes = writer.finish().unwrap().into_inner();
+        let cabinet = Cabinet::new(Cursor::new(cab_bytes)).unwrap();
+
+        // Store folder with multiple files always stays native.
+        let store_all: HashSet<&str> = ["s1.txt", "s2.txt", "s3.txt"].into_iter().collect();
+        assert!(!exceeds_solid_folder_budget(&cabinet, &store_all));
+
+        // Single file selected in a compressed solid folder stays native.
+        let one_compressed: HashSet<&str> = ["c1.txt"].into_iter().collect();
+        assert!(!exceeds_solid_folder_budget(&cabinet, &one_compressed));
+
+        // Store files + 1 compressed file still stays native.
+        let store_plus_one: HashSet<&str> = ["s1.txt", "s2.txt", "c1.txt"].into_iter().collect();
+        assert!(!exceeds_solid_folder_budget(&cabinet, &store_plus_one));
+
+        // >= 2 files selected in the same compressed solid folder delegates to 7zz.
+        let two_compressed: HashSet<&str> = ["c1.txt", "c2.txt"].into_iter().collect();
+        assert!(exceeds_solid_folder_budget(&cabinet, &two_compressed));
     }
 }

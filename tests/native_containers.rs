@@ -397,7 +397,78 @@ fn cab_spanned_falls_back_to_sevenzip_engine_path() {
 }
 
 #[test]
-fn cab_large_solid_mszip_folder_falls_back_cleanly() {
+fn cab_single_file_mszip_and_multi_file_store_stay_native_without_sevenzip() {
+    let stop = AtomicBool::new(false);
+    // Point the 7-Zip fallback at a nonexistent binary so any unexpected fallback fails the test.
+    let native_only = Engine::new(PathBuf::from("__mithrilzip_no_7z_binary__"));
+
+    // 1) Multi-file Store folder stays 100% native.
+    let dir_store = tmp();
+    let p_store = dir_store.path().join("store.cab");
+    let big = pattern(120_000);
+    make_cab(
+        &p_store,
+        cab::CompressionType::None,
+        &[
+            ("a.txt", b"hello store".to_vec()),
+            ("sub\\big.bin", big.clone()),
+        ],
+    );
+    let a_store = native_only.open(&p_store, None, &stop).unwrap();
+    assert_eq!(a_store.backend, BackendKind::NativeCab);
+    let out_store = dir_store.path().join("out");
+    fs::create_dir_all(&out_store).unwrap();
+    native_only
+        .extract(&a_store, &out_store, None, None, &stop)
+        .unwrap();
+    assert_eq!(fs::read(out_store.join("a.txt")).unwrap(), b"hello store");
+    assert_eq!(fs::read(out_store.join("sub/big.bin")).unwrap(), big);
+    native_only.test(&a_store, None, &stop).unwrap();
+
+    // 2) Single-file extraction & preview from a compressed MSZIP folder stays 100% native.
+    let dir_mszip = tmp();
+    let p_mszip = dir_mszip.path().join("mszip.cab");
+    make_cab(
+        &p_mszip,
+        cab::CompressionType::MsZip,
+        &[
+            ("only.txt", b"single native".to_vec()),
+            ("sub\\big.bin", big.clone()),
+        ],
+    );
+    let a_mszip = native_only.open(&p_mszip, None, &stop).unwrap();
+    assert_eq!(a_mszip.backend, BackendKind::NativeCab);
+    let big_id = a_mszip
+        .entries
+        .iter()
+        .position(|e| e.path == "sub/big.bin")
+        .unwrap();
+    let pv = native_only
+        .read_entry_bytes(&a_mszip, big_id, None, 64, &stop)
+        .unwrap();
+    assert!(pv.truncated);
+    assert_eq!(pv.data, &big[..64]);
+
+    let out_one = dir_mszip.path().join("out_one");
+    fs::create_dir_all(&out_one).unwrap();
+    native_only
+        .extract(&a_mszip, &out_one, Some(&[big_id]), None, &stop)
+        .unwrap();
+    assert_eq!(fs::read(out_one.join("sub/big.bin")).unwrap(), big);
+
+    // Selecting >= 2 files in the same solid MSZIP folder must delegate to 7zz (failing here
+    // because `native_only` has no 7zz binary).
+    let out_two = dir_mszip.path().join("out_two");
+    fs::create_dir_all(&out_two).unwrap();
+    assert!(
+        native_only
+            .extract(&a_mszip, &out_two, None, None, &stop)
+            .is_err()
+    );
+}
+
+#[test]
+fn cab_solid_mszip_folder_with_multiple_files_falls_back_cleanly() {
     let dir = tmp();
     let p = dir.path().join("many.cab");
     let files: Vec<(String, Vec<u8>)> = (0..12)
@@ -421,7 +492,7 @@ fn cab_large_solid_mszip_folder_falls_back_cleanly() {
     assert_eq!(a.backend, BackendKind::NativeCab);
     assert_eq!(a.entries.iter().filter(|e| !e.directory).count(), 12);
 
-    // Extracting >8 files from one solid MSZIP folder delegates to 7z/7zz seamlessly
+    // Extracting >= 2 files from one solid MSZIP folder delegates to 7z/7zz seamlessly
     // (including nested `sub\` CAB paths on Linux and Windows).
     let out = dir.path().join("out");
     fs::create_dir_all(&out).unwrap();
