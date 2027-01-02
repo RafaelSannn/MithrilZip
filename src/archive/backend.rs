@@ -19,6 +19,7 @@ use zip::read::ZipArchiveMetadata;
 pub enum BackendKind {
     NativeZip,
     NativeTar,
+    NativeSevenZip,
     SevenZip,
 }
 
@@ -59,6 +60,7 @@ pub struct ArchiveListing {
     pub wrapper: Option<String>,
     pub temporary: Option<TempDir>,
     pub zip_meta: Option<Arc<ZipArchiveMetadata>>,
+    pub sevenz_meta: Option<Arc<sevenz_rust2::Archive>>,
 }
 
 pub struct ExtractRequest<'a> {
@@ -253,6 +255,13 @@ pub fn probe_backend(path: &Path) -> BackendKind {
         }
     }
 
+    // Single-volume .7z archives with valid 6-byte signature (`7z\xbc\xaf\x27\x1c`) route to
+    // NativeSevenZip for instant pure-Rust listing and Quick Preview (with transparent fallback
+    // to 7-Zip for encrypted headers/entries, BCJ2, unsupported filters, or solid extraction).
+    if ext == "7z" && magic.starts_with(b"7z\xbc\xaf\x27\x1c") {
+        return BackendKind::NativeSevenZip;
+    }
+
     // Extension-agnostic magic-byte fast-path for renamed ZIP archives: require both a ZIP
     // leading signature and a valid single-disk EOCD to avoid false positives on truncated headers.
     if !has_split_sibling && has_zip_magic && has_zip_eocd(path) {
@@ -342,6 +351,7 @@ impl ArchiveBackend for SevenZipBackend<'_> {
             wrapper,
             temporary: cache,
             zip_meta: None,
+            sevenz_meta: None,
         })
     }
 
@@ -503,10 +513,18 @@ mod tests {
         fs::write(&tar, tar_header).unwrap();
         assert_eq!(probe_backend(&tar), BackendKind::NativeTar);
 
-        // 7z, iso, and mismatched magic route to SevenZip.
+        // Single-volume .7z with valid signature routes to NativeSevenZip; mismatched magic falls back.
         let seven_z = dir.path().join("data.7z");
         fs::write(&seven_z, b"7z\xbc\xaf\x27\x1c").unwrap();
-        assert_eq!(probe_backend(&seven_z), BackendKind::SevenZip);
+        assert_eq!(probe_backend(&seven_z), BackendKind::NativeSevenZip);
+
+        let fake_7z = dir.path().join("corrupt.7z");
+        fs::write(&fake_7z, b"not-a-7z-archive").unwrap();
+        assert_eq!(probe_backend(&fake_7z), BackendKind::SevenZip);
+
+        let vol_7z = dir.path().join("split.7z.001");
+        fs::write(&vol_7z, b"7z\xbc\xaf\x27\x1c").unwrap();
+        assert_eq!(probe_backend(&vol_7z), BackendKind::SevenZip);
 
         let fake_zip = dir.path().join("actually_7z.zip");
         fs::write(&fake_zip, b"7z\xbc\xaf\x27\x1c").unwrap();

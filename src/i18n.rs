@@ -1117,7 +1117,8 @@ impl Lang {
     pub fn engine_backend_name(self, kind: mithrilzip::archive::BackendKind) -> &'static str {
         match kind {
             mithrilzip::archive::BackendKind::NativeZip
-            | mithrilzip::archive::BackendKind::NativeTar => {
+            | mithrilzip::archive::BackendKind::NativeTar
+            | mithrilzip::archive::BackendKind::NativeSevenZip => {
                 self.text("Rust nativo", "Native Rust", "Rust nativo")
             }
             mithrilzip::archive::BackendKind::SevenZip => "7-Zip",

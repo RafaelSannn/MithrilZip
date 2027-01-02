@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use mithrilzip::archive::{BackendKind, Engine};
+use mithrilzip::archive::{BackendKind, Engine, SevenZipExtractMode};
 use std::{
     env,
     fs::{self, File},
@@ -113,6 +113,89 @@ fn generate_corpus(dir: &Path) {
         let zst_enc = tb.into_inner().unwrap();
         zst_enc.finish().unwrap();
     }
+
+    // 4. 7z corpus (generated via 7zz from deterministic source trees):
+    //    - cold_10k.7z: 10,000 files (~2 KiB each), solid LZMA2 (listing benchmark)
+    //    - solid_lzma2.7z: 1,000 files (~64 KiB each, 64 MiB raw), solid LZMA2 (solid extract & preview)
+    //    - nonsolid_lzma2.7z: 500 files (~32 KiB each, ~16 MiB raw), non-solid LZMA2 (preview & multi-block extract)
+    let seven_z = discover_7z();
+    let cold_10k_7z = dir.join("cold_10k.7z");
+    if !cold_10k_7z.is_file() {
+        let src = dir.join("_src_cold_10k");
+        let _ = fs::remove_dir_all(&src);
+        let mut buf = vec![0u8; 2048];
+        for i in 0..10_000usize {
+            let sub = src.join(format!("pkg_{:03}", i / 100));
+            if i % 100 == 0 {
+                fs::create_dir_all(&sub).unwrap();
+            }
+            rng.fill_semi_compressible(&mut buf);
+            fs::write(sub.join(format!("item_{i:05}.txt")), &buf).unwrap();
+        }
+        let status = Command::new(&seven_z)
+            .args(["a", "-t7z", "-m0=lzma2", "-mx=3", "-ms=on", "-y", "--"])
+            .arg(&cold_10k_7z)
+            .arg(".")
+            .current_dir(&src)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("create cold_10k.7z");
+        assert!(status.success(), "7zz failed creating cold_10k.7z");
+        let _ = fs::remove_dir_all(&src);
+    }
+
+    let solid_7z = dir.join("solid_lzma2.7z");
+    if !solid_7z.is_file() {
+        let src = dir.join("_src_solid_7z");
+        let _ = fs::remove_dir_all(&src);
+        let mut buf = vec![0u8; 64 * 1024];
+        for i in 0..1_000usize {
+            let sub = src.join(format!("mod_{:02}", i / 100));
+            if i % 100 == 0 {
+                fs::create_dir_all(&sub).unwrap();
+            }
+            rng.fill_semi_compressible(&mut buf);
+            fs::write(sub.join(format!("file_{i:04}.rs")), &buf).unwrap();
+        }
+        let status = Command::new(&seven_z)
+            .args(["a", "-t7z", "-m0=lzma2", "-mx=5", "-ms=on", "-y", "--"])
+            .arg(&solid_7z)
+            .arg(".")
+            .current_dir(&src)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("create solid_lzma2.7z");
+        assert!(status.success(), "7zz failed creating solid_lzma2.7z");
+        let _ = fs::remove_dir_all(&src);
+    }
+
+    let nonsolid_7z = dir.join("nonsolid_lzma2.7z");
+    if !nonsolid_7z.is_file() {
+        let src = dir.join("_src_nonsolid_7z");
+        let _ = fs::remove_dir_all(&src);
+        let mut buf = vec![0u8; 32 * 1024];
+        for i in 0..500usize {
+            let sub = src.join(format!("mod_{:02}", i / 50));
+            if i % 50 == 0 {
+                fs::create_dir_all(&sub).unwrap();
+            }
+            rng.fill_semi_compressible(&mut buf);
+            fs::write(sub.join(format!("file_{i:04}.rs")), &buf).unwrap();
+        }
+        let status = Command::new(&seven_z)
+            .args(["a", "-t7z", "-m0=lzma2", "-mx=5", "-ms=off", "-y", "--"])
+            .arg(&nonsolid_7z)
+            .arg(".")
+            .current_dir(&src)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .expect("create nonsolid_lzma2.7z");
+        assert!(status.success(), "7zz failed creating nonsolid_lzma2.7z");
+        let _ = fs::remove_dir_all(&src);
+    }
 }
 
 fn discover_7z() -> PathBuf {
@@ -157,7 +240,7 @@ fn main() {
             assert!(
                 matches!(
                     archive.backend,
-                    BackendKind::NativeZip | BackendKind::NativeTar
+                    BackendKind::NativeZip | BackendKind::NativeTar | BackendKind::NativeSevenZip
                 ),
                 "expected native backend, got {:?}",
                 archive.backend
@@ -170,7 +253,10 @@ fn main() {
             fs::create_dir_all(&dest).unwrap();
             let backend = mithrilzip::archive::probe_backend(&path);
             assert!(
-                matches!(backend, BackendKind::NativeZip | BackendKind::NativeTar),
+                matches!(
+                    backend,
+                    BackendKind::NativeZip | BackendKind::NativeTar | BackendKind::NativeSevenZip
+                ),
                 "expected native backend, got {:?}",
                 backend
             );
@@ -181,11 +267,33 @@ fn main() {
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             println!("{ms:.3}");
         }
+        "extract-7z-native" => {
+            let path = PathBuf::from(&args[2]);
+            let dest = PathBuf::from(&args[3]);
+            fs::create_dir_all(&dest).unwrap();
+            let forced_engine =
+                Engine::new(discover_7z()).with_sevenz_extract_mode(SevenZipExtractMode::Native);
+            let t0 = Instant::now();
+            let archive = forced_engine.open(&path, None, &stop).expect("open 7z");
+            assert_eq!(archive.backend, BackendKind::NativeSevenZip);
+            forced_engine
+                .extract(&archive, &dest, None, None, &stop)
+                .expect("extract 7z native");
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            println!("{ms:.3}");
+        }
         "preview-native" => {
             let path = PathBuf::from(&args[2]);
             let count: usize = args[3].parse().unwrap();
             let archive = engine.open(&path, None, &stop).expect("open archive");
-            assert_eq!(archive.backend, BackendKind::NativeZip);
+            assert!(
+                matches!(
+                    archive.backend,
+                    BackendKind::NativeZip | BackendKind::NativeSevenZip
+                ),
+                "expected NativeZip or NativeSevenZip, got {:?}",
+                archive.backend
+            );
             let files: Vec<usize> = archive
                 .entries
                 .iter()

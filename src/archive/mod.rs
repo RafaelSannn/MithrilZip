@@ -3,6 +3,8 @@ mod backend;
 mod exec;
 mod listing;
 #[forbid(unsafe_code)]
+mod native_7z;
+#[forbid(unsafe_code)]
 mod native_tar;
 #[forbid(unsafe_code)]
 mod native_zip;
@@ -19,11 +21,13 @@ pub use self::exec::{
     extract_7z_error_summary, move_new, propagate_zone_identifier, read_zone_identifier,
 };
 pub use self::listing::valid_name;
+pub use self::native_7z::SevenZipExtractMode;
 pub use self::preview::PreviewBytes;
 
 use self::backend::SevenZipBackend;
 use self::exec::{classify_7z_error, replace, validate_password, zip_password};
 use self::listing::{arg, disk_key, flag, index, inputs, safe_path, verify, write_list};
+use self::native_7z::NativeSevenZipBackend;
 use self::native_tar::NativeTarBackend;
 use self::native_zip::NativeZipBackend;
 use crate::performance::Controller;
@@ -141,6 +145,7 @@ pub struct Engine {
     extract_threads: Option<usize>,
     extract_progress: Option<Arc<AtomicU8>>,
     performance: Option<Controller>,
+    sevenz_extract_mode: SevenZipExtractMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -402,6 +407,12 @@ impl Entry {
 }
 
 #[derive(Debug)]
+pub(super) enum NativeMeta {
+    Zip(Arc<zip::read::ZipArchiveMetadata>),
+    SevenZip(Arc<sevenz_rust2::Archive>),
+}
+
+#[derive(Debug)]
 pub struct Archive {
     pub path: PathBuf,
     pub redirected_from: Option<PathBuf>,
@@ -421,7 +432,23 @@ pub struct Archive {
     stamp: SystemTime,
     headers: bool,
     _temporary: Option<TempDir>,
-    pub(super) zip_meta: Option<Arc<zip::read::ZipArchiveMetadata>>,
+    pub(super) native_meta: Option<Arc<NativeMeta>>,
+}
+
+impl Archive {
+    pub(super) fn zip_meta(&self) -> Option<&Arc<zip::read::ZipArchiveMetadata>> {
+        match self.native_meta.as_deref() {
+            Some(NativeMeta::Zip(meta)) => Some(meta),
+            _ => None,
+        }
+    }
+
+    pub(super) fn sevenz_meta(&self) -> Option<&Arc<sevenz_rust2::Archive>> {
+        match self.native_meta.as_deref() {
+            Some(NativeMeta::SevenZip(meta)) => Some(meta),
+            _ => None,
+        }
+    }
 }
 
 impl Archive {
@@ -716,7 +743,13 @@ impl Engine {
             extract_threads: None,
             extract_progress: None,
             performance: None,
+            sevenz_extract_mode: SevenZipExtractMode::Auto,
         }
+    }
+
+    pub fn with_sevenz_extract_mode(mut self, mode: SevenZipExtractMode) -> Self {
+        self.sevenz_extract_mode = mode;
+        self
     }
 
     pub fn with_extract_threads(mut self, threads: usize) -> Self {
@@ -845,7 +878,11 @@ impl Engine {
             stamp,
             headers: listing.headers,
             _temporary: listing.temporary,
-            zip_meta: listing.zip_meta,
+            native_meta: listing
+                .zip_meta
+                .map(NativeMeta::Zip)
+                .or_else(|| listing.sevenz_meta.map(NativeMeta::SevenZip))
+                .map(Arc::new),
         };
         archive.check()?;
         Ok(archive)
@@ -865,6 +902,9 @@ impl Engine {
             }
             BackendKind::NativeTar => {
                 NativeTarBackend::new().list(path, password, progress, cancel)
+            }
+            BackendKind::NativeSevenZip => {
+                NativeSevenZipBackend::new().list(path, password, progress, cancel)
             }
             BackendKind::SevenZip => {
                 SevenZipBackend::new(self).list(path, password, progress, cancel)
@@ -965,6 +1005,10 @@ impl Engine {
         let primary = match archive.backend {
             BackendKind::NativeZip => NativeZipBackend::new().extract(&req, progress, cancel),
             BackendKind::NativeTar => NativeTarBackend::new().extract(&req, progress, cancel),
+            BackendKind::NativeSevenZip => {
+                NativeSevenZipBackend::with_extract_mode(self.sevenz_extract_mode)
+                    .extract(&req, progress, cancel)
+            }
             BackendKind::SevenZip => SevenZipBackend::new(self).extract(&req, progress, cancel),
         };
         match primary {
@@ -1054,6 +1098,10 @@ impl Engine {
             }
             BackendKind::NativeTar => {
                 NativeTarBackend::new().test_integrity(archive, password, progress, cancel)
+            }
+            BackendKind::NativeSevenZip => {
+                NativeSevenZipBackend::with_extract_mode(self.sevenz_extract_mode)
+                    .test_integrity(archive, password, progress, cancel)
             }
             BackendKind::SevenZip => {
                 SevenZipBackend::new(self).test_integrity(archive, password, progress, cancel)
@@ -2039,7 +2087,7 @@ mod tests {
                 stamp: SystemTime::UNIX_EPOCH,
                 headers: false,
                 _temporary: None,
-                zip_meta: None,
+                native_meta: None,
             }
         };
 

@@ -594,6 +594,7 @@ fn list_plain_tar(
         wrapper: None,
         temporary: None,
         zip_meta: None,
+        sevenz_meta: None,
     })
 }
 
@@ -646,6 +647,7 @@ fn list_tar_stream<R: Read>(
         wrapper: wrapper.map(str::to_owned),
         temporary: None,
         zip_meta: None,
+        sevenz_meta: None,
     })
 }
 
@@ -723,6 +725,7 @@ fn list_standalone(
         wrapper: None,
         temporary: None,
         zip_meta: None,
+        sevenz_meta: None,
     })
 }
 

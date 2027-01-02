@@ -31,6 +31,7 @@ lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "x
 bzip2 = "0.6"
 lz4_flex = { version = "1.0", default-features = false, features = ["frame"] }
 brotli = { version = "9.1", default-features = false, features = ["std"] }
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["bzip2", "deflate", "zstd", "brotli"] }
 
 [build-dependencies]
 embed-resource = "3"

@@ -407,6 +407,7 @@ impl ArchiveBackend for NativeZipBackend {
             wrapper: None,
             temporary: None,
             zip_meta: Some(zip_meta),
+            sevenz_meta: None,
         })
     }
 
@@ -1180,7 +1181,7 @@ fn apply_safe_unix_permissions(path: &Path, unix_mode: Option<u32>) {
 fn apply_safe_unix_permissions(_path: &Path, _unix_mode: Option<u32>) {}
 
 fn load_zip_metadata(archive: &Archive) -> BackendResult<Arc<ZipArchiveMetadata>> {
-    if let Some(meta) = &archive.zip_meta {
+    if let Some(meta) = archive.zip_meta() {
         return Ok(Arc::clone(meta));
     }
     let file = File::open(&archive.payload)?;
@@ -1370,7 +1371,10 @@ mod tests {
             stamp: meta.modified().unwrap(),
             headers: listing.headers,
             _temporary: listing.temporary,
-            zip_meta: listing.zip_meta,
+            native_meta: listing
+                .zip_meta
+                .map(super::super::NativeMeta::Zip)
+                .map(Arc::new),
         }
     }
 

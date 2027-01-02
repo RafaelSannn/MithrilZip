@@ -8,6 +8,7 @@ use super::{
         configure_child_process, extract_7z_error_summary, is_password_error, validate_password,
     },
     listing::stream,
+    native_7z::NativeSevenZipBackend,
     native_tar::NativeTarBackend,
     native_zip::NativeZipBackend,
 };
@@ -71,6 +72,8 @@ impl Engine {
                 BackendKind::NativeZip => NativeZipBackend::new()
                     .preview_entry(archive, entry, password, max_bytes, cancel),
                 BackendKind::NativeTar => NativeTarBackend::new()
+                    .preview_entry(archive, entry, password, max_bytes, cancel),
+                BackendKind::NativeSevenZip => NativeSevenZipBackend::new()
                     .preview_entry(archive, entry, password, max_bytes, cancel),
                 BackendKind::SevenZip => SevenZipBackend::new(self)
                     .preview_entry(archive, entry, password, max_bytes, cancel),

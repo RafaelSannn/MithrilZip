@@ -131,6 +131,12 @@ def run_extract_native(arc, tag):
         return run_internal_ms([bench_bin, "extract-native", arc, d])
     return measure_ms(_run)
 
+def run_extract_7z_native(arc, tag):
+    def _run():
+        d = fresh_dir(f"out_7znative_{tag}")
+        return run_internal_ms([bench_bin, "extract-7z-native", arc, d])
+    return measure_ms(_run)
+
 def run_extract_7z_zip(arc, tag):
     def _run():
         d = fresh_dir(f"out_7z_{tag}")
@@ -170,6 +176,9 @@ cold_10k = os.path.join(bench_dir, "cold_10k.zip")
 small_5k = os.path.join(bench_dir, "small_5k.zip")
 large_zip = os.path.join(bench_dir, "large_250mb.zip")
 large_tzst = os.path.join(bench_dir, "large_250mb.tar.zst")
+cold_10k_7z = os.path.join(bench_dir, "cold_10k.7z")
+solid_7z = os.path.join(bench_dir, "solid_lzma2.7z")
+nonsolid_7z = os.path.join(bench_dir, "nonsolid_lzma2.7z")
 
 s1_native = measure_ms(lambda: run_internal_ms([bench_bin, "list-native", cold_10k]))
 s1_7z = measure_ms(lambda: run_timed_cmd([seven_z, "l", "-slt", "--", cold_10k]))
@@ -188,6 +197,21 @@ s3b_ark = run_extract_ark(large_tzst, "large_tzst")
 
 s4_native = measure_ms(lambda: run_internal_ms([bench_bin, "preview-native", small_5k, "50"]))
 s4_7z = measure_ms(lambda: run_internal_ms([bench_bin, "preview-7z", small_5k, "50"]))
+
+s5_native = measure_ms(lambda: run_internal_ms([bench_bin, "list-native", cold_10k_7z]))
+s5_7z = measure_ms(lambda: run_timed_cmd([seven_z, "l", "-slt", "--", cold_10k_7z]))
+
+s6a_native = measure_ms(lambda: run_internal_ms([bench_bin, "preview-native", nonsolid_7z, "25"]))
+s6a_7z = measure_ms(lambda: run_internal_ms([bench_bin, "preview-7z", nonsolid_7z, "25"]))
+
+s6b_native = measure_ms(lambda: run_internal_ms([bench_bin, "preview-native", solid_7z, "5"]))
+s6b_7z = measure_ms(lambda: run_internal_ms([bench_bin, "preview-7z", solid_7z, "5"]))
+
+s7a_native = run_extract_7z_native(solid_7z, "solid_7z")
+s7a_7z = run_extract_7z_zip(solid_7z, "solid_7z")
+
+s7b_native = run_extract_7z_native(nonsolid_7z, "nonsolid_7z")
+s7b_7z = run_extract_7z_zip(nonsolid_7z, "nonsolid_7z")
 
 rust_ver = cmd_out(["rustc", "+stable", "--version"]) if "+stable" in cargo_cmd else cmd_out(["rustc", "--version"])
 seven_lines = [l.strip() for l in cmd_out([seven_z, "i"]).splitlines() if l.strip()]
@@ -225,4 +249,9 @@ print(f"| **2. Small-file extract** (5,000 files, ~100 MiB `.zip`, {os.path.gets
 print(f"| **3A. Large extract `.zip`** (16 files, 256 MiB raw, {os.path.getsize(large_zip)/1048576:.1f} MiB packed) | {fmt(s3a_native)} | {fmt(s3a_7z)} | {fmt(s3a_ark)} | {speedup(s3a_7z, s3a_native)} | {speedup(s3a_ark, s3a_native)} |")
 print(f"| **3B. Large extract `.tar.zst`** (16 files, 256 MiB raw, {os.path.getsize(large_tzst)/1048576:.1f} MiB packed) | {fmt(s3b_native)} | {fmt(s3b_7z)} | {fmt(s3b_ark)} | {speedup(s3b_7z, s3b_native)} | {speedup(s3b_ark, s3b_native)} |")
 print(f"| **4. Quick Preview** (50 reads inside 5,000-entry `.zip`) | {fmt(s4_native)} | {fmt(s4_7z)} | N/A | {speedup(s4_7z, s4_native)} | N/A |")
+print(f"| **5. Cold listing `.7z`** (10,000 files, solid LZMA2, {os.path.getsize(cold_10k_7z)/1048576:.1f} MiB) | {fmt(s5_native)} | {fmt(s5_7z)} | N/A | {speedup(s5_7z, s5_native)} | N/A |")
+print(f"| **6A. Quick Preview `.7z` (non-solid)** (25 reads, 500-entry LZMA2, {os.path.getsize(nonsolid_7z)/1048576:.1f} MiB) | {fmt(s6a_native)} | {fmt(s6a_7z)} | N/A | {speedup(s6a_7z, s6a_native)} | N/A |")
+print(f"| **6B. Quick Preview `.7z` (solid)** (5 reads, 1,000-entry solid LZMA2, {os.path.getsize(solid_7z)/1048576:.1f} MiB) | {fmt(s6b_native)} | {fmt(s6b_7z)} | N/A | {speedup(s6b_7z, s6b_native)} | N/A |")
+print(f"| **7A. Solid extract `.7z`** (1,000 files, 64 MiB raw solid LZMA2, {os.path.getsize(solid_7z)/1048576:.1f} MiB packed) | {fmt(s7a_native)} | {fmt(s7a_7z)} | N/A | {speedup(s7a_7z, s7a_native)} | N/A |")
+print(f"| **7B. Non-solid extract `.7z`** (500 files, 16 MiB raw LZMA2, {os.path.getsize(nonsolid_7z)/1048576:.1f} MiB packed) | {fmt(s7b_native)} | {fmt(s7b_7z)} | N/A | {speedup(s7b_7z, s7b_native)} | N/A |")
 PY

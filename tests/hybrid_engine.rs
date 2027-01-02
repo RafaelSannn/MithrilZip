@@ -1323,3 +1323,331 @@ fn adversarial_path_link_reserved_names_and_ads_hardening() {
         );
     }
 }
+
+#[test]
+fn native_sevenz_listing_preview_extract_and_fallbacks() {
+    let Ok(engine) = Engine::discover() else {
+        return;
+    };
+    let work = temporary(None).unwrap();
+    let stop = AtomicBool::new(false);
+
+    // Build a deterministic source tree with nested dirs, binary/text files, and an empty file.
+    let src = work.path().join("src_7z");
+    fs::create_dir_all(src.join("docs/sub")).unwrap();
+    let alpha_data = b"alpha payload line 1\nalpha payload line 2\n".repeat(64);
+    let beta_data: Vec<u8> = (0u8..=255).cycle().take(32 * 1024).collect();
+    fs::write(src.join("alpha.txt"), &alpha_data).unwrap();
+    fs::write(src.join("docs/sub/beta.bin"), &beta_data).unwrap();
+    fs::write(src.join("empty.txt"), b"").unwrap();
+
+    let sevenz_fmt = FORMATS.iter().find(|f| f.kind == "7z").copied().unwrap();
+
+    // 1. Non-solid .7z: native listing, native preview (full + truncated + empty), native extract & test.
+    let nonsolid = work.path().join("nonsolid.7z");
+    engine
+        .create_with_settings(
+            &nonsolid,
+            &[
+                src.join("alpha.txt"),
+                src.join("docs"),
+                src.join("empty.txt"),
+            ],
+            CreateOptions {
+                format: sevenz_fmt,
+                level: 5,
+                password: None,
+                headers: false,
+            },
+            CreateSettings {
+                verify: false,
+                solid: Some(false),
+                volume_bytes: None,
+            },
+            &stop,
+        )
+        .unwrap();
+
+    assert_eq!(
+        mithrilzip::archive::probe_backend(&nonsolid),
+        BackendKind::NativeSevenZip
+    );
+    let ns_arc = engine.open(&nonsolid, None, &stop).unwrap();
+    assert_eq!(ns_arc.backend, BackendKind::NativeSevenZip);
+    assert_eq!(ns_arc.format, "7z");
+    assert!(!ns_arc.encrypted);
+    assert_eq!(ns_arc.file_count, 3);
+
+    let alpha_id = ns_arc
+        .entries
+        .iter()
+        .position(|e| e.path == "alpha.txt")
+        .unwrap();
+    let empty_id = ns_arc
+        .entries
+        .iter()
+        .position(|e| e.path == "empty.txt")
+        .unwrap();
+
+    let full_prev = engine
+        .read_entry_bytes(&ns_arc, alpha_id, None, 1024 * 1024, &stop)
+        .unwrap();
+    assert!(!full_prev.truncated);
+    assert_eq!(full_prev.data, alpha_data);
+
+    let trunc_prev = engine
+        .read_entry_bytes(&ns_arc, alpha_id, None, 16, &stop)
+        .unwrap();
+    assert!(trunc_prev.truncated);
+    assert_eq!(trunc_prev.data, &alpha_data[..16]);
+
+    let empty_prev = engine
+        .read_entry_bytes(&ns_arc, empty_id, None, 64, &stop)
+        .unwrap();
+    assert!(!empty_prev.truncated);
+    assert!(empty_prev.data.is_empty());
+
+    // Non-solid extraction & integrity test run natively in Auto mode.
+    let ns_out = work.path().join("out_nonsolid");
+    fs::create_dir_all(&ns_out).unwrap();
+    engine.extract(&ns_arc, &ns_out, None, None, &stop).unwrap();
+    assert_eq!(fs::read(ns_out.join("alpha.txt")).unwrap(), alpha_data);
+    assert_eq!(
+        fs::read(ns_out.join("docs/sub/beta.bin")).unwrap(),
+        beta_data
+    );
+    assert_eq!(fs::read(ns_out.join("empty.txt")).unwrap(), b"");
+    engine.test(&ns_arc, None, &stop).unwrap();
+
+    // 2. Solid .7z: native listing & shallow preview; Auto mode delegates extraction cleanly to 7zz,
+    //    while SevenZipExtractMode::Native extracts natively with identical byte-for-byte output.
+    let solid = work.path().join("solid.7z");
+    engine
+        .create_with_settings(
+            &solid,
+            &[
+                src.join("alpha.txt"),
+                src.join("docs"),
+                src.join("empty.txt"),
+            ],
+            CreateOptions {
+                format: sevenz_fmt,
+                level: 5,
+                password: None,
+                headers: false,
+            },
+            CreateSettings {
+                verify: false,
+                solid: Some(true),
+                volume_bytes: None,
+            },
+            &stop,
+        )
+        .unwrap();
+
+    let solid_arc = engine.open(&solid, None, &stop).unwrap();
+    assert_eq!(solid_arc.backend, BackendKind::NativeSevenZip);
+    let beta_id = solid_arc
+        .entries
+        .iter()
+        .position(|e| e.path == "docs/sub/beta.bin")
+        .unwrap();
+    let solid_prev = engine
+        .read_entry_bytes(&solid_arc, beta_id, None, 128, &stop)
+        .unwrap();
+    assert!(solid_prev.truncated);
+    assert_eq!(solid_prev.data, &beta_data[..128]);
+
+    let solid_auto_out = work.path().join("out_solid_auto");
+    fs::create_dir_all(&solid_auto_out).unwrap();
+    engine
+        .extract(&solid_arc, &solid_auto_out, None, None, &stop)
+        .unwrap();
+    assert_eq!(
+        fs::read(solid_auto_out.join("docs/sub/beta.bin")).unwrap(),
+        beta_data
+    );
+
+    let native_engine = engine
+        .clone()
+        .with_sevenz_extract_mode(mithrilzip::archive::SevenZipExtractMode::Native);
+    let solid_native_out = work.path().join("out_solid_native");
+    fs::create_dir_all(&solid_native_out).unwrap();
+    native_engine
+        .extract(&solid_arc, &solid_native_out, Some(&[beta_id]), None, &stop)
+        .unwrap();
+    assert_eq!(
+        fs::read(solid_native_out.join("docs/sub/beta.bin")).unwrap(),
+        beta_data
+    );
+    native_engine.test(&solid_arc, None, &stop).unwrap();
+
+    // 3. Encrypted .7z (unencrypted headers): listing is native with encrypted=true;
+    //    preview/extract/test cleanly fall back to 7zz with the password.
+    let enc_data = work.path().join("enc_data.7z");
+    engine
+        .create(
+            &enc_data,
+            &[src.join("alpha.txt")],
+            CreateOptions {
+                format: sevenz_fmt,
+                level: 3,
+                password: Some("secret-7z"),
+                headers: false,
+            },
+            &stop,
+        )
+        .unwrap();
+    let enc_arc = engine.open(&enc_data, None, &stop).unwrap();
+    assert_eq!(enc_arc.backend, BackendKind::NativeSevenZip);
+    assert!(enc_arc.encrypted);
+    let enc_id = enc_arc
+        .entries
+        .iter()
+        .position(|e| e.path == "alpha.txt")
+        .unwrap();
+    assert!(enc_arc.entries[enc_id].encrypted);
+    assert!(
+        engine
+            .read_entry_bytes(&enc_arc, enc_id, None, 64, &stop)
+            .unwrap_err()
+            .needs_password
+    );
+    let enc_prev = engine
+        .read_entry_bytes(&enc_arc, enc_id, Some("secret-7z"), 32, &stop)
+        .unwrap();
+    assert_eq!(enc_prev.data, &alpha_data[..32]);
+    let enc_out = work.path().join("out_enc_data");
+    fs::create_dir_all(&enc_out).unwrap();
+    engine
+        .extract(&enc_arc, &enc_out, None, Some("secret-7z"), &stop)
+        .unwrap();
+    assert_eq!(fs::read(enc_out.join("alpha.txt")).unwrap(), alpha_data);
+
+    // 4. Encrypted headers .7z (-mhe=on): native open falls back transparently to 7zz.
+    let enc_hdr = work.path().join("enc_headers.7z");
+    engine
+        .create(
+            &enc_hdr,
+            &[src.join("alpha.txt")],
+            CreateOptions {
+                format: sevenz_fmt,
+                level: 3,
+                password: Some("header-secret"),
+                headers: true,
+            },
+            &stop,
+        )
+        .unwrap();
+    assert!(
+        engine
+            .open(&enc_hdr, None, &stop)
+            .unwrap_err()
+            .needs_password
+    );
+    let enc_hdr_arc = engine.open(&enc_hdr, Some("header-secret"), &stop).unwrap();
+    assert_eq!(enc_hdr_arc.backend, BackendKind::SevenZip);
+    assert!(enc_hdr_arc.encrypted);
+
+    // 5. Truncated .7z is rejected cleanly (never silent success).
+    let raw_7z = fs::read(&nonsolid).unwrap();
+    let trunc_7z = work.path().join("truncated.7z");
+    fs::write(&trunc_7z, &raw_7z[..raw_7z.len() / 2]).unwrap();
+    assert!(engine.open(&trunc_7z, None, &stop).is_err());
+
+    // 6. Cancellation before preview/extract returns canceled=true.
+    let canceled = AtomicBool::new(true);
+    assert!(
+        engine
+            .read_entry_bytes(&ns_arc, alpha_id, None, 64, &canceled)
+            .unwrap_err()
+            .canceled
+    );
+    let cancel_out = work.path().join("out_cancel");
+    fs::create_dir_all(&cancel_out).unwrap();
+    assert!(
+        native_engine
+            .extract(&ns_arc, &cancel_out, None, None, &canceled)
+            .unwrap_err()
+            .canceled
+    );
+
+    // 7. BCJ2-filtered .7z lists natively and falls back cleanly to 7zz for preview/extract.
+    let seven_z_bin = std::env::var_os("MITHRILZIP_7ZIP")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|h| PathBuf::from(h).join(".local/lib/mithrilzip/engine/7zz"))
+                .filter(|p| p.is_file())
+        })
+        .unwrap_or_else(|| PathBuf::from("7z"));
+    let bcj2_7z = work.path().join("bcj2.7z");
+    if std::process::Command::new(&seven_z_bin)
+        .args([
+            "a", "-t7z", "-m0=BCJ2", "-m1=LZMA", "-m2=LZMA", "-m3=LZMA", "-mb0:1", "-mb0s1:2",
+            "-mb0s2:3", "-y", "--",
+        ])
+        .arg(&bcj2_7z)
+        .arg(src.join("docs/sub/beta.bin"))
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let bcj2_arc = engine.open(&bcj2_7z, None, &stop).unwrap();
+        assert_eq!(bcj2_arc.backend, BackendKind::NativeSevenZip);
+        let id = bcj2_arc
+            .entries
+            .iter()
+            .position(|e| e.path == "beta.bin")
+            .unwrap();
+        let prev = engine
+            .read_entry_bytes(&bcj2_arc, id, None, 64, &stop)
+            .unwrap();
+        assert_eq!(prev.data, &beta_data[..64]);
+        let bcj2_out = work.path().join("out_bcj2");
+        fs::create_dir_all(&bcj2_out).unwrap();
+        native_engine
+            .extract(&bcj2_arc, &bcj2_out, None, None, &stop)
+            .unwrap();
+        assert_eq!(fs::read(bcj2_out.join("beta.bin")).unwrap(), beta_data);
+    }
+
+    // 8. Symlink stored inside .7z (-snl) is flagged special and blocked from preview & extract.
+    #[cfg(unix)]
+    {
+        let sym_src = work.path().join("sym_src");
+        fs::create_dir_all(&sym_src).unwrap();
+        std::os::unix::fs::symlink("/etc/passwd", sym_src.join("escape_link")).unwrap();
+        fs::write(sym_src.join("safe.txt"), b"ok").unwrap();
+        let sym_7z = work.path().join("symlink.7z");
+        if std::process::Command::new(&seven_z_bin)
+            .args(["a", "-t7z", "-snl", "-y", "--"])
+            .arg(&sym_7z)
+            .arg(".")
+            .current_dir(&sym_src)
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            let sym_arc = engine.open(&sym_7z, None, &stop).unwrap();
+            assert_eq!(sym_arc.backend, BackendKind::NativeSevenZip);
+            let sym_id = sym_arc
+                .entries
+                .iter()
+                .position(|e| e.path == "escape_link")
+                .unwrap();
+            assert!(sym_arc.entries[sym_id].is_special());
+            assert!(
+                engine
+                    .read_entry_bytes(&sym_arc, sym_id, None, 64, &stop)
+                    .is_err()
+            );
+            let sym_out = work.path().join("out_sym");
+            fs::create_dir_all(&sym_out).unwrap();
+            assert!(
+                native_engine
+                    .extract(&sym_arc, &sym_out, None, None, &stop)
+                    .is_err()
+            );
+        }
+    }
+}
