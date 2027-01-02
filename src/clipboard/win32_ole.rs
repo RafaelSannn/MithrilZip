@@ -6,6 +6,7 @@ use super::stream::{
 use crate::{i18n::Lang, paste_progress::ProgressPhase, platform, theme::Theme};
 use mithrilzip::archive::{self, Archive, Engine, Error, Result};
 use std::{
+    marker::PhantomData,
     mem::{ManuallyDrop, size_of},
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
@@ -24,15 +25,15 @@ use windows::{
         Foundation::{
             COLORREF, DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP,
             DRAGDROP_S_USEDEFAULTCURSORS, DV_E_DVASPECT, DV_E_FORMATETC, DV_E_LINDEX, DV_E_TYMED,
-            E_NOTIMPL, E_POINTER, ERROR_CANCELLED, GlobalFree, HANDLE, HGLOBAL, HWND,
-            OLE_E_ADVISENOTSUPPORTED, POINT, RECT, S_OK, SIZE, STG_E_READFAULT,
+            E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, ERROR_CANCELLED, GlobalFree, HANDLE,
+            HGLOBAL, HWND, OLE_E_ADVISENOTSUPPORTED, POINT, RECT, S_OK, SIZE, STG_E_READFAULT,
         },
         Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
-            DIB_RGB_COLORS, DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER,
-            DeleteDC, DeleteObject, DrawTextW, FONT_CHARSET, FONT_CLIP_PRECISION,
-            FONT_OUTPUT_PRECISION, FONT_QUALITY, HBITMAP, HFONT, SelectObject, SetBkMode,
-            SetTextColor, TRANSPARENT,
+            DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_LEFT, DT_SINGLELINE, DT_VCENTER, DeleteDC,
+            DeleteObject, DrawTextW, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION,
+            FONT_QUALITY, GdiFlush, HBITMAP, HFONT, SelectObject, SetBkMode, SetTextColor,
+            TRANSPARENT,
         },
         Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL},
         System::{
@@ -95,6 +96,11 @@ impl Selection {
                     })
                     .enumerate()
                 {
+                    if unit == 0 {
+                        return Err(Error::new(format!(
+                            "Path contains an interior NUL character: {relative}"
+                        )));
+                    }
                     *name.get_mut(i).filter(|_| i < 259).ok_or_else(|| {
                         Error::new(format!(
                             "Path is too long for Explorer clipboard: {relative}"
@@ -180,9 +186,19 @@ fn format_etc(cf_format: u16, lindex: i32, tymed: i32) -> FORMATETC {
     }
 }
 
-struct SyncHandle(windows_sys::Win32::Foundation::HANDLE);
-unsafe impl Send for SyncHandle {}
-unsafe impl Sync for SyncHandle {}
+struct OwnedEventHandle(windows_sys::Win32::Foundation::HANDLE);
+unsafe impl Send for OwnedEventHandle {}
+unsafe impl Sync for OwnedEventHandle {}
+
+impl Drop for OwnedEventHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
 
 struct MarshaledObject(*mut core::ffi::c_void);
 unsafe impl Send for MarshaledObject {}
@@ -207,6 +223,9 @@ impl MarshaledObject {
         // Win32 always releases `raw` inside CoGetInterfaceAndReleaseStream.
         let hr = unsafe { CoGetInterfaceAndReleaseStream(raw, &IDataObject::IID, &mut out) };
         hr.ok()?;
+        if out.is_null() {
+            return Err(E_POINTER.into());
+        }
         Ok(unsafe { IDataObject::from_raw(out) })
     }
 }
@@ -214,7 +233,14 @@ impl MarshaledObject {
 impl Drop for MarshaledObject {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            #[link(name = "ole32")]
+            unsafe extern "system" {
+                fn CoReleaseMarshalData(pstm: *mut core::ffi::c_void) -> HRESULT;
+            }
             let raw = std::mem::replace(&mut self.0, ptr::null_mut());
+            unsafe {
+                let _ = CoReleaseMarshalData(raw);
+            }
             drop(unsafe { IStream::from_raw(raw) });
         }
     }
@@ -238,7 +264,8 @@ impl OleWorkerState {
         if let Some(slot) = self.current.take() {
             slot.canceled.store(true, Ordering::Release);
             unsafe {
-                if windows_sys::Win32::System::Ole::OleIsCurrentClipboard(slot.object.as_raw()) == 0
+                if windows_sys::Win32::System::Ole::OleIsCurrentClipboard(slot.object.as_raw())
+                    == S_OK.0
                 {
                     let _ = OleSetClipboard(None::<&IDataObject>);
                 }
@@ -251,7 +278,7 @@ type OleJob = Box<dyn FnOnce(&mut OleWorkerState) + Send>;
 
 struct OleApartment {
     tx: mpsc::Sender<OleJob>,
-    wake: SyncHandle,
+    wake: Arc<OwnedEventHandle>,
 }
 
 impl OleApartment {
@@ -263,7 +290,7 @@ impl OleApartment {
 
     fn spawn() -> Result<Self> {
         let (tx, rx) = mpsc::channel::<OleJob>();
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<SyncHandle>>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<Arc<OwnedEventHandle>>>(1);
         thread::Builder::new()
             .name("mithrilzip-ole".into())
             .spawn(move || {
@@ -288,10 +315,8 @@ impl OleApartment {
                     )));
                     return;
                 }
-                if ready_tx.send(Ok(SyncHandle(wake_raw))).is_err() {
-                    unsafe {
-                        let _ = windows_sys::Win32::Foundation::CloseHandle(wake_raw);
-                    }
+                let wake = Arc::new(OwnedEventHandle(wake_raw));
+                if ready_tx.send(Ok(Arc::clone(&wake))).is_err() {
                     return;
                 }
 
@@ -322,10 +347,11 @@ impl OleApartment {
                         continue;
                     }
                     let timeout_ms = if has_active_transfers() { 50 } else { INFINITE };
+                    let wake_handle = wake.0;
                     unsafe {
                         MsgWaitForMultipleObjectsEx(
                             1,
-                            &wake_raw,
+                            &wake_handle,
                             timeout_ms,
                             QS_ALLINPUT,
                             MWMO_INPUTAVAILABLE | MWMO_ALERTABLE,
@@ -333,9 +359,6 @@ impl OleApartment {
                     }
                 }
                 state.clear_current();
-                unsafe {
-                    let _ = windows_sys::Win32::Foundation::CloseHandle(wake_raw);
-                }
             })
             .map_err(|err| Error::new(err.to_string()))?;
 
@@ -582,12 +605,12 @@ pub(crate) fn drag_local(
     Ok(hr == DRAGDROP_S_DROP && moved)
 }
 
-pub(super) struct OleScope;
+pub(super) struct OleScope(PhantomData<*const ()>);
 
 impl OleScope {
     pub(super) fn enter() -> Result<Self> {
         unsafe { OleInitialize(None) }.map_err(|err| Error::new(err.to_string()))?;
-        Ok(Self)
+        Ok(Self(PhantomData))
     }
 }
 
@@ -676,12 +699,14 @@ impl ExtraFormats {
     ) -> windows::core::Result<()> {
         let mut stored_format = *format;
         stored_format.ptd = ptr::null_mut();
+        // Acquire the lock before taking ownership of `medium` so that on error
+        // (e.g., poisoned mutex) the caller retains ownership per COM SetData rules.
+        let mut items = self.items.lock().map_err(|_| E_POINTER)?;
         let owned = if release {
             unsafe { ptr::read(medium) }
         } else {
             clone_medium(medium)?
         };
-        let mut items = self.items.lock().map_err(|_| E_POINTER)?;
         if let Some(pos) = items.iter().position(|StoredFormat(existing, _)| {
             existing.cfFormat == stored_format.cfFormat
                 && existing.dwAspect == stored_format.dwAspect
@@ -713,10 +738,9 @@ impl ExtraFormats {
 
 impl Drop for ExtraFormats {
     fn drop(&mut self) {
-        if let Ok(mut items) = self.items.lock() {
-            for StoredFormat(_, mut medium) in items.drain(..) {
-                unsafe { ReleaseStgMedium(&mut medium) };
-            }
+        let items = self.items.get_mut().unwrap_or_else(|e| e.into_inner());
+        for StoredFormat(_, mut medium) in items.drain(..) {
+            unsafe { ReleaseStgMedium(&mut medium) };
         }
     }
 }
@@ -772,6 +796,8 @@ fn clone_hglobal(src: HGLOBAL) -> windows::core::Result<HGLOBAL> {
     }
     if size > 0 {
         unsafe { ptr::copy_nonoverlapping(src_ptr.cast::<u8>(), dst_ptr.cast::<u8>(), size) };
+    } else {
+        unsafe { dst_ptr.cast::<u8>().write(0) };
     }
     unsafe {
         let _ = GlobalUnlock(dst);
@@ -869,11 +895,15 @@ impl VirtualFiles {
 
     fn descriptors(&self) -> windows::core::Result<STGMEDIUM> {
         let count = self.selection.entries.len();
-        let size = size_of::<u32>() + count * size_of::<FILEDESCRIPTORW>();
+        let count_u32 = u32::try_from(count).map_err(|_| E_OUTOFMEMORY)?;
+        let size = count
+            .checked_mul(size_of::<FILEDESCRIPTORW>())
+            .and_then(|bytes| bytes.checked_add(size_of::<u32>()))
+            .ok_or(E_OUTOFMEMORY)?;
         global_medium(size, |buffer| {
             // FILEGROUPDESCRIPTORW is a count followed by packed FILEDESCRIPTORW records.
             unsafe {
-                buffer.cast::<u32>().write_unaligned(count as u32);
+                buffer.cast::<u32>().write_unaligned(count_u32);
                 let array = buffer.add(size_of::<u32>()).cast::<FILEDESCRIPTORW>();
                 for (i, (_, descriptor)) in self.selection.entries.iter().enumerate() {
                     array.add(i).write_unaligned(*descriptor);
@@ -883,7 +913,7 @@ impl VirtualFiles {
     }
 
     fn contents(&self, index: usize) -> windows::core::Result<IStream> {
-        let (relative, descriptor) = &self.selection.entries[index];
+        let (relative, descriptor) = self.selection.entries.get(index).ok_or(DV_E_LINDEX)?;
         if descriptor.dwFileAttributes == FILE_ATTRIBUTE_DIRECTORY.0 {
             return unsafe { SHCreateMemStream(None) }.ok_or_else(|| STG_E_READFAULT.into());
         }
@@ -910,9 +940,16 @@ impl VirtualFiles {
             {
                 existing
             } else {
+                struct TidGuard<'a>(&'a AtomicU32);
+                impl Drop for TidGuard<'_> {
+                    fn drop(&mut self) {
+                        self.0.store(0, Ordering::Release);
+                    }
+                }
                 self.preparing_tid.store(tid, Ordering::Release);
+                let _tid_guard = TidGuard(&self.preparing_tid);
                 let res = self.prepare_selection();
-                self.preparing_tid.store(0, Ordering::Release);
+                drop(_tid_guard);
                 let (staged, active_transfer) = res.map_err(|err| {
                     let code = if err.canceled {
                         HRESULT::from_win32(ERROR_CANCELLED.0)
@@ -1157,12 +1194,11 @@ impl IDataObject_Impl for VirtualFiles_Impl {
     }
 
     fn GetCanonicalFormatEtc(&self, input: *const FORMATETC, output: *mut FORMATETC) -> HRESULT {
-        let Some(output) = (unsafe { output.as_mut() }) else {
+        let (Some(input), Some(output)) = (unsafe { input.as_ref() }, unsafe { output.as_mut() })
+        else {
             return E_POINTER;
         };
-        if let Some(input) = unsafe { input.as_ref() } {
-            *output = *input;
-        }
+        *output = *input;
         output.ptd = ptr::null_mut();
         DATA_S_SAMEFORMATETC
     }
@@ -1280,17 +1316,32 @@ impl LocalFiles {
     }
 
     fn hdrop(&self) -> windows::core::Result<STGMEDIUM> {
-        let wide: Vec<u16> = self
-            .paths
-            .iter()
-            .flat_map(|p| p.as_os_str().encode_wide().chain([0]))
-            .chain([0])
-            .collect();
+        let mut wide: Vec<u16> = Vec::new();
+        for p in &self.paths {
+            for unit in p.as_os_str().encode_wide() {
+                if unit == 0 {
+                    return Err(E_INVALIDARG.into());
+                }
+                wide.push(unit);
+            }
+            wide.push(0);
+        }
+        if wide.is_empty() {
+            wide.push(0);
+        }
+        wide.push(0);
         let header_size = size_of::<DROPFILES>();
-        let total_bytes = header_size + wide.len() * size_of::<u16>();
+        let header_size_u32 = u32::try_from(header_size).map_err(|_| E_OUTOFMEMORY)?;
+        let payload_bytes = wide
+            .len()
+            .checked_mul(size_of::<u16>())
+            .ok_or(E_OUTOFMEMORY)?;
+        let total_bytes = header_size
+            .checked_add(payload_bytes)
+            .ok_or(E_OUTOFMEMORY)?;
         global_medium(total_bytes, |buffer| unsafe {
             buffer.cast::<DROPFILES>().write_unaligned(DROPFILES {
-                pFiles: header_size as u32,
+                pFiles: header_size_u32,
                 pt: POINT::default(),
                 fNC: false.into(),
                 fWide: true.into(),
@@ -1298,7 +1349,7 @@ impl LocalFiles {
             ptr::copy_nonoverlapping(
                 wide.as_ptr().cast::<u8>(),
                 buffer.add(header_size),
-                wide.len() * size_of::<u16>(),
+                payload_bytes,
             );
         })
     }
@@ -1368,12 +1419,11 @@ impl IDataObject_Impl for LocalFiles_Impl {
     }
 
     fn GetCanonicalFormatEtc(&self, input: *const FORMATETC, output: *mut FORMATETC) -> HRESULT {
-        let Some(output) = (unsafe { output.as_mut() }) else {
+        let (Some(input), Some(output)) = (unsafe { input.as_ref() }, unsafe { output.as_mut() })
+        else {
             return E_POINTER;
         };
-        if let Some(input) = unsafe { input.as_ref() } {
-            *output = *input;
-        }
+        *output = *input;
         output.ptd = ptr::null_mut();
         DATA_S_SAMEFORMATETC
     }
@@ -1620,14 +1670,14 @@ fn render_drag_bitmap(
                 bottom: height - 4,
             };
             let mut wide: Vec<u16> = text.encode_utf16().collect();
-            let mut measure = text_rect;
-            DrawTextW(dc, &mut wide, &mut measure, DT_CALCRECT | DT_SINGLELINE);
             DrawTextW(
                 dc,
                 &mut wide,
                 &mut text_rect,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
+            // Flush batched GDI commands before reading/mutating the DIB section directly.
+            let _ = GdiFlush();
             // GDI sets alpha=0 on antialiased pixels it writes; restore crisp alpha on the text box.
             for y in text_rect.top.max(2)..text_rect.bottom.min(height - 2) {
                 for x in text_rect.left.max(34)..text_rect.right.min(width - 10) {
@@ -1662,20 +1712,45 @@ fn effect_medium(effect: u32) -> windows::core::Result<STGMEDIUM> {
 }
 
 fn global_medium(size: usize, fill: impl FnOnce(*mut u8)) -> windows::core::Result<STGMEDIUM> {
+    struct LockedGlobal {
+        handle: HGLOBAL,
+        locked: bool,
+    }
+    impl Drop for LockedGlobal {
+        fn drop(&mut self) {
+            if !self.handle.0.is_null() {
+                unsafe {
+                    if self.locked {
+                        let _ = GlobalUnlock(self.handle);
+                    }
+                    let _ = GlobalFree(Some(self.handle));
+                }
+            }
+        }
+    }
+
+    if size == 0 {
+        return Err(E_INVALIDARG.into());
+    }
     // OLE owns a movable allocation on success and releases it through ReleaseStgMedium.
     unsafe {
         let handle: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, size)?;
+        let mut guard = LockedGlobal {
+            handle,
+            locked: false,
+        };
         let buffer = GlobalLock(handle).cast::<u8>();
         if buffer.is_null() {
-            let error = windows::core::Error::from_thread();
-            let _ = GlobalFree(Some(handle));
-            return Err(error);
+            return Err(windows::core::Error::from_thread());
         }
+        guard.locked = true;
         fill(buffer);
         let _ = GlobalUnlock(handle);
+        guard.locked = false;
+        let owned = std::mem::replace(&mut guard.handle, HGLOBAL(ptr::null_mut()));
         Ok(STGMEDIUM {
             tymed: TYMED_HGLOBAL.0 as u32,
-            u: STGMEDIUM_0 { hGlobal: handle },
+            u: STGMEDIUM_0 { hGlobal: owned },
             pUnkForRelease: ManuallyDrop::new(None),
         })
     }
