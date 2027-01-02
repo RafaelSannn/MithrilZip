@@ -25,7 +25,7 @@ For unattended installation, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. Set
 
 | Path | Responsibility |
 | --- | --- |
-| `src/archive/` | Hybrid archive engine (`backend.rs` `ArchiveBackend` trait & magic-byte dispatcher, `native_zip.rs` lock-free parallel pure-Rust `.zip` with `rayon` + `zlib-rs` + `crc32fast`, `native_tar.rs` single-pass `.tar`/`.tar.gz`/`.tar.bz2`/`.tar.xz`/`.tar.zst`/`.gz`/`.bz2`/`.xz`/`.zst`, `exec.rs` 7-Zip child hardening/progress, `listing.rs` parser/verification, `preview.rs` bounded streaming). |
+| `src/archive/` | Hybrid archive engine (`backend.rs` `ArchiveBackend` trait & magic-byte dispatcher; `#[forbid(unsafe_code)]` backends: `native_zip.rs` parallel `.zip` + Zstd-in-ZIP + raw edits, `native_tar.rs` single-pass `.tar.*` + `.gz`/`.bz2`/`.xz`/`.zst`/`.lz4`/`.br` + `BombGuardReader`, `native_7z.rs` benchmark-gated `.7z`, `native_iso.rs` seek-based ISO 9660/UDF, `native_deb.rs` seek-based `ar` + `native_tar` reuse, `native_cab.rs` Store/MSZIP/LZX; plus `exec.rs` 7-Zip child hardening/MotW, `listing.rs` parser/verification, `preview.rs` bounded streaming). |
 | `src/desktop/` | The egui interface, CLI dispatch, compact extract/compress window, Quick Preview (`preview.rs`), dialogs, selection, navigation, and cancellable background work. |
 | `src/fs_browser/` | Built-in file browser, OS visibility rules, XDG/Windows standard places, Quick Access / KDE & GTK bookmarks, and drives. |
 | `src/associations/` | Per-user file associations split into `mod.rs` (specs/API), `win.rs` (Windows HKCU/`UserChoice`), and `linux.rs` (`xdg-mime`/`mimeapps.list` + KDE Dolphin menus). |
@@ -43,7 +43,7 @@ For unattended installation, use `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`. Set
 | `scripts/package-linux.sh` | Builds the Linux x64 portable tarball (`install.sh` / `uninstall.sh`), `zstd`-compressed universal AppImage, and `SHA256SUMS-linux.txt` (with optional `MITHRILZIP_OVERLAY_DIR` support). |
 | `integration/windows/MithrilZip.iss` | The per-user Windows installer, shortcuts, and uninstaller. |
 | `integration/linux/mithrilzip-dolphin*.desktop` | KDE Dolphin service menus for archive actions (`open`, extract, batch, test, SHA-256) and compression (`--add`, `.zip`, `.7z`). |
-| `tests/archive.rs` & `tests/hybrid_engine.rs` | Integration tests covering CLI mutations, byte-for-byte native vs 7-Zip parity, transparent fallback, adversarial Zip Slip/symlink/hardlink/zip-bomb security, parallel cancel, and `#[ignore = "stress"]` workloads. |
+| `tests/archive.rs`, `tests/hybrid_engine.rs` & `tests/native_containers.rs` | Integration tests covering CLI mutations, byte-for-byte native vs 7-Zip parity, transparent fallback, `.iso`/`.udf`/`.deb`/`.cab` round-trips, adversarial Zip Slip/symlink/hardlink/bomb security, parallel cancel, and `#[ignore = "stress"]` workloads. |
 | `scripts/benchmark.sh` & `examples/bench_engine.rs` | Reproducible `--release` benchmark harness comparing MithrilZip Native vs `7zz` vs `ark -b` (results in [docs/benchmarks.md](benchmarks.md)). |
 
 The app passes separate arguments to 7-Zip and sends passwords through standard input. Selective extraction stages and checks files before copying them to their destination. The official Windows build also includes the 7-Zip licenses and corresponding source archive.
@@ -87,7 +87,7 @@ Windows uses the file icon from the selected default association. If an upgrade 
 
 Open **Actions → Release → Run workflow**. Leave the tag field blank to run a dry-run across both the Windows VM (`build`) and the Ubuntu 22.04 container (`build-linux`: `GLIBC <= 2.35`, portable tarball, AppImage, icons, MIME XML, and `install.sh`/`uninstall.sh` smoke tests). GitHub Actions keeps the resulting packages as run artifacts for testing without creating a release.
 
-To publish, update `Cargo.toml` and `Cargo.lock` to the same stable version and push a matching tag such as `v0.9.1`. An existing release tag can also be supplied through **Run workflow**. Once both `build` and `build-linux` pass, the `publish` job creates a unified `SHA256SUMS.txt` and uploads the Windows installer, Linux `.tar.gz`, and Linux `.AppImage` together to the GitHub Release. [GitHub release CLI](https://cli.github.com/manual/gh_release_create)
+To publish, update `Cargo.toml` and `Cargo.lock` to the same stable version and push a matching signed tag such as `v0.11.3`. An existing release tag can also be supplied through **Run workflow**. Once both `build` and `build-linux` pass, the `publish` job creates a unified `SHA256SUMS.txt` and uploads the Windows installer, Linux `.tar.gz`, and Linux `.AppImage` together to the GitHub Release. [GitHub release CLI](https://cli.github.com/manual/gh_release_create)
 
 ### Automated WinGet updates (`RafaelSannn.MithrilZip`)
 
@@ -147,7 +147,7 @@ When `MITHRILZIP_OVERLAY_DIR=/path/to/overlay` is **set**, `build.rs`, `scripts/
 
 ### Authenticode signing
 
-Official releases are compiled exclusively via GitHub Actions from the public repository (see [SECURITY.md](../SECURITY.md) and **Code signing policy** in [README.md](../README.md)). Current `0.6.x` releases are not yet Authenticode-signed while the repository applies for open-source signing through the **SignPath Foundation**.
+Official releases are compiled exclusively via GitHub Actions from the public repository (see [SECURITY.md](../SECURITY.md) and **Code signing policy** in [README.md](../README.md)). Current `0.11.x` releases are not yet Authenticode-signed while the repository applies for open-source signing through the **SignPath Foundation**.
 
 On a Windows signing machine or CI runner with the Windows SDK and a trusted code-signing certificate in the current user's certificate store, pass the certificate thumbprint and the issuer's HTTPS RFC 3161 timestamp URL:
 

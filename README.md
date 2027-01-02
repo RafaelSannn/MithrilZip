@@ -35,7 +35,7 @@
 
 <br>
 
-<img src="docs/assets/themes/dark.webp" width="820" alt="MithrilZip v0.10.0 Dark theme showing Native Rust Hybrid Engine and archive comment panel">
+<img src="docs/assets/themes/dark.webp" width="820" alt="MithrilZip v0.11.3 Dark theme showing Native Rust Hybrid Engine and archive comment panel">
 
 </div>
 
@@ -43,7 +43,7 @@
 <summary><strong>Table of Contents</strong></summary>
 
 - [Why MithrilZip](#why-mithrilzip)
-- [What's New in v0.11.0](#whats-new-in-v0110)
+- [What's New in v0.11.3](#whats-new-in-v0113)
 - [See It in Action &amp; Themes](#see-it-in-action--themes)
 - [Install](#install)
 - [Security &amp; Verification](#security--verification)
@@ -57,7 +57,7 @@
 
 ## Why MithrilZip
 
-> **16.64 MiB** stripped Rust binary · **7.8 ms** 10,000-file `.zip` cold listing · **17.26×** faster 256 MiB `.zip` extraction vs `7zz` · **119.07×** faster Quick Preview · **Zero telemetry**
+> **16.64 MiB** stripped Rust binary · **7.9 ms** 10,000-file `.zip` cold listing · **17.99×** faster 256 MiB `.zip` extraction vs `7zz` · **112.44×** faster Quick Preview · **Zero telemetry**
 
 <table>
   <tr>
@@ -92,16 +92,17 @@
 
 ---
 
-## What's New in v0.11.0
+## What's New in v0.11.3
 
-- **Native `seek`-based containers:** `.iso` (ISO 9660 and UDF via `hadris-iso` / `hadris-udf`), `.deb` (`ar` parser + the existing `.tar.*` engine for `control.tar.*` / `data.tar.*`), and `.cab` (`cab` crate: Store, MSZIP, LZX) support listing, Quick Preview (partial read by `seek`, no full-container extraction), extraction and integrity test. Quantum, multi-cabinet CABs, and anything the native parser rejects fall back to `7zz`.
-- **Single-pass `.tar.*` and new codecs:** streaming extraction in one pass, plus native `lz4` and `brotli` (`.lz4`, `.tar.lz4`/`.tlz4`, `.br`, `.tar.br`/`.tbr`).
+- **Native `seek`-based containers:** `.iso` (ISO 9660 and UDF via `hadris-iso` / `hadris-udf`), `.deb` (`ar` parser + the existing `.tar.*` engine for `control.tar.*` / `data.tar.*`), and `.cab` (`cab` crate: Store, MSZIP, LZX) support listing, Quick Preview (partial read by `seek`, no full-container extraction), extraction, and integrity test. Quantum, multi-cabinet CABs, solid MSZIP/LZX CAB folders with `> 8` selected files, and anything the native parser rejects fall back cleanly to `7zz`.
+- **Single-pass `.tar.*` and new codecs:** streaming extraction in one pass (`extract_direct`), plus native `lz4` and `brotli` (`.lz4`, `.tar.lz4`/`.tlz4`, `.br`, `.tar.br`/`.tbr`).
 - **ZIP Level 2:** magic-byte routing (renamed ZIPs and `.apk`/`.jar`/`.epub`/`.docx`/… containers), Zstd-in-ZIP, and raw in-archive edits that copy compressed streams without recompression.
-- **Native `.7z` (benchmark-gated):** listing, Quick Preview and non-solid extraction run in pure Rust; solid archives, deep previews (beyond a 4 MiB solid scan budget), single blocks above 8 MiB packed, encrypted entries/headers and BCJ2 transparently use `7zz`.
-- **Unchanged guarantees:** every native route keeps `BombGuardReader`, `normalize` + `safe_path`, escaping symlink/hardlink rejection, conflict detection, truncation checks, cancellation and Mark-of-the-Web propagation.
-- **Quarantined on `7zz` (permanent):** `.rar`/`.rar5`, `.wim`/`.esd`, `.dmg`, multi-volume sets and archive creation.
-- **Dependency note:** `hadris-iso`, `hadris-udf`, `hadris-fs` and `hadris-storage` are pinned to `3.0.0-rc.5` (release candidate; the stable 2.x line has a different API). All are MIT-licensed and require Rust ≥ 1.89.
-- **Binary size (`--release`):** `17,450,368` bytes (`16.64 MiB`) stripped with `lto = "thin"` and `codegen-units = 1`.
+- **Native `.7z` (benchmark-gated):** listing, Quick Preview, and non-solid extraction run in pure Rust; solid archives, deep previews (beyond a 4 MiB solid scan budget), single blocks above 8 MiB packed, encrypted entries/headers, and BCJ2 transparently use `7zz`.
+- **Audit hardening (`v0.11.1`–`v0.11.3`):** per-file `BombGuardReader` accounting and `mtime` restoration in `.cab`, explicit `ar` vs TAR routing in `.deb`, `384 MiB` unpacked safety cap on Linux updater tarballs, unified atomic `replace_path()`, and `sha2 0.11` deduplication (`-5` transitive crates).
+- **Unchanged guarantees:** every native route enforces `#[forbid(unsafe_code)]`, `BombGuardReader`, `normalize` + `safe_path`, escaping symlink/hardlink rejection, conflict detection, truncation checks, cancellation, and Windows Mark-of-the-Web propagation.
+- **Quarantined on `7zz` (permanent):** `.rar`/`.rar5`, `.wim`/`.esd`, `.dmg`, multi-volume sets, and archive creation.
+- **Dependency note:** `hadris-iso`, `hadris-udf`, `hadris-fs`, and `hadris-storage` are pinned to `3.0.0-rc.5` (release candidate; the stable 2.x line has a different API). All are MIT-licensed and require Rust ≥ 1.89.
+- **Binary size (`--release`):** `17,445,248` bytes (`16.64 MiB`) stripped with `lto = "thin"` and `codegen-units = 1`.
 
 ### Previously in v0.10.0
 
@@ -258,33 +259,33 @@ gh attestation verify MithrilZip-Setup-win-x64.exe --repo RafaelSannn/MithrilZip
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/benchmark-light.svg">
-    <img src="docs/assets/benchmark-light.svg" width="860" alt="MithrilZip v0.11.0 Hybrid Engine benchmark comparison vs 7zz and KDE ark">
+    <img src="docs/assets/benchmark-light.svg" width="860" alt="MithrilZip v0.11.3 Hybrid Engine benchmark comparison vs 7zz and KDE ark">
   </picture>
 </div>
 
-| Scenario | MithrilZip `v0.11.0` | `7zz 26.06` | KDE `ark -b` | Speedup vs `7zz` | Speedup vs `ark` |
+| Scenario | MithrilZip `v0.11.3` | `7zz 26.06` | KDE `ark -b` | Speedup vs `7zz` | Speedup vs `ark` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Cold listing** (10,000 files, `.zip`) | **7.8 ms** | 72.3 ms | N/A | **9.24×** | N/A |
-| **Small-file extract** (5,000 files, `.zip`) | **43.0 ms** | 288.2 ms | 402.8 ms | **6.70×** | **9.37×** |
-| **Large extract** (16 files, 256 MiB `.zip`) | **29.9 ms** | 516.0 ms | 415.0 ms | **17.26×** | **13.88×** |
-| **Large extract** (16 files, 256 MiB `.tar.zst`) | **170.6 ms** | 270.3 ms | 344.6 ms | **1.58×** | **2.02×** |
-| **Quick Preview** (50 reads, 5k `.zip`) | **1.3 ms** | 151.8 ms | N/A | **119.07×** | N/A |
-| **Cold listing** (10,000 files, `.7z`) | **10.5 ms** | 39.6 ms | N/A | **3.78×** | N/A |
-| **Quick Preview** (25 reads, `.7z` non-solid) | **6.8 ms** | 24.2 ms | N/A | **3.57×** | N/A |
-| **Quick Preview** (5 reads, `.7z` solid) | **655.8 ms** | 622.5 ms | N/A | **0.95×** | N/A |
-| **Solid extract** (1,000 files, 64 MiB `.7z`) | **451.1 ms** | 337.6 ms | N/A | **0.75×** | N/A |
-| **Non-solid extract** (500 files, 16 MiB `.7z`) | **14.9 ms** | 96.1 ms | N/A | **6.47×** | N/A |
+| **Cold listing** (10,000 files, `.zip`) | **7.9 ms** | 72.6 ms | N/A | **9.20×** | N/A |
+| **Small-file extract** (5,000 files, `.zip`) | **42.9 ms** | 288.1 ms | 404.7 ms | **6.71×** | **9.43×** |
+| **Large extract** (16 files, 256 MiB `.zip`) | **29.0 ms** | 521.9 ms | 416.5 ms | **17.99×** | **14.36×** |
+| **Large extract** (16 files, 256 MiB `.tar.zst`) | **166.9 ms** | 255.4 ms | 344.3 ms | **1.53×** | **2.06×** |
+| **Quick Preview** (50 reads, 5k `.zip`) | **1.3 ms** | 151.1 ms | N/A | **112.44×** | N/A |
+| **Cold listing** (10,000 files, `.7z`) | **10.4 ms** | 39.3 ms | N/A | **3.77×** | N/A |
+| **Quick Preview** (25 reads, `.7z` non-solid) | **6.9 ms** | 23.6 ms | N/A | **3.43×** | N/A |
+| **Quick Preview** (5 reads, `.7z` solid) | **686.0 ms** | 666.0 ms | N/A | **0.97×** | N/A |
+| **Solid extract** (1,000 files, 64 MiB `.7z`) | **468.4 ms** | 368.3 ms | N/A | **0.79×** | N/A |
+| **Non-solid extract** (500 files, 16 MiB `.7z`) | **14.7 ms** | 96.2 ms | N/A | **6.54×** | N/A |
 
 <details>
 <summary>Full methodology, hardware specs, stream codecs (<code>.gz</code>/<code>.bz2</code>/<code>.xz</code>), caveats &amp; reproduction</summary>
 
 - **Environment:** CachyOS Linux (`7.4.0-6-cachyos`), AMD Ryzen 7 5700X (8C / 16T), 15.5 GiB RAM, `rustc 1.99.1`, `7-Zip (z) 26.06 (x64)`, `ark 26.12.0`.
-- **Binary size (`--release`, `strip = true`, `lto = "thin"`, `codegen-units = 1`):** `16.64 MiB` (`17,450,368` bytes).
+- **Binary size (`--release`, `strip = true`, `lto = "thin"`, `codegen-units = 1`):** `16.64 MiB` (`17,445,248` bytes).
 - **Methodology:** Deterministic synthetic corpus in `/tmp/mithrilzip-bench` (removed on exit). Every engine runs **1 warmup + 5 timed runs** into a fresh empty directory; median wall time is reported.
 - **Standalone stream codecs (`v0.10.0`, 48 MiB text payload, `--release`, best of 3):** `.gz` **213 ms** vs `7zz` 225 ms (**1.06× faster**, RSS 12/12 MiB); `.bz2` 2290 ms vs `7zz` **595 ms** (RSS 12/12 MiB); `.xz` 1135 ms vs `7zz` **348 ms** (RSS 17/12 MiB).
 - **Honest caveats:**
-  1. Single-pass `extract_direct` improved 256 MiB `.tar.zst` from `274.1 ms` (`0.92×` in `v0.10.0`) to **`170.6 ms`** (**`1.58×` vs `7zz`**, **`2.02×` vs `ark -b`**).
-  2. On solid `.7z` (64 MiB LZMA2), pure-Rust extraction (`451.1 ms` vs `337.6 ms`, `0.75×`) and deep solid preview (`655.8 ms` vs `622.5 ms`, `0.95×`) trail `7zz`'s ASM LZMA2 decoder — therefore `Auto` mode delegates solid `.7z` extraction and deep solid previews (> 4 MiB scan budget) to `7zz`, while keeping `.7z` listing (`3.78×`), non-solid preview (`3.57×`), and non-solid extraction (`6.47×`) native.
+  1. Single-pass `extract_direct` improved 256 MiB `.tar.zst` from `274.1 ms` (`0.92×` in `v0.10.0`) to **`166.9 ms`** (**`1.53×` vs `7zz`**, **`2.06×` vs `ark -b`**).
+  2. On solid `.7z` (64 MiB LZMA2), pure-Rust extraction (`468.4 ms` vs `368.3 ms`, `0.79×`) and deep solid preview (`686.0 ms` vs `666.0 ms`, `0.97×`) trail `7zz`'s ASM LZMA2 decoder — therefore `Auto` mode delegates solid `.7z` extraction and deep solid previews (> 4 MiB scan budget) to `7zz`, while keeping `.7z` listing (`3.77×`), non-solid preview (`3.43×`), and non-solid extraction (`6.54×`) native.
   3. Single-threaded pure-Rust `.xz` (`lzma-rust2`) and `.bz2` (`bzip2`/`libbz2-rs-sys`) decoders are >3× slower than multi-threaded `7zz` on large files — therefore MithrilZip automatically delegates `.xz`/`.bz2` (and `.tar.xz`/`.tar.bz2`) above **8 MiB packed** to `7zz`, keeping smaller archives native with zero process spawn.
   4. Native `.iso`, `.deb`, and `.cab` are not yet included in `scripts/benchmark.sh`, so no benchmark numbers are claimed for them.
   5. All ZIP extraction numbers include Zip-Slip, symlink, `BombGuardReader`, CRC-32, and post-extraction staging verification.

@@ -228,7 +228,7 @@ def speedup(base, nat):
         return "N/A"
     return f"**{base['median'] / nat['median']:.2f}x**"
 
-print("# Benchmark Results (MithrilZip Hybrid Engine 0.11.0)")
+print("# Benchmark Results (MithrilZip Hybrid Engine 0.11.3)")
 print()
 print("## Environment")
 print(f"- **OS:** {os_pretty()}")

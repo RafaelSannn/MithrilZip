@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security fixes target the latest minor release (**`0.9.x`**). Users are encouraged to keep the optional built-in updater enabled or manually verify downloads against `SHA256SUMS.txt` from the latest [GitHub Release](https://github.com/RafaelSannn/MithrilZip/releases).
+Security fixes target the latest minor release (**`0.11.x`**). Users are encouraged to keep the optional built-in updater enabled or manually verify downloads against `SHA256SUMS.txt` from the latest [GitHub Release](https://github.com/RafaelSannn/MithrilZip/releases).
 
 ## Reporting a Vulnerability
 
@@ -15,9 +15,9 @@ Reports are acknowledged as soon as possible and fixes are coordinated prior to 
 
 ## Extraction & Engine Safety Guarantees
 
-- **Zero `unsafe` in the native Hybrid Engine:** The pure-Rust `.zip` and `.tar`/`.tar.gz`/`.tar.zst`/`.zst` backends (`src/archive/backend.rs`, `native_zip.rs`, `native_tar.rs`) contain zero `unsafe` blocks.
-- **Path traversal & special-entry defense:** Both native and `7zz` extraction paths reject `..` traversal, absolute paths, Windows drive prefixes (`C:`), `NUL` bytes, Windows reserved device names, symlinks/hardlinks/reparse points, and FIFOs/device nodes. Every extraction stages into an isolated temporary directory and runs post-extraction verification before publishing to the target folder.
-- **Zip-bomb & forged-header guards:** Quick Preview enforces hard byte caps (512 KiB for text, 12 MiB for images) and kills child processes immediately on cap or cancellation. Native streaming extractors cap per-entry decompressed output against declared sizes and verify CRC-32 checksums.
+- **Zero `unsafe` in the native Hybrid Engine:** All pure-Rust archive backends (`src/archive/backend.rs`, `native_zip.rs`, `native_tar.rs`, `native_7z.rs`, `native_iso.rs`, `native_deb.rs`, `native_cab.rs`) enforce `#[forbid(unsafe_code)]`.
+- **Path traversal & special-entry defense:** Both native and `7zz` extraction paths reject `..` traversal, absolute paths, `\\?\` and Windows drive prefixes (`C:`), `NUL` bytes, Windows reserved device names, Alternate Data Streams (`:`), symlinks/hardlinks/reparse points, and FIFOs/device nodes. Every extraction stages into an isolated temporary directory, runs post-extraction verification (`verify()`), and propagates Windows Mark-of-the-Web (`Zone.Identifier`) onto extracted files before publishing.
+- **Decompression-bomb & forged-header guards:** Quick Preview enforces hard byte caps (512 KiB for text, 12 MiB for images) and kills child processes immediately on cap or cancellation. Native decoders enforce `BombGuardReader` (250:1 ratio cap after 64 MiB output, 64 GiB hard ceiling, reset per entry in `.cab`), truncation checks, and CRC-32 verification; the Linux tarball updater also enforces an unpacked size cap (`384 MiB`).
 - **Clean process lifetime:** External `7z`/`7zz` child processes are bound via Windows Job Objects (`KILL_ON_JOB_CLOSE`) and Linux `PR_SET_PDEATHSIG` to prevent orphan/zombie processes on cancel or crash.
 
 ## Build Integrity, Privacy & Code Signing Policy
