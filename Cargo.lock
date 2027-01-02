@@ -2111,7 +2111,7 @@ dependencies = [
 
 [[package]]
 name = "mithrilzip"
-version = "0.11.2"
+version = "0.11.3"
 dependencies = [
  "brotli",
  "bzip2",
