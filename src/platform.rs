@@ -982,3 +982,527 @@ fn shared_read_allows_deleting_open_file_and_ole_log_writes_line() {
     assert!(contents.contains("tid="));
     assert!(contents.contains("test_event"));
 }
+
+/// Dynamically discovers existing Windows font files to use as fallback fonts without
+/// hardcoding any CJK typeface or filename.
+///
+/// Order of candidates:
+/// 1. Current UI font faces reported by `SystemParametersInfoW(SPI_GETNONCLIENTMETRICS)`.
+/// 2. The system substitute font face `FontSubstitutes\MS Shell Dlg 2`.
+///
+/// For each candidate face, this resolves matching entries from the `HKCU`/`HKLM` `Fonts`
+/// registry keys and appends its `FontLink\SystemLink` fallback chain. Returned paths are
+/// deduplicated (ASCII case-insensitive) and filtered to existing files.
+#[cfg(windows)]
+pub fn system_fallback_font_paths() -> Vec<PathBuf> {
+    use std::collections::HashSet;
+
+    let Some(fonts_dir) = windows_fonts_dir() else {
+        return Vec::new();
+    };
+    let resolve = |entry: &str| -> Option<PathBuf> {
+        let trimmed = entry.trim().trim_matches('"');
+        if trimmed.is_empty() {
+            return None;
+        }
+        let path = Path::new(trimmed);
+        let full = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            fonts_dir.join(path)
+        };
+        full.is_file().then_some(full)
+    };
+
+    let mut face_candidates = windows_ui_font_faces();
+    if let Some(shell_dlg) = windows_reg_string(
+        windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontSubstitutes",
+        "MS Shell Dlg 2",
+    ) {
+        face_candidates.push(shell_dlg);
+    }
+
+    let font_entries = windows_registered_fonts();
+    let mut seen_faces = HashSet::new();
+    let mut seen_paths = HashSet::new();
+    let mut result = Vec::new();
+
+    let mut push_path = |path: PathBuf| {
+        let key = path.to_string_lossy().to_ascii_lowercase();
+        if seen_paths.insert(key) {
+            result.push(path);
+        }
+    };
+
+    for face in face_candidates {
+        let face_key = face.trim().to_ascii_lowercase();
+        if face_key.is_empty() || !seen_faces.insert(face_key.clone()) {
+            continue;
+        }
+        for (reg_name, reg_value) in &font_entries {
+            if reg_value_matches_face(reg_name, &face_key)
+                && let Some(path) = resolve(reg_value)
+            {
+                push_path(path);
+            }
+        }
+        for link in windows_reg_multi_sz(
+            windows::Win32::System::Registry::HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\FontLink\SystemLink",
+            &face,
+        ) {
+            if let Some(file_part) = link.split(',').next()
+                && let Some(path) = resolve(file_part)
+            {
+                push_path(path);
+            }
+        }
+    }
+
+    result
+}
+
+/// Checks whether a Windows `Fonts` registry value name matches the target face name.
+/// Strips trailing format suffixes such as `(TrueType)` and splits multi-face entries
+/// separated by `&` (e.g. `"Microsoft YaHei & Microsoft YaHei UI (TrueType)"`).
+/// `target_face_lower` must already be trimmed and lowercased.
+#[cfg(windows)]
+fn reg_value_matches_face(reg_name: &str, target_face_lower: &str) -> bool {
+    let base = reg_name
+        .split('(')
+        .next()
+        .unwrap_or(reg_name)
+        .to_ascii_lowercase();
+    base.split('&').any(|part| part.trim() == target_face_lower)
+}
+
+/// Returns the system `Fonts` directory (e.g. `C:\Windows\Fonts`) via `GetWindowsDirectoryW`, avoiding a hardcoded drive letter.
+#[cfg(windows)]
+fn windows_fonts_dir() -> Option<PathBuf> {
+    use windows_sys::Win32::System::SystemInformation::GetWindowsDirectoryW;
+
+    let mut buf = [0u16; 260];
+    let len = unsafe { GetWindowsDirectoryW(buf.as_mut_ptr(), buf.len() as u32) } as usize;
+    if len == 0 || len >= buf.len() {
+        return None;
+    }
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])).join("Fonts"))
+}
+
+/// Queries the active Windows UI font face names via `SystemParametersInfoW(SPI_GETNONCLIENTMETRICS)`.
+#[cfg(windows)]
+fn windows_ui_font_faces() -> Vec<String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS, SystemParametersInfoW,
+    };
+
+    let mut ncm: NONCLIENTMETRICSW = unsafe { std::mem::zeroed() };
+    ncm.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETNONCLIENTMETRICS,
+            ncm.cbSize,
+            (&mut ncm as *mut NONCLIENTMETRICSW).cast(),
+            0,
+        )
+    };
+    if ok == 0 {
+        return Vec::new();
+    }
+    let to_string = |raw: &[u16]| {
+        let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+        String::from_utf16_lossy(&raw[..end]).trim().to_string()
+    };
+    // should be the same as the `lfMessageFont`, but we include all four for completeness
+    [
+        to_string(&ncm.lfMessageFont.lfFaceName),
+        to_string(&ncm.lfCaptionFont.lfFaceName),
+        to_string(&ncm.lfMenuFont.lfFaceName),
+        to_string(&ncm.lfStatusFont.lfFaceName),
+    ]
+    .into_iter()
+    .filter(|s| !s.is_empty())
+    .collect()
+}
+
+/// Reads a `REG_SZ` or `REG_EXPAND_SZ` string value from the Windows registry.
+///
+/// Performs a two-step `RegQueryValueExW` query (size first, then payload), trims at the
+/// first NUL UTF-16 code unit, and expands `%VAR%` environment references when the value
+/// type is `REG_EXPAND_SZ`. Returns `None` if the key/value is missing, unreadable, or of
+/// another type.
+#[cfg(windows)]
+fn windows_reg_string(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey: &str,
+    value_name: &str,
+) -> Option<String> {
+    use windows::Win32::System::Registry::{
+        KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW,
+        RegQueryValueExW,
+    };
+    use windows_core::PCWSTR;
+
+    let subkey_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let value_w: Vec<u16> = value_name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut hkey = Default::default();
+    if unsafe { RegOpenKeyExW(root, PCWSTR(subkey_w.as_ptr()), None, KEY_READ, &mut hkey) }.is_err()
+    {
+        return None;
+    }
+    let mut ty = REG_VALUE_TYPE::default();
+    let mut size = 0u32;
+    let queried = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(value_w.as_ptr()),
+            None,
+            Some(&mut ty),
+            None,
+            Some(&mut size),
+        )
+    };
+    if queried.is_err() || size < 2 || (ty != REG_SZ && ty != REG_EXPAND_SZ) {
+        let _ = unsafe { RegCloseKey(hkey) };
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let ok = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(value_w.as_ptr()),
+            None,
+            Some(&mut ty),
+            Some(buf.as_mut_ptr()),
+            Some(&mut size),
+        )
+    }
+    .is_ok();
+    let _ = unsafe { RegCloseKey(hkey) };
+    if !ok {
+        return None;
+    }
+    let wide: Vec<u16> = buf[..(size as usize & !1)]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let end = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+    let value = String::from_utf16_lossy(&wide[..end]);
+    Some(if ty == REG_EXPAND_SZ {
+        expand_windows_env_vars(&value)
+    } else {
+        value
+    })
+}
+
+/// Expands `%VAR%` environment variable placeholders in a Windows registry string without
+/// calling `ExpandEnvironmentStringsW` (keeping `Cargo.toml` free of extra Windows crate features).
+///
+/// Semantics:
+/// - Known variables are replaced via `std::env::var` (case-insensitive on Windows).
+/// - Unknown variables are preserved verbatim as `%VAR%`.
+/// - `%%` unescapes to a literal `%`; a trailing unmatched `%` is kept as-is.
+#[cfg(windows)]
+fn expand_windows_env_vars(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after_start = &rest[start + 1..];
+        let Some(end) = after_start.find('%') else {
+            out.push('%');
+            out.push_str(after_start);
+            return out;
+        };
+        let var_name = &after_start[..end];
+        if var_name.is_empty() {
+            out.push('%');
+        } else if let Ok(val) = std::env::var(var_name) {
+            out.push_str(&val);
+        } else {
+            out.push('%');
+            out.push_str(var_name);
+            out.push('%');
+        }
+        rest = &after_start[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Reads a `REG_MULTI_SZ` value from the Windows registry and splits it into non-empty strings.
+///
+/// Uses a two-step `RegQueryValueExW` call and splits the resulting UTF-16 buffer on NUL
+/// terminators. Returns an empty `Vec` if the key/value does not exist, fails to read, or
+/// is not `REG_MULTI_SZ`.
+#[cfg(windows)]
+fn windows_reg_multi_sz(
+    root: windows::Win32::System::Registry::HKEY,
+    subkey: &str,
+    value_name: &str,
+) -> Vec<String> {
+    use windows::Win32::System::Registry::{
+        KEY_READ, REG_MULTI_SZ, REG_VALUE_TYPE, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+    use windows_core::PCWSTR;
+
+    let subkey_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let value_w: Vec<u16> = value_name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut hkey = Default::default();
+    if unsafe { RegOpenKeyExW(root, PCWSTR(subkey_w.as_ptr()), None, KEY_READ, &mut hkey) }.is_err()
+    {
+        return Vec::new();
+    }
+    let mut ty = REG_VALUE_TYPE::default();
+    let mut size = 0u32;
+    let queried = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(value_w.as_ptr()),
+            None,
+            Some(&mut ty),
+            None,
+            Some(&mut size),
+        )
+    };
+    if queried.is_err() || size < 2 || ty != REG_MULTI_SZ {
+        let _ = unsafe { RegCloseKey(hkey) };
+        return Vec::new();
+    }
+    let mut buf = vec![0u8; size as usize];
+    let ok = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(value_w.as_ptr()),
+            None,
+            Some(&mut ty),
+            Some(buf.as_mut_ptr()),
+            Some(&mut size),
+        )
+    }
+    .is_ok();
+    let _ = unsafe { RegCloseKey(hkey) };
+    if !ok {
+        return Vec::new();
+    }
+    let wide: Vec<u16> = buf[..(size as usize & !1)]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    wide.split(|&c| c == 0)
+        .filter(|slice| !slice.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect()
+}
+
+/// Enumerates `(value_name, font_path)` entries under `HKCU` and `HKLM`
+/// `SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts`.
+///
+/// Implementation details:
+/// - Queries `RegQueryInfoKeyW` before each enumeration to size buffers dynamically for the
+///   key's longest value name/data (falling back to `1024`/`2048` if the query fails) and
+///   pre-reserves the output vector with `value_count`.
+/// - Reuses `name_buf`, `data_buf`, and `wide_buf` across iterations to avoid per-entry
+///   heap allocations on machines with hundreds or thousands of installed fonts.
+/// - Clamps lengths passed to `RegEnumValueW` with `.min(u32::MAX as usize) as u32` to
+///   prevent silent truncation on 64-bit targets.
+/// - Keeps only `REG_SZ` and `REG_EXPAND_SZ` values, expanding `%VAR%` placeholders for
+///   `REG_EXPAND_SZ`.
+/// - Intentionally skips rare concurrent `ERROR_MORE_DATA` errors instead of adding a
+///   retry/grow state machine, which is unnecessary for best-effort fallback discovery.
+#[cfg(windows)]
+fn windows_registered_fonts() -> Vec<(String, String)> {
+    use windows::Win32::Foundation::ERROR_NO_MORE_ITEMS;
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+        RegCloseKey, RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW,
+    };
+    use windows_core::PCWSTR;
+
+    let subkey = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
+    let subkey_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut out = Vec::new();
+    let mut name_buf = Vec::new();
+    let mut data_buf = Vec::new();
+    let mut wide_buf = Vec::new();
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let mut hkey = Default::default();
+        if unsafe { RegOpenKeyExW(root, PCWSTR(subkey_w.as_ptr()), None, KEY_READ, &mut hkey) }
+            .is_err()
+        {
+            continue;
+        }
+        let mut value_count = 0u32;
+        let mut max_name_len = 0u32;
+        let mut max_data_len = 0u32;
+        let info_ok = unsafe {
+            RegQueryInfoKeyW(
+                hkey,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(&mut value_count),
+                Some(&mut max_name_len),
+                Some(&mut max_data_len),
+                None,
+                None,
+            )
+        }
+        .is_ok();
+        let needed_name = if info_ok {
+            (max_name_len as usize).saturating_add(1).max(256)
+        } else {
+            1024
+        };
+        let needed_data = if info_ok {
+            (max_data_len as usize).saturating_add(2).max(512)
+        } else {
+            2048
+        };
+        if name_buf.len() < needed_name {
+            name_buf.resize(needed_name, 0u16);
+        }
+        if data_buf.len() < needed_data {
+            data_buf.resize(needed_data, 0u8);
+        }
+        if info_ok {
+            out.reserve(value_count as usize);
+        }
+
+        let mut index = 0u32;
+        loop {
+            let mut name_len = name_buf.len().min(u32::MAX as usize) as u32;
+            let mut ty = 0u32;
+            let mut data_len = data_buf.len().min(u32::MAX as usize) as u32;
+            let status = unsafe {
+                RegEnumValueW(
+                    hkey,
+                    index,
+                    Some(windows_core::PWSTR(name_buf.as_mut_ptr())),
+                    &mut name_len,
+                    None,
+                    Some(&mut ty),
+                    Some(data_buf.as_mut_ptr()),
+                    Some(&mut data_len),
+                )
+            };
+            if status == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            index += 1;
+            if status.is_err() {
+                continue;
+            }
+            let ty = REG_VALUE_TYPE(ty);
+            if ty != REG_SZ && ty != REG_EXPAND_SZ {
+                continue;
+            }
+            let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            wide_buf.clear();
+            wide_buf.extend(
+                data_buf[..(data_len as usize & !1)]
+                    .chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]])),
+            );
+            let end = wide_buf
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(wide_buf.len());
+            let raw_value = String::from_utf16_lossy(&wide_buf[..end]);
+            let value = if ty == REG_EXPAND_SZ {
+                expand_windows_env_vars(&raw_value)
+            } else {
+                raw_value
+            };
+            out.push((name, value));
+        }
+        let _ = unsafe { RegCloseKey(hkey) };
+    }
+    out
+}
+
+/// Dynamically discovers system fallback font files on non-Windows platforms via `fc-match`
+/// without hardcoding any concrete font name.
+#[cfg(not(windows))]
+pub fn system_fallback_font_paths() -> Vec<PathBuf> {
+    use std::collections::HashSet;
+    use std::process::Command;
+
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    // sans-serif and monospace are Generic Family Aliases.
+    for pattern in [
+        "sans-serif",
+        "sans-serif:lang=zh-cn",
+        "sans-serif:lang=zh-tw",
+        "sans-serif:lang=ja",
+        "sans-serif:lang=ko",
+        "monospace",
+    ] {
+        let Ok(output) = Command::new("fc-match")
+            .args(["-f", "%{file}\n", pattern])
+            .output()
+        else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let path = PathBuf::from(trimmed);
+            if path.is_file() && seen.insert(trimmed.to_string()) {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn reg_value_matches_single_and_combined_face_names() {
+    assert!(reg_value_matches_face(
+        "Microsoft YaHei & Microsoft YaHei UI (TrueType)",
+        "microsoft yahei ui"
+    ));
+    assert!(reg_value_matches_face("Segoe UI (TrueType)", "segoe ui"));
+    assert!(!reg_value_matches_face(
+        "Segoe UI Bold (TrueType)",
+        "segoe ui"
+    ));
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn expand_windows_env_vars_expands_known_and_keeps_unknown() {
+    let sysroot = std::env::var("SystemRoot").unwrap();
+    assert_eq!(
+        expand_windows_env_vars(r"%SystemRoot%\Fonts\test.ttf"),
+        format!(r"{sysroot}\Fonts\test.ttf")
+    );
+    assert_eq!(
+        expand_windows_env_vars(r"%MITHRILZIP_NO_SUCH_VAR_12345%\a.ttf"),
+        r"%MITHRILZIP_NO_SUCH_VAR_12345%\a.ttf"
+    );
+    assert_eq!(
+        expand_windows_env_vars(r"plain\path.ttf"),
+        r"plain\path.ttf"
+    );
+    assert_eq!(expand_windows_env_vars("100%"), "100%");
+    assert_eq!(expand_windows_env_vars("a%%b"), "a%b");
+}
