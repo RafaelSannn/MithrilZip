@@ -413,7 +413,10 @@ impl ArchiveBackend for NativeDebBackend {
         cancel: &AtomicBool,
     ) -> BackendResult<ExtractReport> {
         check(cancel)?;
-        let meta = req.archive.deb_meta().ok_or(BackendError::Fallback)?;
+        let meta = req
+            .archive
+            .deb_meta()
+            .ok_or_else(|| Error::new("Missing DEB metadata for extraction."))?;
 
         // Phase A: validate paths, reject special items / conflicts, pre-create directories,
         // and bucket selected files by raw ar member vs embedded TAR member (`control` / `data`).
@@ -476,7 +479,15 @@ impl ArchiveBackend for NativeDebBackend {
                 continue;
             }
 
-            if let Some((prefix, inner)) = split_deb_tar_path(&entry.path) {
+            if entry.method == "ar" {
+                let idx = entry.native_index.ok_or_else(|| {
+                    Error::new(format!("Missing DEB ar member index: {}", entry.path))
+                })?;
+                let member = meta.raw_members.get(idx).ok_or_else(|| {
+                    Error::new(format!("DEB ar member not found: {}", entry.path))
+                })?;
+                raw_jobs.push((member, target));
+            } else if let Some((prefix, inner)) = split_deb_tar_path(&entry.path) {
                 tar_files_by_prefix
                     .entry(prefix)
                     .or_default()
@@ -485,12 +496,10 @@ impl ArchiveBackend for NativeDebBackend {
                     .entry(prefix)
                     .or_default()
                     .insert(inner.to_owned());
-            } else if let Some(idx) = entry.native_index
-                && let Some(member) = meta.raw_members.get(idx)
-            {
-                raw_jobs.push((member, target));
             } else {
-                return Err(BackendError::Fallback);
+                return Err(
+                    Error::new(format!("Unsupported DEB entry path: {}", entry.path)).into(),
+                );
             }
         }
 
@@ -636,49 +645,59 @@ impl ArchiveBackend for NativeDebBackend {
         cancel: &AtomicBool,
     ) -> BackendResult<PreviewPayload> {
         check(cancel)?;
-        let meta = archive.deb_meta().ok_or(BackendError::Fallback)?;
-        if let Some((prefix, inner_path)) = split_deb_tar_path(&entry.path) {
-            let tar_member = meta
-                .tar_members
-                .iter()
-                .find(|m| m.prefix == prefix)
-                .ok_or(BackendError::Fallback)?;
-            let section = SectionReader::open(
-                &archive.payload,
-                tar_member.member.data_offset,
-                tar_member.member.size,
-            )?;
-            return match tar_member.codec {
-                None => preview_tar_entry_in_seekable(
-                    section,
+        let meta = archive
+            .deb_meta()
+            .ok_or_else(|| Error::new("Missing DEB metadata for preview."))?;
+        if entry.method == "ar" {
+            let idx = entry.native_index.ok_or_else(|| {
+                Error::new(format!("Missing DEB ar member index: {}", entry.path))
+            })?;
+            let member = meta
+                .raw_members
+                .get(idx)
+                .ok_or_else(|| Error::new(format!("DEB ar member not found: {}", entry.path)))?;
+            let mut section =
+                SectionReader::open(&archive.payload, member.data_offset, member.size)?;
+            return read_preview_bounded(&mut section, max_bytes, cancel);
+        }
+
+        let (prefix, inner_path) = split_deb_tar_path(&entry.path)
+            .ok_or_else(|| Error::new(format!("Unsupported DEB entry path: {}", entry.path)))?;
+        let tar_member = meta
+            .tar_members
+            .iter()
+            .find(|m| m.prefix == prefix)
+            .ok_or_else(|| Error::new(format!("DEB TAR member not found for {prefix}.")))?;
+        let section = SectionReader::open(
+            &archive.payload,
+            tar_member.member.data_offset,
+            tar_member.member.size,
+        )?;
+        match tar_member.codec {
+            None => preview_tar_entry_in_seekable(
+                section,
+                inner_path,
+                entry.native_index,
+                max_bytes,
+                cancel,
+            ),
+            Some(codec) => {
+                let compressed_read = Arc::new(AtomicU64::new(0));
+                let decoder = open_guarded_decoder(
+                    codec,
+                    CountingReader::new(section, Arc::clone(&compressed_read)),
+                    &compressed_read,
+                    DEFAULT_BOMB_POLICY,
+                )?;
+                preview_tar_entry_in_stream(
+                    decoder,
                     inner_path,
                     entry.native_index,
                     max_bytes,
                     cancel,
-                ),
-                Some(codec) => {
-                    let compressed_read = Arc::new(AtomicU64::new(0));
-                    let decoder = open_guarded_decoder(
-                        codec,
-                        CountingReader::new(section, Arc::clone(&compressed_read)),
-                        &compressed_read,
-                        DEFAULT_BOMB_POLICY,
-                    )?;
-                    preview_tar_entry_in_stream(
-                        decoder,
-                        inner_path,
-                        entry.native_index,
-                        max_bytes,
-                        cancel,
-                    )
-                }
-            };
+                )
+            }
         }
-
-        let idx = entry.native_index.ok_or(BackendError::Fallback)?;
-        let member = meta.raw_members.get(idx).ok_or(BackendError::Fallback)?;
-        let mut section = SectionReader::open(&archive.payload, member.data_offset, member.size)?;
-        read_preview_bounded(&mut section, max_bytes, cancel)
     }
 
     fn test_integrity(
@@ -689,7 +708,9 @@ impl ArchiveBackend for NativeDebBackend {
         cancel: &AtomicBool,
     ) -> BackendResult<IntegrityReport> {
         check(cancel)?;
-        let meta = archive.deb_meta().ok_or(BackendError::Fallback)?;
+        let meta = archive
+            .deb_meta()
+            .ok_or_else(|| Error::new("Missing DEB metadata for integrity test."))?;
         let file_size = fs::metadata(&archive.payload)?.len();
         let compressed_read = Arc::new(AtomicU64::new(0));
         let last_pct = AtomicU8::new(u8::MAX);

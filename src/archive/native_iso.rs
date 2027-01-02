@@ -429,7 +429,6 @@ fn walk_fs_entries<F: FileSystem>(
             } else {
                 format!("{prefix}/{raw_name}")
             };
-            let raw_abs = format!("/{raw_rel}");
 
             let meta = dir_entry.metadata();
             let file_type = meta.file_type();
@@ -478,7 +477,7 @@ fn walk_fs_entries<F: FileSystem>(
                 method: method.to_owned(),
                 mode,
                 encrypted: false,
-                stored: Some(raw_abs),
+                stored: Some(raw_rel.clone()),
                 special,
                 native_index: Some(idx),
             });
@@ -534,8 +533,9 @@ fn extract_fs_files<F: FileSystem>(
         }
 
         let stored = entry.stored.as_deref().ok_or(BackendError::Fallback)?;
+        let abs_path = format!("/{}", stored.trim_start_matches('/'));
         let node = fs
-            .resolve(stored.as_bytes(), Resolve::Lexical)
+            .resolve(abs_path.as_bytes(), Resolve::Lexical)
             .map_err(|e| map_fs_error("ISO/UDF", e))?;
 
         let res = (|| -> BackendResult<(u64, Option<SystemTime>, Option<u32>)> {
@@ -612,8 +612,9 @@ fn preview_fs_file<F: FileSystem>(
     cancel: &AtomicBool,
 ) -> BackendResult<PreviewPayload> {
     check(cancel)?;
+    let abs_path = format!("/{}", stored.trim_start_matches('/'));
     let node = fs
-        .resolve(stored.as_bytes(), Resolve::Lexical)
+        .resolve(abs_path.as_bytes(), Resolve::Lexical)
         .map_err(|e| map_fs_error("ISO/UDF", e))?;
 
     let res = (|| -> BackendResult<PreviewPayload> {
@@ -678,8 +679,9 @@ fn verify_fs_files<F: FileSystem>(
     for entry in files {
         check(cancel)?;
         let stored = entry.stored.as_deref().ok_or(BackendError::Fallback)?;
+        let abs_path = format!("/{}", stored.trim_start_matches('/'));
         let node = fs
-            .resolve(stored.as_bytes(), Resolve::Lexical)
+            .resolve(abs_path.as_bytes(), Resolve::Lexical)
             .map_err(|e| map_fs_error("ISO/UDF", e))?;
 
         let res = (|| -> BackendResult<()> {

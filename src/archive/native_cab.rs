@@ -22,6 +22,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
+    time::{Duration, SystemTime},
 };
 
 const CAB_MAGIC: &[u8; 4] = b"MSCF";
@@ -29,6 +30,10 @@ const CAB_HEADER_MIN_LEN: usize = 36;
 const FLAG_PREV_CABINET: u16 = 0x0001;
 const FLAG_NEXT_CABINET: u16 = 0x0002;
 const CHUNK_SIZE: usize = 64 * 1024;
+/// Maximum number of selected files in a single compressed (MSZIP/LZX) CAB folder before
+/// delegating extraction/verification to `7zz`. In `cab 0.6`, `Cabinet::read_file()` re-decodes
+/// the folder from byte 0 per file ($O(N^2)$ on large solid folders), while `7zz` streams it once.
+const CAB_SOLID_FOLDER_MAX_FILES_NATIVE: usize = 8;
 
 pub(super) fn is_cab_magic(head: &[u8]) -> bool {
     head.starts_with(CAB_MAGIC)
@@ -302,6 +307,15 @@ impl ArchiveBackend for NativeCabBackend {
         );
         let mut cabinet = Cabinet::new(reader).map_err(map_cab_open_error)?;
 
+        // Guard against O(N^2) re-decompression on solid compressed folders with many files.
+        let selected_names: HashSet<&str> = file_jobs
+            .iter()
+            .filter_map(|(entry, _)| entry.stored.as_deref())
+            .collect();
+        if exceeds_solid_folder_budget(&cabinet, &selected_names) {
+            return Err(BackendError::Fallback);
+        }
+
         let mut buf = vec![0u8; CHUNK_SIZE];
         let last_pct = AtomicU8::new(u8::MAX);
         let mut bytes_written = 0u64;
@@ -317,11 +331,13 @@ impl ArchiveBackend for NativeCabBackend {
                 );
             }
             let stored = entry.stored.as_deref().ok_or(BackendError::Fallback)?;
-            let declared_size = cabinet
+            let (declared_size, mtime) = cabinet
                 .get_file_entry(stored)
-                .map(|f| u64::from(f.uncompressed_size()))
+                .map(|f| (u64::from(f.uncompressed_size()), cab_file_mtime(f)))
                 .ok_or(BackendError::Fallback)?;
 
+            // Reset per-file compressed byte counter so earlier files cannot dilute BombGuard.
+            compressed_read.store(0, Ordering::Relaxed);
             let file_reader = cabinet
                 .read_file(stored)
                 .map_err(|e| map_cab_io_error("extract", e))?;
@@ -365,6 +381,9 @@ impl ArchiveBackend for NativeCabBackend {
                 ))
                 .into());
             }
+            if let Some(t) = mtime {
+                let _ = out.set_modified(t);
+            }
             files_extracted += 1;
         }
 
@@ -395,6 +414,7 @@ impl ArchiveBackend for NativeCabBackend {
             Arc::clone(&compressed_read),
         );
         let mut cabinet = Cabinet::new(reader).map_err(map_cab_open_error)?;
+        compressed_read.store(0, Ordering::Relaxed);
         let file_reader = cabinet
             .read_file(stored)
             .map_err(|e| map_cab_io_error("preview", e))?;
@@ -428,6 +448,10 @@ impl ArchiveBackend for NativeCabBackend {
             .filter(|e| !e.directory && !e.special)
             .filter_map(|e| Some((e.stored.clone()?, e.size.unwrap_or(0))))
             .collect();
+        let selected_names: HashSet<&str> = files.iter().map(|(s, _)| s.as_str()).collect();
+        if exceeds_solid_folder_budget(&cabinet, &selected_names) {
+            return Err(BackendError::Fallback);
+        }
         let total_bytes: u64 = files.iter().map(|(_, sz)| *sz).sum();
 
         let mut buf = vec![0u8; CHUNK_SIZE];
@@ -437,6 +461,7 @@ impl ArchiveBackend for NativeCabBackend {
 
         for (stored, declared_size) in files {
             check(cancel)?;
+            compressed_read.store(0, Ordering::Relaxed);
             let file_reader = cabinet
                 .read_file(&stored)
                 .map_err(|e| map_cab_io_error("verify", e))?;
@@ -497,6 +522,31 @@ fn map_cab_io_error(context: &str, err: io::Error) -> BackendError {
         return BackendError::Fallback;
     }
     BackendError::Fatal(Error::new(format!("CAB {context} error: {msg}")))
+}
+
+fn exceeds_solid_folder_budget<R: Read + Seek>(
+    cabinet: &Cabinet<R>,
+    selected: &HashSet<&str>,
+) -> bool {
+    for folder in cabinet.folder_entries() {
+        if folder.compression_type() == CompressionType::None {
+            continue;
+        }
+        let count = folder
+            .file_entries()
+            .filter(|f| selected.contains(f.name()))
+            .count();
+        if count > CAB_SOLID_FOLDER_MAX_FILES_NATIVE {
+            return true;
+        }
+    }
+    false
+}
+
+fn cab_file_mtime(file: &cab::FileEntry) -> Option<SystemTime> {
+    let ts = file.datetime()?.assume_utc().unix_timestamp();
+    let secs = u64::try_from(ts).ok()?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs))
 }
 
 fn format_cab_attrs(file: &cab::FileEntry) -> String {

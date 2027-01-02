@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use flate2::{Compression, write::GzEncoder};
-use hadris_fs::{Content, MountOptions, Node, Tree};
+use hadris_fs::{Content, Node, Tree};
 use hadris_storage::{BlockSize, MemDevice};
 use mithrilzip::archive::{BackendKind, Engine, probe_backend};
 use std::{
@@ -394,9 +394,84 @@ fn cab_spanned_falls_back_to_sevenzip_engine_path() {
     }
 }
 
-#[allow(dead_code)]
-fn _mount_opts_used() -> MountOptions {
-    MountOptions::new()
+#[test]
+fn cab_large_solid_mszip_folder_falls_back_cleanly() {
+    let dir = tmp();
+    let p = dir.path().join("many.cab");
+    let files: Vec<(String, Vec<u8>)> = (0..12)
+        .map(|i| (format!("f{i:02}.txt"), format!("payload-{i}").into_bytes()))
+        .collect();
+    let refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(n, d)| (n.as_str(), d.clone())).collect();
+    make_cab(&p, cab::CompressionType::MsZip, &refs);
+
+    let stop = AtomicBool::new(false);
+    let eng = engine();
+    let a = eng.open(&p, None, &stop).unwrap();
+    assert_eq!(a.backend, BackendKind::NativeCab);
+    assert_eq!(a.entries.len(), 12);
+
+    // Extracting >8 files from one solid MSZIP folder delegates to 7z/7zz seamlessly.
+    let out = dir.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    eng.extract(&a, &out, None, None, &stop).unwrap();
+    for (name, data) in &files {
+        assert_eq!(fs::read(out.join(name)).unwrap(), *data);
+    }
+    eng.test(&a, None, &stop).unwrap();
+}
+
+#[test]
+fn deb_raw_ar_member_with_data_prefix_routes_to_ar_not_tar() {
+    let dir = tmp();
+    let deb = dir.path().join("raw_data_prefix.deb");
+    let control = gz(&tar_bytes(&[("./control", b"Package: demo\n")]));
+    let data = gz(&tar_bytes(&[("./usr/bin/app", b"bin")]));
+    let mut out = b"!<arch>\n".to_vec();
+    ar_member(&mut out, "debian-binary", b"2.0\n");
+    ar_member(&mut out, "control.tar.gz", &control);
+    ar_member(&mut out, "data.tar.gz", &data);
+    // BSD `#1/<len>` inline filename for a raw `ar` member literally named `data/extra.txt`.
+    let bsd_name = b"data/extra.txt";
+    let bsd_payload = b"raw-ar-bytes";
+    let total_len = bsd_name.len() + bsd_payload.len();
+    let hdr = format!(
+        "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+        format!("#1/{}", bsd_name.len()),
+        0,
+        0,
+        0,
+        "100644",
+        total_len
+    );
+    assert_eq!(hdr.len(), 60);
+    out.extend_from_slice(hdr.as_bytes());
+    out.extend_from_slice(bsd_name);
+    out.extend_from_slice(bsd_payload);
+    if total_len % 2 == 1 {
+        out.push(b'\n');
+    }
+    fs::write(&deb, out).unwrap();
+
+    let stop = AtomicBool::new(false);
+    let eng = engine();
+    let a = eng.open(&deb, None, &stop).unwrap();
+    let extra_id = a
+        .entries
+        .iter()
+        .position(|e| e.path == "data/extra.txt")
+        .expect("raw ar member listed");
+    let pv = eng.read_entry_bytes(&a, extra_id, None, 64, &stop).unwrap();
+    assert!(!pv.truncated);
+    assert_eq!(pv.data, bsd_payload);
+
+    let ext_dir = dir.path().join("out");
+    fs::create_dir_all(&ext_dir).unwrap();
+    eng.extract(&a, &ext_dir, None, None, &stop).unwrap();
+    assert_eq!(
+        fs::read(ext_dir.join("data/extra.txt")).unwrap(),
+        bsd_payload
+    );
+    assert_eq!(fs::read(ext_dir.join("data/usr/bin/app")).unwrap(), b"bin");
 }
 
 #[test]
