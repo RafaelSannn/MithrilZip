@@ -3,35 +3,35 @@
 from pathlib import Path
 
 ENV = {
-    "version": "v0.11.3",
+    "version": "v0.11.4",
     "os": "CachyOS Linux",
     "cpu": "AMD Ryzen 7 5700X (16T)",
     "runs": 5,
     "binary_mib": 16.64,
 }
 
-# Exact median latencies (ms) and official speedups measured via `./scripts/benchmark.sh` on v0.11.3
+# Exact median latencies (ms) and official speedups measured via `./scripts/benchmark.sh` on v0.11.4
 # (1 warmup + 5 timed runs, --release, 7-Zip 26.06, KDE ark 26.12.0).
 ROWS = [
-    ("Cold listing (10,000 files, .zip)", 8.5, 72.9, None, 8.61),
-    ("Small-file extract (5,000 files, .zip)", 43.5, 296.3, 402.6, 6.81),
-    ("Large extract (256 MiB, .zip)", 28.4, 523.4, 422.4, 18.45),
-    ("Large extract (256 MiB, .tar.zst)", 172.6, 246.5, 341.1, 1.43),
-    ("Quick Preview (50 reads, 5k .zip)", 1.3, 154.0, None, 120.59),
-    ("Cold listing (10,000 files, .7z)", 10.6, 39.2, None, 3.70),
-    ("Preview (25 reads, .7z non-solid)", 6.8, 24.4, None, 3.62),
-    ("Preview (5 reads, .7z solid)", 675.7, 639.7, None, 0.95),
-    ("Extract (64 MiB, .7z solid)", 461.3, 354.8, None, 0.77),
-    ("Extract (16 MiB, .7z non-solid)", 14.7, 96.1, None, 6.52),
-    ("Cold listing (500 files, .iso)", 0.7, 2.5, None, 3.68),
-    ("Extract (32 MiB, .iso)", 21.6, 17.8, None, 0.82),
-    ("Preview (25 reads, .iso)", 0.7, 19.6, None, 26.99),
-    ("Cold listing (250 files, .deb)", 13.4, 30.0, None, 2.24),
-    ("Extract (16 MiB, .deb)", 32.4, 30.8, None, 0.95),
-    ("Preview (10 reads, .deb)", 59.3, 302.8, None, 5.11),
-    ("Cold listing (64 files, .cab)", 0.1, 0.9, None, 6.99),
-    ("Extract (8 files, .cab native)", 47.2, 19.8, None, 0.42),
-    ("Extract (64 files, .cab 7zz)", 24.9, 20.2, None, 0.81),
+    ("Cold listing (10,000 files, .zip)", 8.0, 72.9, None, 9.09),
+    ("Small-file extract (5,000 files, .zip)", 43.1, 287.8, 408.2, 6.68),
+    ("Large extract (256 MiB, .zip)", 29.7, 520.3, 411.4, 17.49),
+    ("Large extract (256 MiB, .tar.zst)", 160.2, 250.3, 350.7, 1.56),
+    ("Quick Preview (50 reads, 5k .zip)", 1.3, 154.0, None, 119.38),
+    ("Cold listing (10,000 files, .7z)", 10.7, 39.7, None, 3.71),
+    ("Preview (25 reads, .7z non-solid)", 7.0, 25.2, None, 3.62),
+    ("Preview (5 reads, .7z solid)", 685.9, 629.9, None, 0.92),
+    ("Extract (64 MiB, .7z solid)", 455.1, 350.1, None, 0.77),
+    ("Extract (16 MiB, .7z non-solid)", 15.0, 95.6, None, 6.38),
+    ("Cold listing (500 files, .iso)", 0.7, 2.6, None, 3.95),
+    ("Extract (32 MiB, .iso)", 20.1, 18.2, None, 0.91),
+    ("Preview (25 reads, .iso)", 0.7, 19.5, None, 27.83),
+    ("Cold listing (250 files, .deb)", 13.5, 30.2, None, 2.24),
+    ("Extract (16 MiB, .deb)", 32.5, 30.6, None, 0.94),
+    ("Preview (10 reads, .deb)", 58.5, 300.0, None, 5.13),
+    ("Cold listing (64 files, .cab)", 0.1, 0.9, None, 6.73),
+    ("Extract (8 files, .cab 7zz)", 24.6, 19.1, None, 0.78),
+    ("Extract (64 files, .cab 7zz)", 24.8, 19.7, None, 0.80),
 ]
 
 

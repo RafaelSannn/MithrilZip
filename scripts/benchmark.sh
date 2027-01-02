@@ -286,7 +286,7 @@ def speedup(base, nat):
         return "N/A"
     return f"**{base['median'] / nat['median']:.2f}x**"
 
-print("# Benchmark Results (MithrilZip Hybrid Engine 0.11.3)")
+print("# Benchmark Results (MithrilZip Hybrid Engine 0.11.4)")
 print()
 print("## Environment")
 print(f"- **OS:** {os_pretty()}")
@@ -319,6 +319,6 @@ print(f"| **9A. Cold listing `.deb`** (250 files inside `data.tar.gz`, {os.path.
 print(f"| **9B. Extract `.deb`** (250 files, 16 MiB raw `data.tar.gz`, {os.path.getsize(pkg_deb)/1048576:.1f} MiB packed) | {fmt(s9b_native)} | {fmt(s9b_7z)} | N/A | {speedup(s9b_7z, s9b_native)} | N/A |")
 print(f"| **9C. Quick Preview `.deb`** (10 reads inside 16 MiB `data.tar.gz`) | {fmt(s9c_native)} | {fmt(s9c_7z)} | N/A | {speedup(s9c_7z, s9c_native)} | N/A |")
 print(f"| **10A. Cold listing `.cab`** (64 files, solid MSZIP, {os.path.getsize(solid_cab)/1048576:.1f} MiB) | {fmt(s10a_native)} | {fmt(s10a_7z)} | N/A | {speedup(s10a_7z, s10a_native)} | N/A |")
-print(f"| **10B. Extract `.cab` (`<= 8` files, native)** (8 files, 8 MiB raw MSZIP, {os.path.getsize(native_cab)/1048576:.1f} MiB packed) | {fmt(s10b_native)} | {fmt(s10b_7z)} | N/A | {speedup(s10b_7z, s10b_native)} | N/A |")
-print(f"| **10C. Extract `.cab` (`> 8` files, 7zz fallback)** (64 files, 8 MiB raw solid MSZIP, {os.path.getsize(solid_cab)/1048576:.1f} MiB packed) | {fmt(s10c_native)} | {fmt(s10c_7z)} | N/A | {speedup(s10c_7z, s10c_native)} | N/A |")
+print(f"| **10B. Extract `.cab` (8 files, solid MSZIP, 7zz fallback)** (8 files, 8 MiB raw MSZIP, {os.path.getsize(native_cab)/1048576:.1f} MiB packed) | {fmt(s10b_native)} | {fmt(s10b_7z)} | N/A | {speedup(s10b_7z, s10b_native)} | N/A |")
+print(f"| **10C. Extract `.cab` (64 files, solid MSZIP, 7zz fallback)** (64 files, 8 MiB raw solid MSZIP, {os.path.getsize(solid_cab)/1048576:.1f} MiB packed) | {fmt(s10c_native)} | {fmt(s10c_7z)} | N/A | {speedup(s10c_7z, s10c_native)} | N/A |")
 PY

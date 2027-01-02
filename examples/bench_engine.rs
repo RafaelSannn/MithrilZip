@@ -203,8 +203,8 @@ fn generate_corpus(dir: &Path) {
     // 5. Phase 5 container corpus (pure-Rust deterministic generators, no binary fixtures in git):
     //    - disc_32mb.iso: ISO 9660 + Joliet + Rock Ridge, 500 files x 64 KiB (~32 MiB raw)
     //    - pkg_16mb.deb: Debian package (ar + control.tar.gz + data.tar.gz), 250 files x 64 KiB (~16 MiB raw)
-    //    - native_8files.cab: MSZIP CAB with 8 files x 1 MiB (8 MiB raw, within <=8 native budget)
-    //    - solid_64files.cab: solid MSZIP CAB with 64 files x 128 KiB (8 MiB raw, >8 fallback to 7zz)
+    //    - native_8files.cab: solid MSZIP CAB with 8 files x 1 MiB (8 MiB raw, >= 2 files -> 7zz fallback)
+    //    - solid_64files.cab: solid MSZIP CAB with 64 files x 128 KiB (8 MiB raw, >= 2 files -> 7zz fallback)
     let disc_iso = dir.join("disc_32mb.iso");
     if !disc_iso.is_file() {
         let mut tree = Tree::new();
@@ -247,7 +247,7 @@ fn generate_corpus(dir: &Path) {
 
         let control_tar = {
             let mut b = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
-            let ctrl = b"Package: mithril-bench\nVersion: 0.11.3\nArchitecture: amd64\n";
+            let ctrl = b"Package: mithril-bench\nVersion: 0.11.4\nArchitecture: amd64\n";
             let mut h = tar::Header::new_gnu();
             h.set_size(ctrl.len() as u64);
             h.set_mode(0o644);
