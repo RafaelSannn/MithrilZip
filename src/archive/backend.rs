@@ -5,7 +5,7 @@ use super::{
 };
 use std::{
     fs,
-    io::Read,
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -123,6 +123,69 @@ pub trait ArchiveBackend {
     ) -> BackendResult<IntegrityReport>;
 }
 
+/// Known ZIP-based container extensions (mobile packages, Java, ebooks, comics, office suites, NuGet).
+fn is_zip_container_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "zip"
+            | "apk"
+            | "jar"
+            | "epub"
+            | "cbz"
+            | "docx"
+            | "xlsx"
+            | "pptx"
+            | "odt"
+            | "ods"
+            | "odp"
+            | "nupkg"
+    )
+}
+
+pub(super) fn has_split_zip_sibling(path: &Path) -> bool {
+    path.with_extension("z01").is_file() || path.with_extension("Z01").is_file()
+}
+
+/// Scans the trailing EOCD window (up to 65,557 bytes) for a valid single-disk ZIP
+/// End of Central Directory record (`PK\x05\x06`), rejecting multi-disk/spanned archives.
+fn has_zip_eocd(path: &Path) -> bool {
+    const MIN_EOCD_LEN: usize = 22;
+    const MAX_EOCD_WINDOW: u64 = 65_557;
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if len < MIN_EOCD_LEN as u64 {
+        return false;
+    }
+    let start = len.saturating_sub(MAX_EOCD_WINDOW);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return false;
+    }
+    let mut tail = Vec::with_capacity((len - start) as usize);
+    if file.read_to_end(&mut tail).is_err() || tail.len() < MIN_EOCD_LEN {
+        return false;
+    }
+    for pos in (0..=tail.len() - MIN_EOCD_LEN).rev() {
+        if &tail[pos..pos + 4] != b"PK\x05\x06" {
+            continue;
+        }
+        let comment_len = u16::from_le_bytes([tail[pos + 20], tail[pos + 21]]) as usize;
+        if pos + MIN_EOCD_LEN + comment_len != tail.len() {
+            continue;
+        }
+        let disk_num = u16::from_le_bytes([tail[pos + 4], tail[pos + 5]]);
+        let cd_disk = u16::from_le_bytes([tail[pos + 6], tail[pos + 7]]);
+        // Single-disk archive or ZIP64 sentinel (0xFFFF).
+        if (disk_num == 0 && cd_disk == 0) || (disk_num == u16::MAX && cd_disk == u16::MAX) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Probes magic bytes + file extension + multi-volume patterns to select the fastest
 /// safe backend for `path` without requiring user configuration.
 pub fn probe_backend(path: &Path) -> BackendKind {
@@ -153,18 +216,21 @@ pub fn probe_backend(path: &Path) -> BackendKind {
         .unwrap_or(0);
     let magic = &header[..n];
 
-    // Single-volume .zip: check PK\x03\x04 (local header) or PK\x05\x06 (empty EOCD),
-    // explicitly excluding spanned/split marker PK\x07\x08 and sibling .z01 volumes.
+    let has_split_sibling = has_split_zip_sibling(path);
+    let has_zip_magic =
+        magic.len() >= 4 && (magic.starts_with(b"PK\x03\x04") || magic.starts_with(b"PK\x05\x06"));
+
+    // Single-volume .zip and known ZIP-based containers (.apk, .jar, .epub, .cbz, Office, .nupkg):
+    // require ZIP local-header / empty-EOCD magic or a valid single-disk EOCD, explicitly
+    // excluding spanned/split marker PK\x07\x08 and sibling .z01 volumes.
     if ext == "zip" {
-        let has_split_sibling =
-            path.with_extension("z01").is_file() || path.with_extension("Z01").is_file();
-        if !has_split_sibling
-            && magic.len() >= 4
-            && (magic.starts_with(b"PK\x03\x04") || magic.starts_with(b"PK\x05\x06"))
-        {
+        if !has_split_sibling && (has_zip_magic || has_zip_eocd(path)) {
             return BackendKind::NativeZip;
         }
         return BackendKind::SevenZip;
+    }
+    if is_zip_container_ext(ext) && !has_split_sibling && (has_zip_magic || has_zip_eocd(path)) {
+        return BackendKind::NativeZip;
     }
 
     // Pure-Rust streams (.gz/.bz2/.xz/.zst/.lz4/.br and their .tar.* / .t* aliases) routed only
@@ -185,6 +251,12 @@ pub fn probe_backend(path: &Path) -> BackendKind {
         if has_ustar || is_zero_tar || n == 0 {
             return BackendKind::NativeTar;
         }
+    }
+
+    // Extension-agnostic magic-byte fast-path for renamed ZIP archives: require both a ZIP
+    // leading signature and a valid single-disk EOCD to avoid false positives on truncated headers.
+    if !has_split_sibling && has_zip_magic && has_zip_eocd(path) {
+        return BackendKind::NativeZip;
     }
 
     BackendKind::SevenZip
@@ -439,5 +511,58 @@ mod tests {
         let fake_zip = dir.path().join("actually_7z.zip");
         fs::write(&fake_zip, b"7z\xbc\xaf\x27\x1c").unwrap();
         assert_eq!(probe_backend(&fake_zip), BackendKind::SevenZip);
+    }
+
+    #[test]
+    fn probe_backend_routes_disguised_zip_containers_by_magic_and_eocd() {
+        use std::io::Write;
+        use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+        let dir = temporary(None).unwrap();
+        let mut zip_bytes = Vec::new();
+        {
+            let mut zw = ZipWriter::new(std::io::Cursor::new(&mut zip_bytes));
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            zw.start_file("hello.txt", opts).unwrap();
+            zw.write_all(b"disguised zip payload").unwrap();
+            zw.finish().unwrap();
+        }
+
+        for name in [
+            "app.apk",
+            "lib.jar",
+            "book.epub",
+            "comic.cbz",
+            "doc.docx",
+            "sheet.xlsx",
+            "deck.pptx",
+            "writer.odt",
+            "calc.ods",
+            "impress.odp",
+            "pkg.nupkg",
+            "renamed.dat",
+            "extensionless_zip",
+        ] {
+            let path = dir.path().join(name);
+            fs::write(&path, &zip_bytes).unwrap();
+            assert_eq!(
+                probe_backend(&path),
+                BackendKind::NativeZip,
+                "expected NativeZip for {name}"
+            );
+        }
+
+        // Non-ZIP payloads under disguised container extensions must NOT force NativeZip.
+        let alpine_apk = dir.path().join("alpine.apk");
+        fs::write(&alpine_apk, [0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00]).unwrap();
+        assert_ne!(probe_backend(&alpine_apk), BackendKind::NativeZip);
+
+        let fake_epub = dir.path().join("corrupt.epub");
+        fs::write(&fake_epub, b"not a zip archive at all").unwrap();
+        assert_eq!(probe_backend(&fake_epub), BackendKind::SevenZip);
+
+        let fake_cbz = dir.path().join("actually_7z.cbz");
+        fs::write(&fake_cbz, b"7z\xbc\xaf\x27\x1c").unwrap();
+        assert_eq!(probe_backend(&fake_cbz), BackendKind::SevenZip);
     }
 }

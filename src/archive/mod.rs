@@ -1263,6 +1263,13 @@ impl Engine {
             return Err(Error::new("This archive is read-only."));
         }
         let items = inputs(sources, &archive.path)?;
+        if NativeZipBackend::can_native_edit(archive, password) {
+            match NativeZipBackend::new().add_entries(archive, sources, target_folder, cancel) {
+                Ok(()) => return Ok(()),
+                Err(BackendError::Fallback) => {}
+                Err(BackendError::Fatal(error)) => return Err(error),
+            }
+        }
         let mut extra = vec![arg("-sse")];
         self.compression_budget(&mut extra, &archive.format, cancel);
         if archive.encrypted {
@@ -1508,7 +1515,17 @@ impl Engine {
         password: Option<&str>,
         cancel: &AtomicBool,
     ) -> Result<()> {
+        if !archive.editable {
+            return Err(Error::new("This archive is read-only."));
+        }
         let entries = archive.expand(ids)?;
+        if NativeZipBackend::can_native_edit(archive, password) {
+            match NativeZipBackend::new().delete_entries(archive, &entries, cancel) {
+                Ok(()) => return Ok(()),
+                Err(BackendError::Fallback) => {}
+                Err(BackendError::Fatal(error)) => return Err(error),
+            }
+        }
         self.edit_in_cwd(
             archive,
             "d",
@@ -1529,6 +1546,13 @@ impl Engine {
     ) -> Result<()> {
         if archive.encrypted && password.is_none() {
             return Err(Error::password());
+        }
+        if NativeZipBackend::can_native_edit(archive, password) {
+            match NativeZipBackend::new().rename_entries(archive, pairs, cancel) {
+                Ok(()) => return Ok(()),
+                Err(BackendError::Fallback) => {}
+                Err(BackendError::Fatal(error)) => return Err(error),
+            }
         }
         archive.check()?;
         let stage = temporary(archive.path.parent())?;
