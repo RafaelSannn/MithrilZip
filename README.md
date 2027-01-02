@@ -57,7 +57,7 @@
 
 ## Why MithrilZip
 
-> **Measured for `v0.10.0`:** **14.66 MiB** stripped Rust binary · **8.0 ms** 10,000-file `.zip` cold listing · **16.79×** faster 256 MiB `.zip` extraction vs `7zz` · **116.09×** faster Quick Preview · **Zero telemetry**
+> **16.64 MiB** stripped Rust binary · **7.8 ms** 10,000-file `.zip` cold listing · **17.26×** faster 256 MiB `.zip` extraction vs `7zz` · **119.07×** faster Quick Preview · **Zero telemetry**
 
 <table>
   <tr>
@@ -101,7 +101,7 @@
 - **Unchanged guarantees:** every native route keeps `BombGuardReader`, `normalize` + `safe_path`, escaping symlink/hardlink rejection, conflict detection, truncation checks, cancellation and Mark-of-the-Web propagation.
 - **Quarantined on `7zz` (permanent):** `.rar`/`.rar5`, `.wim`/`.esd`, `.dmg`, multi-volume sets and archive creation.
 - **Dependency note:** `hadris-iso`, `hadris-udf`, `hadris-fs` and `hadris-storage` are pinned to `3.0.0-rc.5` (release candidate; the stable 2.x line has a different API). All are MIT-licensed and require Rust ≥ 1.89.
-- **Binary size (local `--release` measurement):** `17,450,368` bytes (16.64 MiB) after adding these crates; the `14.66 MiB` figure above belongs to the `v0.10.0` benchmark build.
+- **Binary size (`--release`):** `17,450,368` bytes (`16.64 MiB`) stripped with `lto = "thin"` and `codegen-units = 1`.
 
 ### Previously in v0.10.0
 
@@ -258,31 +258,36 @@ gh attestation verify MithrilZip-Setup-win-x64.exe --repo RafaelSannn/MithrilZip
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/benchmark-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/benchmark-light.svg">
-    <img src="docs/assets/benchmark-light.svg" width="860" alt="MithrilZip v0.10.0 Hybrid Engine benchmark comparison vs 7zz and KDE ark">
+    <img src="docs/assets/benchmark-light.svg" width="860" alt="MithrilZip v0.11.0 Hybrid Engine benchmark comparison vs 7zz and KDE ark">
   </picture>
 </div>
 
-> **Note:** the numbers below were measured on `v0.10.0` and have **not** been re-run for `v0.11.0`. No benchmark exists yet for native `.iso`/`.deb`/`.cab`/`.7z`, so none is claimed.
-
-| Scenario | MithrilZip `v0.10.0` | `7zz 26.06` | KDE `ark -b` | Speedup vs `7zz` | Speedup vs `ark` |
+| Scenario | MithrilZip `v0.11.0` | `7zz 26.06` | KDE `ark -b` | Speedup vs `7zz` | Speedup vs `ark` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Cold listing** (10,000 files, `.zip`) | **8.0 ms** | 73.6 ms | N/A | **9.21×** | N/A |
-| **Small-file extract** (5,000 files, `.zip`) | **42.9 ms** | 291.2 ms | 413.3 ms | **6.78×** | **9.62×** |
-| **Large extract** (16 files, 256 MiB `.zip`) | **31.0 ms** | 520.9 ms | 418.6 ms | **16.79×** | **13.49×** |
-| **Large extract** (16 files, 256 MiB `.tar.zst`) | **274.1 ms** | 251.5 ms | 357.2 ms | **0.92×** | **1.30×** |
-| **Quick Preview** (50 reads, 5k `.zip`) | **1.3 ms** | 151.9 ms | N/A | **116.09×** | N/A |
+| **Cold listing** (10,000 files, `.zip`) | **7.8 ms** | 72.3 ms | N/A | **9.24×** | N/A |
+| **Small-file extract** (5,000 files, `.zip`) | **43.0 ms** | 288.2 ms | 402.8 ms | **6.70×** | **9.37×** |
+| **Large extract** (16 files, 256 MiB `.zip`) | **29.9 ms** | 516.0 ms | 415.0 ms | **17.26×** | **13.88×** |
+| **Large extract** (16 files, 256 MiB `.tar.zst`) | **170.6 ms** | 270.3 ms | 344.6 ms | **1.58×** | **2.02×** |
+| **Quick Preview** (50 reads, 5k `.zip`) | **1.3 ms** | 151.8 ms | N/A | **119.07×** | N/A |
+| **Cold listing** (10,000 files, `.7z`) | **10.5 ms** | 39.6 ms | N/A | **3.78×** | N/A |
+| **Quick Preview** (25 reads, `.7z` non-solid) | **6.8 ms** | 24.2 ms | N/A | **3.57×** | N/A |
+| **Quick Preview** (5 reads, `.7z` solid) | **655.8 ms** | 622.5 ms | N/A | **0.95×** | N/A |
+| **Solid extract** (1,000 files, 64 MiB `.7z`) | **451.1 ms** | 337.6 ms | N/A | **0.75×** | N/A |
+| **Non-solid extract** (500 files, 16 MiB `.7z`) | **14.9 ms** | 96.1 ms | N/A | **6.47×** | N/A |
 
 <details>
 <summary>Full methodology, hardware specs, stream codecs (<code>.gz</code>/<code>.bz2</code>/<code>.xz</code>), caveats &amp; reproduction</summary>
 
 - **Environment:** CachyOS Linux (`7.4.0-6-cachyos`), AMD Ryzen 7 5700X (8C / 16T), 15.5 GiB RAM, `rustc 1.99.1`, `7-Zip (z) 26.06 (x64)`, `ark 26.12.0`.
-- **Binary size (`--release`, `strip = true`, `lto = "thin"`, `codegen-units = 1`):** `14.66 MiB` (`15,370,496` bytes).
+- **Binary size (`--release`, `strip = true`, `lto = "thin"`, `codegen-units = 1`):** `16.64 MiB` (`17,450,368` bytes).
 - **Methodology:** Deterministic synthetic corpus in `/tmp/mithrilzip-bench` (removed on exit). Every engine runs **1 warmup + 5 timed runs** into a fresh empty directory; median wall time is reported.
-- **Standalone stream codecs (48 MiB text payload, `--release`, best of 3):** `.gz` **213 ms** vs `7zz` 225 ms (**1.06× faster**, RSS 12/12 MiB); `.bz2` 2290 ms vs `7zz` **595 ms** (RSS 12/12 MiB); `.xz` 1135 ms vs `7zz` **348 ms** (RSS 17/12 MiB).
+- **Standalone stream codecs (`v0.10.0`, 48 MiB text payload, `--release`, best of 3):** `.gz` **213 ms** vs `7zz` 225 ms (**1.06× faster**, RSS 12/12 MiB); `.bz2` 2290 ms vs `7zz` **595 ms** (RSS 12/12 MiB); `.xz` 1135 ms vs `7zz` **348 ms** (RSS 17/12 MiB).
 - **Honest caveats:**
-  1. On 256 MiB `.tar.zst`, `7zz` is slightly faster in raw CLI wall time (**0.92×**) because MithrilZip's `extract-native` performs full `Engine::open` + `Engine::extract` + `verify()` (reading the Zstd stream twice end-to-end), while still beating `ark -b` (**1.30×**) and avoiding `7zz`'s temporary `.tar` extraction in the GUI.
-  2. Single-threaded pure-Rust `.xz` (`lzma-rust2`) and `.bz2` (`bzip2`/`libbz2-rs-sys`) decoders are >3× slower than multi-threaded `7zz` on large files — therefore MithrilZip automatically delegates `.xz`/`.bz2` (and `.tar.xz`/`.tar.bz2`) above **8 MiB packed** to `7zz`, keeping smaller archives native with zero process spawn.
-  3. All ZIP extraction numbers include Zip-Slip, symlink, `BombGuardReader`, CRC-32, and post-extraction staging verification.
+  1. Single-pass `extract_direct` improved 256 MiB `.tar.zst` from `274.1 ms` (`0.92×` in `v0.10.0`) to **`170.6 ms`** (**`1.58×` vs `7zz`**, **`2.02×` vs `ark -b`**).
+  2. On solid `.7z` (64 MiB LZMA2), pure-Rust extraction (`451.1 ms` vs `337.6 ms`, `0.75×`) and deep solid preview (`655.8 ms` vs `622.5 ms`, `0.95×`) trail `7zz`'s ASM LZMA2 decoder — therefore `Auto` mode delegates solid `.7z` extraction and deep solid previews (> 4 MiB scan budget) to `7zz`, while keeping `.7z` listing (`3.78×`), non-solid preview (`3.57×`), and non-solid extraction (`6.47×`) native.
+  3. Single-threaded pure-Rust `.xz` (`lzma-rust2`) and `.bz2` (`bzip2`/`libbz2-rs-sys`) decoders are >3× slower than multi-threaded `7zz` on large files — therefore MithrilZip automatically delegates `.xz`/`.bz2` (and `.tar.xz`/`.tar.bz2`) above **8 MiB packed** to `7zz`, keeping smaller archives native with zero process spawn.
+  4. Native `.iso`, `.deb`, and `.cab` are not yet included in `scripts/benchmark.sh`, so no benchmark numbers are claimed for them.
+  5. All ZIP extraction numbers include Zip-Slip, symlink, `BombGuardReader`, CRC-32, and post-extraction staging verification.
 - **Reproduce locally:**
   ```bash
   ./scripts/benchmark.sh

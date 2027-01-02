@@ -3,21 +3,26 @@
 from pathlib import Path
 
 ENV = {
-    "version": "v0.10.0",
+    "version": "v0.11.0",
     "os": "CachyOS Linux",
     "cpu": "AMD Ryzen 7 5700X (16T)",
     "runs": 5,
-    "binary_mib": 14.66,
+    "binary_mib": 16.64,
 }
 
-# Exact median latencies (ms) and official speedups measured via `./scripts/benchmark.sh` on v0.10.0
+# Exact median latencies (ms) and official speedups measured via `./scripts/benchmark.sh` on v0.11.0
 # (1 warmup + 5 timed runs, --release, 7-Zip 26.06, KDE ark 26.12.0).
 ROWS = [
-    ("Cold listing (10,000 files, .zip)", 8.0, 73.6, None, 9.21),
-    ("Small-file extract (5,000 files, .zip)", 42.9, 291.2, 413.3, 6.78),
-    ("Large extract (256 MiB, .zip)", 31.0, 520.9, 418.6, 16.79),
-    ("Large extract (256 MiB, .tar.zst)", 274.1, 251.5, 357.2, 0.92),
-    ("Quick Preview (50 reads, 5k .zip)", 1.3, 151.9, None, 116.09),
+    ("Cold listing (10,000 files, .zip)", 7.8, 72.3, None, 9.24),
+    ("Small-file extract (5,000 files, .zip)", 43.0, 288.2, 402.8, 6.70),
+    ("Large extract (256 MiB, .zip)", 29.9, 516.0, 415.0, 17.26),
+    ("Large extract (256 MiB, .tar.zst)", 170.6, 270.3, 344.6, 1.58),
+    ("Quick Preview (50 reads, 5k .zip)", 1.3, 151.8, None, 119.07),
+    ("Cold listing (10,000 files, .7z)", 10.5, 39.6, None, 3.78),
+    ("Preview (25 reads, .7z non-solid)", 6.8, 24.2, None, 3.57),
+    ("Preview (5 reads, .7z solid)", 655.8, 622.5, None, 0.95),
+    ("Extract (64 MiB, .7z solid)", 451.1, 337.6, None, 0.75),
+    ("Extract (16 MiB, .7z non-solid)", 14.9, 96.1, None, 6.47),
 ]
 
 
