@@ -565,3 +565,68 @@ fn format_cab_attrs(file: &cab::FileEntry) -> String {
     }
     s
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::archive::native_tar::BombPolicy;
+    use std::io::Cursor;
+
+    #[test]
+    fn cab_bomb_guard_is_not_diluted_by_preceding_normal_file() {
+        // Folder 0: 128 KiB of incompressible-ish data; Folder 1: 512 KiB of zeros (MSZIP bomb).
+        let decoy: Vec<u8> = (0u32..(128 * 1024))
+            .map(|i| ((i.wrapping_mul(131) ^ (i >> 3)) & 0xFF) as u8)
+            .collect();
+        let bomb = vec![0u8; 512 * 1024];
+
+        let mut builder = cab::CabinetBuilder::new();
+        builder
+            .add_folder(CompressionType::None)
+            .add_file("decoy.bin");
+        builder
+            .add_folder(CompressionType::MsZip)
+            .add_file("bomb.bin");
+        let mut writer = builder.build(Cursor::new(Vec::new())).unwrap();
+        let mut idx = 0;
+        while let Some(mut w) = writer.next_file().unwrap() {
+            w.write_all(if idx == 0 { &decoy } else { &bomb }).unwrap();
+            idx += 1;
+        }
+        let cab_bytes = writer.finish().unwrap().into_inner();
+
+        let tight = BombPolicy {
+            min_bytes_before_ratio_check: 64 * 1024,
+            max_ratio: 50,
+            max_bytes: 2 * 1024 * 1024,
+        };
+        let compressed_read = Arc::new(AtomicU64::new(0));
+        let reader = CountingSeekReader::new(Cursor::new(cab_bytes), Arc::clone(&compressed_read));
+        let mut cabinet = Cabinet::new(reader).unwrap();
+
+        // Read decoy first, then reset compressed_read (exact behavior of NativeCabBackend).
+        let mut sink = Vec::new();
+        compressed_read.store(0, Ordering::Relaxed);
+        let mut decoy_reader = BombGuardReader::new(
+            cabinet.read_file("decoy.bin").unwrap(),
+            Arc::clone(&compressed_read),
+            tight,
+        );
+        decoy_reader.read_to_end(&mut sink).unwrap();
+        assert_eq!(sink.len(), decoy.len());
+        drop(decoy_reader);
+
+        // Now read the bomb file with reset counter: must trip the expansion ratio guard.
+        compressed_read.store(0, Ordering::Relaxed);
+        let mut bomb_reader = BombGuardReader::new(
+            cabinet.read_file("bomb.bin").unwrap(),
+            Arc::clone(&compressed_read),
+            tight,
+        );
+        let err = bomb_reader.read_to_end(&mut Vec::new()).unwrap_err();
+        assert!(
+            err.to_string().contains("Decompression bomb detected"),
+            "expected bomb error, got: {err}"
+        );
+    }
+}

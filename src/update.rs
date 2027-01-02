@@ -719,11 +719,26 @@ fn atomic_replace_appimage(
 }
 
 #[cfg(not(windows))]
+const MAX_TARBALL_UNPACKED_BYTES: u64 = MAX_ASSET_BYTES * 4;
+
+#[cfg(not(windows))]
 fn safe_tar_extract_regular_files(tar_gz_path: &Path, dest: &Path) -> Result<(), String> {
+    safe_tar_extract_regular_files_bounded(tar_gz_path, dest, MAX_TARBALL_UNPACKED_BYTES)
+}
+
+#[cfg(not(windows))]
+fn safe_tar_extract_regular_files_bounded(
+    tar_gz_path: &Path,
+    dest: &Path,
+    max_unpacked_bytes: u64,
+) -> Result<(), String> {
     let file = fs::File::open(tar_gz_path).map_err(|e| e.to_string())?;
     let decoder = flate2::read::MultiGzDecoder::new(io::BufReader::new(file));
     let mut archive = tar::Archive::new(decoder);
     let entries = archive.entries().map_err(|e| e.to_string())?;
+    let mut total_written: u64 = 0;
+    let mut buf = [0u8; 32 * 1024];
+
     for entry in entries {
         let mut entry = entry.map_err(|e| e.to_string())?;
         let etype = entry.header().entry_type();
@@ -757,7 +772,21 @@ fn safe_tar_extract_regular_files(tar_gz_path: &Path, dest: &Path) -> Result<(),
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
             let mut f = fs::File::create(&out).map_err(|e| e.to_string())?;
-            io::copy(&mut entry, &mut f).map_err(|e| e.to_string())?;
+            loop {
+                let n = entry.read(&mut buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                total_written = total_written.saturating_add(n as u64);
+                if total_written > max_unpacked_bytes {
+                    drop(f);
+                    let _ = fs::remove_file(&out);
+                    return Err(format!(
+                        "Update tarball exceeded safety unpacked limit ({max_unpacked_bytes} bytes)"
+                    ));
+                }
+                f.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            }
         }
     }
     Ok(())
@@ -2289,6 +2318,41 @@ mod tests {
         if !is_root {
             assert!(!writable);
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn safe_tar_extract_rejects_oversized_unpacked_payload() {
+        use flate2::{Compression, write::GzEncoder};
+
+        let dir = tempfile::tempdir().unwrap();
+        let tgz_path = dir.path().join("update.tar.gz");
+        let dest = dir.path().join("out");
+        fs::create_dir_all(&dest).unwrap();
+
+        let mut tar_buf = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_buf);
+            let payload = vec![0u8; 64 * 1024];
+            let mut header = tar::Header::new_gnu();
+            header.set_size(payload.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "mithrilzip", &payload[..])
+                .unwrap();
+            builder.finish().unwrap();
+        }
+        let mut gz = GzEncoder::new(Vec::new(), Compression::best());
+        gz.write_all(&tar_buf).unwrap();
+        fs::write(&tgz_path, gz.finish().unwrap()).unwrap();
+
+        let err = safe_tar_extract_regular_files_bounded(&tgz_path, &dest, 8 * 1024).unwrap_err();
+        assert!(err.contains("safety unpacked limit"), "unexpected: {err}");
+        assert!(
+            !dest.join("mithrilzip").exists(),
+            "partial oversized file must be deleted"
+        );
     }
 
     #[cfg(windows)]

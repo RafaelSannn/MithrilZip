@@ -506,3 +506,125 @@ fn deb_and_iso_entries_with_dot_dot_names_never_escape_on_listing() {
             .all(|e| !e.path.split('/').any(|p| p == ".."))
     );
 }
+
+#[test]
+fn iso_symlink_is_marked_special_and_blocked() {
+    let dir = tmp();
+    let iso = dir.path().join("symlink.iso");
+    let mut tree = Tree::new();
+    tree.insert("ok.txt", Node::file(Content::bytes("safe")))
+        .unwrap();
+    tree.insert("docs/escape", Node::symlink("../../etc/passwd"))
+        .unwrap();
+    let options = hadris_iso::IsoOptions::default()
+        .with_id(hadris_iso::IsoId::Volume, "SYMLINKISO")
+        .with_rock_ridge();
+    let size = hadris_iso::plan(&tree, &options).unwrap().size();
+    let mut dev = MemDevice::new(vec![0u8; size as usize], block());
+    hadris_iso::sync::write(&mut dev, &tree, &options).unwrap();
+    fs::write(&iso, dev.into_inner()).unwrap();
+
+    let stop = AtomicBool::new(false);
+    let eng = engine();
+    let a = eng.open(&iso, None, &stop).unwrap();
+    assert_eq!(a.backend, BackendKind::NativeIso);
+    let sym_id = a
+        .entries
+        .iter()
+        .position(|e| e.path == "docs/escape")
+        .expect("symlink listed");
+    assert!(a.entries[sym_id].is_special());
+    assert!(eng.read_entry_bytes(&a, sym_id, None, 64, &stop).is_err());
+
+    let out = dir.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    assert!(eng.extract(&a, &out, None, None, &stop).is_err());
+    assert!(!out.join("docs/escape").exists());
+}
+
+#[test]
+fn deb_gnu_long_filename_table_roundtrips() {
+    let dir = tmp();
+    let deb = dir.path().join("gnu_long.deb");
+    let control = gz(&tar_bytes(&[("./control", b"Package: gnu\n")]));
+    let data = gz(&tar_bytes(&[("./usr/bin/tool", b"tool-bytes")]));
+    let long_name = "very_long_member_name_for_gnu_ar.txt";
+    let long_payload = b"gnu-strtab-payload";
+
+    let mut out = b"!<arch>\n".to_vec();
+    ar_member(&mut out, "debian-binary", b"2.0\n");
+    // GNU `//` string table containing `<long_name>/\n`.
+    let strtab = format!("{long_name}/\n");
+    ar_member(&mut out, "//", strtab.as_bytes());
+    ar_member(&mut out, "/0", long_payload);
+    ar_member(&mut out, "control.tar.gz", &control);
+    ar_member(&mut out, "data.tar.gz", &data);
+    fs::write(&deb, out).unwrap();
+
+    let stop = AtomicBool::new(false);
+    let eng = engine();
+    let a = eng.open(&deb, None, &stop).unwrap();
+    assert_eq!(a.backend, BackendKind::NativeDeb);
+    let id = a
+        .entries
+        .iter()
+        .position(|e| e.path == long_name)
+        .expect("GNU long name listed");
+    let pv = eng.read_entry_bytes(&a, id, None, 64, &stop).unwrap();
+    assert_eq!(pv.data, long_payload);
+
+    let ext = dir.path().join("out");
+    fs::create_dir_all(&ext).unwrap();
+    eng.extract(&a, &ext, None, None, &stop).unwrap();
+    assert_eq!(fs::read(ext.join(long_name)).unwrap(), long_payload);
+}
+
+#[test]
+fn deb_unsupported_tar_compression_falls_back_to_sevenzip() {
+    let dir = tmp();
+    let deb = dir.path().join("unsupported_member.deb");
+    let control = gz(&tar_bytes(&[("./control", b"Package: legacy\n")]));
+    // `data.tar.unknown` is outside the native codec set -> NativeDeb must fall back to 7-Zip.
+    let mut out = b"!<arch>\n".to_vec();
+    ar_member(&mut out, "debian-binary", b"2.0\n");
+    ar_member(&mut out, "control.tar.gz", &control);
+    ar_member(&mut out, "data.tar.unknown", b"unsupported-payload");
+    fs::write(&deb, out).unwrap();
+
+    let stop = AtomicBool::new(false);
+    let a = engine().open(&deb, None, &stop).unwrap();
+    assert_eq!(a.backend, BackendKind::SevenZip);
+}
+
+#[test]
+fn cab_conflicting_file_and_folder_paths_are_rejected() {
+    let dir = tmp();
+    let p = dir.path().join("conflict.cab");
+    make_cab(
+        &p,
+        cab::CompressionType::None,
+        &[
+            ("sub", b"as-file".to_vec()),
+            ("sub\\child.txt", b"in-dir".to_vec()),
+        ],
+    );
+    let stop = AtomicBool::new(false);
+    let eng = engine();
+    let a = eng.open(&p, None, &stop).unwrap();
+    assert_eq!(a.backend, BackendKind::NativeCab);
+    let sub_id = a.entries.iter().position(|e| e.path == "sub").unwrap();
+    let child_id = a
+        .entries
+        .iter()
+        .position(|e| e.path == "sub/child.txt")
+        .unwrap();
+    let out = dir.path().join("out");
+    fs::create_dir_all(&out).unwrap();
+    let err = eng
+        .extract(&a, &out, Some(&[sub_id, child_id]), None, &stop)
+        .unwrap_err();
+    assert!(
+        err.detail.contains("both a file and a folder"),
+        "unexpected error: {err}"
+    );
+}
