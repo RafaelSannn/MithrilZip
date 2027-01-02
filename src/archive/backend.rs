@@ -390,7 +390,13 @@ impl ArchiveBackend for SevenZipBackend<'_> {
         let mut total_bytes = 0u64;
         for entry in req.selected {
             if !entry.directory {
-                names.extend(entry.stored.as_deref());
+                if req.archive.backend == BackendKind::NativeCab {
+                    // `NativeCab` keeps raw backslash paths in `stored` for `cab::Cabinet`,
+                    // whereas `7zz` on POSIX matches normalized `/` paths in listfiles.
+                    names.push(entry.path.as_str());
+                } else {
+                    names.extend(entry.stored.as_deref());
+                }
                 total_bytes = total_bytes.saturating_add(entry.size.unwrap_or(0));
             }
         }

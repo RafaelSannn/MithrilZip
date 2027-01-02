@@ -401,7 +401,14 @@ fn cab_large_solid_mszip_folder_falls_back_cleanly() {
     let dir = tmp();
     let p = dir.path().join("many.cab");
     let files: Vec<(String, Vec<u8>)> = (0..12)
-        .map(|i| (format!("f{i:02}.txt"), format!("payload-{i}").into_bytes()))
+        .map(|i| {
+            let name = if i % 2 == 0 {
+                format!("sub\\f{i:02}.txt")
+            } else {
+                format!("f{i:02}.txt")
+            };
+            (name, format!("payload-{i}").into_bytes())
+        })
         .collect();
     let refs: Vec<(&str, Vec<u8>)> = files.iter().map(|(n, d)| (n.as_str(), d.clone())).collect();
     make_cab(&p, cab::CompressionType::MsZip, &refs);
@@ -412,14 +419,15 @@ fn cab_large_solid_mszip_folder_falls_back_cleanly() {
     };
     let a = eng.open(&p, None, &stop).unwrap();
     assert_eq!(a.backend, BackendKind::NativeCab);
-    assert_eq!(a.entries.len(), 12);
+    assert_eq!(a.entries.iter().filter(|e| !e.directory).count(), 12);
 
-    // Extracting >8 files from one solid MSZIP folder delegates to 7z/7zz seamlessly.
+    // Extracting >8 files from one solid MSZIP folder delegates to 7z/7zz seamlessly
+    // (including nested `sub\` CAB paths on Linux and Windows).
     let out = dir.path().join("out");
     fs::create_dir_all(&out).unwrap();
     eng.extract(&a, &out, None, None, &stop).unwrap();
     for (name, data) in &files {
-        assert_eq!(fs::read(out.join(name)).unwrap(), *data);
+        assert_eq!(fs::read(out.join(name.replace('\\', "/"))).unwrap(), *data);
     }
     eng.test(&a, None, &stop).unwrap();
 }

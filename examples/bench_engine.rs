@@ -1,10 +1,13 @@
 #![forbid(unsafe_code)]
 
+use flate2::{Compression, write::GzEncoder};
+use hadris_fs::{Content, Node, Tree};
+use hadris_storage::{BlockSize, MemDevice};
 use mithrilzip::archive::{BackendKind, Engine, SevenZipExtractMode};
 use std::{
     env,
     fs::{self, File},
-    io::Write,
+    io::{Cursor, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::AtomicBool,
@@ -196,6 +199,134 @@ fn generate_corpus(dir: &Path) {
         assert!(status.success(), "7zz failed creating nonsolid_lzma2.7z");
         let _ = fs::remove_dir_all(&src);
     }
+
+    // 5. Phase 5 container corpus (pure-Rust deterministic generators, no binary fixtures in git):
+    //    - disc_32mb.iso: ISO 9660 + Joliet + Rock Ridge, 500 files x 64 KiB (~32 MiB raw)
+    //    - pkg_16mb.deb: Debian package (ar + control.tar.gz + data.tar.gz), 250 files x 64 KiB (~16 MiB raw)
+    //    - native_8files.cab: MSZIP CAB with 8 files x 1 MiB (8 MiB raw, within <=8 native budget)
+    //    - solid_64files.cab: solid MSZIP CAB with 64 files x 128 KiB (8 MiB raw, >8 fallback to 7zz)
+    let disc_iso = dir.join("disc_32mb.iso");
+    if !disc_iso.is_file() {
+        let mut tree = Tree::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        for i in 0..500usize {
+            rng.fill_semi_compressible(&mut buf);
+            let name = format!("pkg_{:02}/file_{:04}.bin", i / 50, i);
+            tree.insert(&name, Node::file(Content::bytes(buf.clone())))
+                .unwrap();
+        }
+        let options = hadris_iso::IsoOptions::default()
+            .with_id(hadris_iso::IsoId::Volume, "MITHRILBENCH")
+            .with_joliet()
+            .with_rock_ridge();
+        let size = hadris_iso::plan(&tree, &options).unwrap().size();
+        let block = BlockSize::new(2048).unwrap();
+        let mut dev = MemDevice::new(vec![0u8; size as usize], block);
+        hadris_iso::sync::write(&mut dev, &tree, &options).unwrap();
+        fs::write(&disc_iso, dev.into_inner()).unwrap();
+    }
+
+    let pkg_deb = dir.join("pkg_16mb.deb");
+    if !pkg_deb.is_file() {
+        fn ar_member(out: &mut Vec<u8>, name: &str, data: &[u8]) {
+            let hdr = format!(
+                "{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+                0,
+                0,
+                0,
+                "100644",
+                data.len()
+            );
+            assert_eq!(hdr.len(), 60);
+            out.extend_from_slice(hdr.as_bytes());
+            out.extend_from_slice(data);
+            if data.len() % 2 == 1 {
+                out.push(b'\n');
+            }
+        }
+
+        let control_tar = {
+            let mut b = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+            let ctrl = b"Package: mithril-bench\nVersion: 0.11.3\nArchitecture: amd64\n";
+            let mut h = tar::Header::new_gnu();
+            h.set_size(ctrl.len() as u64);
+            h.set_mode(0o644);
+            h.set_mtime(1_700_000_000);
+            h.set_cksum();
+            b.append_data(&mut h, "./control", ctrl.as_slice()).unwrap();
+            b.into_inner().unwrap().finish().unwrap()
+        };
+
+        let data_tar = {
+            let mut b = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+            let mut buf = vec![0u8; 64 * 1024];
+            for i in 0..250usize {
+                rng.fill_semi_compressible(&mut buf);
+                let name = format!("./usr/share/mithril/mod_{:02}/asset_{:04}.dat", i / 25, i);
+                let mut h = tar::Header::new_gnu();
+                h.set_size(buf.len() as u64);
+                h.set_mode(0o644);
+                h.set_mtime(1_700_000_000);
+                h.set_cksum();
+                b.append_data(&mut h, &name, buf.as_slice()).unwrap();
+            }
+            b.into_inner().unwrap().finish().unwrap()
+        };
+
+        let mut out = b"!<arch>\n".to_vec();
+        ar_member(&mut out, "debian-binary", b"2.0\n");
+        ar_member(&mut out, "control.tar.gz", &control_tar);
+        ar_member(&mut out, "data.tar.gz", &data_tar);
+        fs::write(&pkg_deb, out).unwrap();
+    }
+
+    let native_cab = dir.join("native_8files.cab");
+    if !native_cab.is_file() {
+        let mut files = Vec::with_capacity(8);
+        let mut buf = vec![0u8; 1024 * 1024];
+        for i in 0..8usize {
+            rng.fill_semi_compressible(&mut buf);
+            files.push((format!("assets\\pack_{i:02}.bin"), buf.clone()));
+        }
+        let mut builder = cab::CabinetBuilder::new();
+        {
+            let folder = builder.add_folder(cab::CompressionType::MsZip);
+            for (name, _) in &files {
+                folder.add_file(name.as_str());
+            }
+        }
+        let mut writer = builder.build(Cursor::new(Vec::new())).unwrap();
+        let mut i = 0;
+        while let Some(mut w) = writer.next_file().unwrap() {
+            w.write_all(&files[i].1).unwrap();
+            i += 1;
+        }
+        fs::write(&native_cab, writer.finish().unwrap().into_inner()).unwrap();
+    }
+
+    let solid_cab = dir.join("solid_64files.cab");
+    if !solid_cab.is_file() {
+        let mut files = Vec::with_capacity(64);
+        let mut buf = vec![0u8; 128 * 1024];
+        for i in 0..64usize {
+            rng.fill_semi_compressible(&mut buf);
+            files.push((format!("pkg_{:02}\\item_{:03}.bin", i / 16, i), buf.clone()));
+        }
+        let mut builder = cab::CabinetBuilder::new();
+        {
+            let folder = builder.add_folder(cab::CompressionType::MsZip);
+            for (name, _) in &files {
+                folder.add_file(name.as_str());
+            }
+        }
+        let mut writer = builder.build(Cursor::new(Vec::new())).unwrap();
+        let mut i = 0;
+        while let Some(mut w) = writer.next_file().unwrap() {
+            w.write_all(&files[i].1).unwrap();
+            i += 1;
+        }
+        fs::write(&solid_cab, writer.finish().unwrap().into_inner()).unwrap();
+    }
 }
 
 fn discover_7z() -> PathBuf {
@@ -240,7 +371,12 @@ fn main() {
             assert!(
                 matches!(
                     archive.backend,
-                    BackendKind::NativeZip | BackendKind::NativeTar | BackendKind::NativeSevenZip
+                    BackendKind::NativeZip
+                        | BackendKind::NativeTar
+                        | BackendKind::NativeSevenZip
+                        | BackendKind::NativeIso
+                        | BackendKind::NativeDeb
+                        | BackendKind::NativeCab
                 ),
                 "expected native backend, got {:?}",
                 archive.backend
@@ -255,7 +391,12 @@ fn main() {
             assert!(
                 matches!(
                     backend,
-                    BackendKind::NativeZip | BackendKind::NativeTar | BackendKind::NativeSevenZip
+                    BackendKind::NativeZip
+                        | BackendKind::NativeTar
+                        | BackendKind::NativeSevenZip
+                        | BackendKind::NativeIso
+                        | BackendKind::NativeDeb
+                        | BackendKind::NativeCab
                 ),
                 "expected native backend, got {:?}",
                 backend
@@ -289,16 +430,24 @@ fn main() {
             assert!(
                 matches!(
                     archive.backend,
-                    BackendKind::NativeZip | BackendKind::NativeSevenZip
+                    BackendKind::NativeZip
+                        | BackendKind::NativeSevenZip
+                        | BackendKind::NativeIso
+                        | BackendKind::NativeDeb
+                        | BackendKind::NativeCab
                 ),
-                "expected NativeZip or NativeSevenZip, got {:?}",
+                "expected native preview backend, got {:?}",
                 archive.backend
             );
             let files: Vec<usize> = archive
                 .entries
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| !e.directory)
+                .filter(|(_, e)| {
+                    !e.directory
+                        && (archive.backend != BackendKind::NativeDeb
+                            || e.path.starts_with("data/"))
+                })
                 .map(|(i, _)| i)
                 .collect();
             let stride = (files.len() / count.max(1)).max(1);
@@ -341,6 +490,49 @@ fn main() {
                     .expect("7zz preview");
                 assert!(out.status.success(), "7zz x -so failed for {name}");
                 total_bytes += out.stdout.len();
+            }
+            let ms = t0.elapsed().as_secs_f64() * 1000.0;
+            assert!(total_bytes > 0);
+            println!("{ms:.3}");
+        }
+        "preview-7z-deb" => {
+            let path = PathBuf::from(&args[2]);
+            let count: usize = args[3].parse().unwrap();
+            let seven_z = discover_7z();
+            let archive = engine.open(&path, None, &stop).expect("open deb archive");
+            let files: Vec<String> = archive
+                .entries
+                .iter()
+                .filter(|e| !e.directory && e.path.starts_with("data/"))
+                .map(|e| e.path["data/".len()..].to_owned())
+                .collect();
+            let stride = (files.len() / count.max(1)).max(1);
+            let t0 = Instant::now();
+            let mut total_bytes = 0usize;
+            for i in 0..count {
+                let name = &files[(i * stride) % files.len()];
+                let mut p1 = Command::new(&seven_z)
+                    .args(["x", "-so", "-bb0", "-bsp0", "-y", "--"])
+                    .arg(&path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .expect("7zz deb stage1");
+                let p2 = Command::new(&seven_z)
+                    .args(["x", "-si", "-ttar", "-so", "-bb0", "-bsp0", "-y", "--"])
+                    .arg(name)
+                    .stdin(p1.stdout.take().unwrap())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .output()
+                    .expect("7zz deb stage2");
+                let s1 = p1.wait().expect("wait stage1");
+                assert!(
+                    s1.success() && p2.status.success(),
+                    "7zz deb preview failed for {name}"
+                );
+                total_bytes += p2.stdout.len();
             }
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             assert!(total_bytes > 0);

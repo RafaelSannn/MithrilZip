@@ -57,7 +57,7 @@
 
 ## Why MithrilZip
 
-> **16.64 MiB** stripped Rust binary · **7.9 ms** 10,000-file `.zip` cold listing · **17.99×** faster 256 MiB `.zip` extraction vs `7zz` · **112.44×** faster Quick Preview · **Zero telemetry**
+> **16.64 MiB** stripped Rust binary · **8.5 ms** 10,000-file `.zip` cold listing · **18.45×** faster 256 MiB `.zip` extraction vs `7zz` · **120.59×** faster Quick Preview · **Zero telemetry**
 
 <table>
   <tr>
@@ -265,16 +265,25 @@ gh attestation verify MithrilZip-Setup-win-x64.exe --repo RafaelSannn/MithrilZip
 
 | Scenario | MithrilZip `v0.11.3` | `7zz 26.06` | KDE `ark -b` | Speedup vs `7zz` | Speedup vs `ark` |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| **Cold listing** (10,000 files, `.zip`) | **7.9 ms** | 72.6 ms | N/A | **9.20×** | N/A |
-| **Small-file extract** (5,000 files, `.zip`) | **42.9 ms** | 288.1 ms | 404.7 ms | **6.71×** | **9.43×** |
-| **Large extract** (16 files, 256 MiB `.zip`) | **29.0 ms** | 521.9 ms | 416.5 ms | **17.99×** | **14.36×** |
-| **Large extract** (16 files, 256 MiB `.tar.zst`) | **166.9 ms** | 255.4 ms | 344.3 ms | **1.53×** | **2.06×** |
-| **Quick Preview** (50 reads, 5k `.zip`) | **1.3 ms** | 151.1 ms | N/A | **112.44×** | N/A |
-| **Cold listing** (10,000 files, `.7z`) | **10.4 ms** | 39.3 ms | N/A | **3.77×** | N/A |
-| **Quick Preview** (25 reads, `.7z` non-solid) | **6.9 ms** | 23.6 ms | N/A | **3.43×** | N/A |
-| **Quick Preview** (5 reads, `.7z` solid) | **686.0 ms** | 666.0 ms | N/A | **0.97×** | N/A |
-| **Solid extract** (1,000 files, 64 MiB `.7z`) | **468.4 ms** | 368.3 ms | N/A | **0.79×** | N/A |
-| **Non-solid extract** (500 files, 16 MiB `.7z`) | **14.7 ms** | 96.2 ms | N/A | **6.54×** | N/A |
+| **Cold listing** (10,000 files, `.zip`) | **8.5 ms** | 72.9 ms | N/A | **8.61×** | N/A |
+| **Small-file extract** (5,000 files, `.zip`) | **43.5 ms** | 296.3 ms | 402.6 ms | **6.81×** | **9.25×** |
+| **Large extract** (16 files, 256 MiB `.zip`) | **28.4 ms** | 523.4 ms | 422.4 ms | **18.45×** | **14.89×** |
+| **Large extract** (16 files, 256 MiB `.tar.zst`) | **172.6 ms** | 246.5 ms | 341.1 ms | **1.43×** | **1.98×** |
+| **Quick Preview** (50 reads, 5k `.zip`) | **1.3 ms** | 154.0 ms | N/A | **120.59×** | N/A |
+| **Cold listing** (10,000 files, `.7z`) | **10.6 ms** | 39.2 ms | N/A | **3.70×** | N/A |
+| **Quick Preview** (25 reads, `.7z` non-solid) | **6.8 ms** | 24.4 ms | N/A | **3.62×** | N/A |
+| **Quick Preview** (5 reads, `.7z` solid) | **675.7 ms** | 639.7 ms | N/A | **0.95×** | N/A |
+| **Solid extract** (1,000 files, 64 MiB `.7z`) | **461.3 ms** | 354.8 ms | N/A | **0.77×** | N/A |
+| **Non-solid extract** (500 files, 16 MiB `.7z`) | **14.7 ms** | 96.1 ms | N/A | **6.52×** | N/A |
+| **Cold listing** (500 files, 32 MiB `.iso`) | **0.7 ms** | 2.5 ms | N/A | **3.68×** | N/A |
+| **Extract** (500 files, 32 MiB `.iso`) | **21.6 ms** | 17.8 ms | N/A | **0.82×** | N/A |
+| **Quick Preview** (25 seek reads, 32 MiB `.iso`) | **0.7 ms** | 19.6 ms | N/A | **26.99×** | N/A |
+| **Cold listing** (250 files, `.deb` `data.tar.gz`) | **13.4 ms** | 30.0 ms | N/A | **2.24×** | N/A |
+| **Extract** (250 files, 16 MiB `.deb`) | **32.4 ms** | 30.8 ms | N/A | **0.95×** | N/A |
+| **Quick Preview** (10 reads, 16 MiB `.deb`) | **59.3 ms** | 302.8 ms | N/A | **5.11×** | N/A |
+| **Cold listing** (64 files, solid MSZIP `.cab`) | **0.1 ms** | 0.9 ms | N/A | **6.99×** | N/A |
+| **Extract** (8 files, 8 MiB `.cab` native) | **47.2 ms** | 19.8 ms | N/A | **0.42×** | N/A |
+| **Extract** (64 files, 8 MiB `.cab` `7zz` fallback) | **24.9 ms** | 20.2 ms | N/A | **0.81×** | N/A |
 
 <details>
 <summary>Full methodology, hardware specs, stream codecs (<code>.gz</code>/<code>.bz2</code>/<code>.xz</code>), caveats &amp; reproduction</summary>
@@ -284,11 +293,11 @@ gh attestation verify MithrilZip-Setup-win-x64.exe --repo RafaelSannn/MithrilZip
 - **Methodology:** Deterministic synthetic corpus in `/tmp/mithrilzip-bench` (removed on exit). Every engine runs **1 warmup + 5 timed runs** into a fresh empty directory; median wall time is reported.
 - **Standalone stream codecs (`v0.10.0`, 48 MiB text payload, `--release`, best of 3):** `.gz` **213 ms** vs `7zz` 225 ms (**1.06× faster**, RSS 12/12 MiB); `.bz2` 2290 ms vs `7zz` **595 ms** (RSS 12/12 MiB); `.xz` 1135 ms vs `7zz` **348 ms** (RSS 17/12 MiB).
 - **Honest caveats:**
-  1. Single-pass `extract_direct` improved 256 MiB `.tar.zst` from `274.1 ms` (`0.92×` in `v0.10.0`) to **`166.9 ms`** (**`1.53×` vs `7zz`**, **`2.06×` vs `ark -b`**).
-  2. On solid `.7z` (64 MiB LZMA2), pure-Rust extraction (`468.4 ms` vs `368.3 ms`, `0.79×`) and deep solid preview (`686.0 ms` vs `666.0 ms`, `0.97×`) trail `7zz`'s ASM LZMA2 decoder — therefore `Auto` mode delegates solid `.7z` extraction and deep solid previews (> 4 MiB scan budget) to `7zz`, while keeping `.7z` listing (`3.77×`), non-solid preview (`3.43×`), and non-solid extraction (`6.54×`) native.
+  1. Single-pass `extract_direct` improved 256 MiB `.tar.zst` from `274.1 ms` (`0.92×` in `v0.10.0`) to **`172.6 ms`** (**`1.43×` vs `7zz`**, **`1.98×` vs `ark -b`**).
+  2. On solid `.7z` (64 MiB LZMA2), pure-Rust extraction (`461.3 ms` vs `354.8 ms`, `0.77×`) and deep solid preview (`675.7 ms` vs `639.7 ms`, `0.95×`) trail `7zz`'s ASM LZMA2 decoder — therefore `Auto` mode delegates solid `.7z` extraction and deep solid previews (> 4 MiB scan budget) to `7zz`, while keeping `.7z` listing (`3.70×`), non-solid preview (`3.62×`), and non-solid extraction (`6.52×`) native.
   3. Single-threaded pure-Rust `.xz` (`lzma-rust2`) and `.bz2` (`bzip2`/`libbz2-rs-sys`) decoders are >3× slower than multi-threaded `7zz` on large files — therefore MithrilZip automatically delegates `.xz`/`.bz2` (and `.tar.xz`/`.tar.bz2`) above **8 MiB packed** to `7zz`, keeping smaller archives native with zero process spawn.
-  4. Native `.iso`, `.deb`, and `.cab` are not yet included in `scripts/benchmark.sh`, so no benchmark numbers are claimed for them.
-  5. All ZIP extraction numbers include Zip-Slip, symlink, `BombGuardReader`, CRC-32, and post-extraction staging verification.
+  4. On `.cab`, native listing (`6.99×`) and `7zz` fallback for `> 8` solid files (`0.81×`) perform well, whereas native extraction of an 8-file solid MSZIP folder (`47.2 ms` vs `19.8 ms`, `0.42×`) trails `7zz` because `cab` 0.6 re-decompresses the solid folder per file; lowering the solid-folder native budget from `8` to `1–2` is recommended.
+  5. All extraction numbers include Zip-Slip, symlink, `BombGuardReader`, CRC-32, and post-extraction staging verification.
 - **Reproduce locally:**
   ```bash
   ./scripts/benchmark.sh

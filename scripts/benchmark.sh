@@ -157,6 +157,33 @@ def run_extract_7z_tar_zst(arc, tag):
         return (time.perf_counter() - t0) * 1000.0
     return measure_ms(_run)
 
+def run_list_7z_deb(arc):
+    def _run():
+        t0 = time.perf_counter()
+        p1 = subprocess.Popen([seven_z, "x", "-so", "-y", "--", arc], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        p2 = subprocess.Popen([seven_z, "l", "-si", "-ttar", "-slt"], stdin=p1.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        p1.stdout.close()
+        rc2 = p2.wait()
+        rc1 = p1.wait()
+        if rc1 != 0 or rc2 != 0:
+            raise RuntimeError(f"7zz deb list pipe failed: {rc1}, {rc2}")
+        return (time.perf_counter() - t0) * 1000.0
+    return measure_ms(_run)
+
+def run_extract_7z_deb(arc, tag):
+    def _run():
+        d = fresh_dir(f"out_7z_{tag}")
+        t0 = time.perf_counter()
+        p1 = subprocess.Popen([seven_z, "x", "-so", "-y", "--", arc], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        p2 = subprocess.Popen([seven_z, "x", "-si", "-ttar", "-y", f"-o{d}"], stdin=p1.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        p1.stdout.close()
+        rc2 = p2.wait()
+        rc1 = p1.wait()
+        if rc1 != 0 or rc2 != 0:
+            raise RuntimeError(f"7zz deb extract pipe failed: {rc1}, {rc2}")
+        return (time.perf_counter() - t0) * 1000.0
+    return measure_ms(_run)
+
 def run_extract_ark(arc, tag):
     if not ark_bin:
         return None
@@ -179,6 +206,10 @@ large_tzst = os.path.join(bench_dir, "large_250mb.tar.zst")
 cold_10k_7z = os.path.join(bench_dir, "cold_10k.7z")
 solid_7z = os.path.join(bench_dir, "solid_lzma2.7z")
 nonsolid_7z = os.path.join(bench_dir, "nonsolid_lzma2.7z")
+disc_iso = os.path.join(bench_dir, "disc_32mb.iso")
+pkg_deb = os.path.join(bench_dir, "pkg_16mb.deb")
+native_cab = os.path.join(bench_dir, "native_8files.cab")
+solid_cab = os.path.join(bench_dir, "solid_64files.cab")
 
 s1_native = measure_ms(lambda: run_internal_ms([bench_bin, "list-native", cold_10k]))
 s1_7z = measure_ms(lambda: run_timed_cmd([seven_z, "l", "-slt", "--", cold_10k]))
@@ -212,6 +243,33 @@ s7a_7z = run_extract_7z_zip(solid_7z, "solid_7z")
 
 s7b_native = run_extract_7z_native(nonsolid_7z, "nonsolid_7z")
 s7b_7z = run_extract_7z_zip(nonsolid_7z, "nonsolid_7z")
+
+s8a_native = measure_ms(lambda: run_internal_ms([bench_bin, "list-native", disc_iso]))
+s8a_7z = measure_ms(lambda: run_timed_cmd([seven_z, "l", "-slt", "--", disc_iso]))
+
+s8b_native = run_extract_native(disc_iso, "disc_iso")
+s8b_7z = run_extract_7z_zip(disc_iso, "disc_iso")
+
+s8c_native = measure_ms(lambda: run_internal_ms([bench_bin, "preview-native", disc_iso, "25"]))
+s8c_7z = measure_ms(lambda: run_internal_ms([bench_bin, "preview-7z", disc_iso, "25"]))
+
+s9a_native = measure_ms(lambda: run_internal_ms([bench_bin, "list-native", pkg_deb]))
+s9a_7z = run_list_7z_deb(pkg_deb)
+
+s9b_native = run_extract_native(pkg_deb, "pkg_deb")
+s9b_7z = run_extract_7z_deb(pkg_deb, "pkg_deb")
+
+s9c_native = measure_ms(lambda: run_internal_ms([bench_bin, "preview-native", pkg_deb, "10"]))
+s9c_7z = measure_ms(lambda: run_internal_ms([bench_bin, "preview-7z-deb", pkg_deb, "10"]))
+
+s10a_native = measure_ms(lambda: run_internal_ms([bench_bin, "list-native", solid_cab]))
+s10a_7z = measure_ms(lambda: run_timed_cmd([seven_z, "l", "-slt", "--", solid_cab]))
+
+s10b_native = run_extract_native(native_cab, "native_cab")
+s10b_7z = run_extract_7z_zip(native_cab, "native_cab")
+
+s10c_native = run_extract_native(solid_cab, "solid_cab")
+s10c_7z = run_extract_7z_zip(solid_cab, "solid_cab")
 
 rust_ver = cmd_out(["rustc", "+stable", "--version"]) if "+stable" in cargo_cmd else cmd_out(["rustc", "--version"])
 seven_lines = [l.strip() for l in cmd_out([seven_z, "i"]).splitlines() if l.strip()]
@@ -254,4 +312,13 @@ print(f"| **6A. Quick Preview `.7z` (non-solid)** (25 reads, 500-entry LZMA2, {o
 print(f"| **6B. Quick Preview `.7z` (solid)** (5 reads, 1,000-entry solid LZMA2, {os.path.getsize(solid_7z)/1048576:.1f} MiB) | {fmt(s6b_native)} | {fmt(s6b_7z)} | N/A | {speedup(s6b_7z, s6b_native)} | N/A |")
 print(f"| **7A. Solid extract `.7z`** (1,000 files, 64 MiB raw solid LZMA2, {os.path.getsize(solid_7z)/1048576:.1f} MiB packed) | {fmt(s7a_native)} | {fmt(s7a_7z)} | N/A | {speedup(s7a_7z, s7a_native)} | N/A |")
 print(f"| **7B. Non-solid extract `.7z`** (500 files, 16 MiB raw LZMA2, {os.path.getsize(nonsolid_7z)/1048576:.1f} MiB packed) | {fmt(s7b_native)} | {fmt(s7b_7z)} | N/A | {speedup(s7b_7z, s7b_native)} | N/A |")
+print(f"| **8A. Cold listing `.iso`** (500 files, ISO 9660/Joliet/RR, {os.path.getsize(disc_iso)/1048576:.1f} MiB) | {fmt(s8a_native)} | {fmt(s8a_7z)} | N/A | {speedup(s8a_7z, s8a_native)} | N/A |")
+print(f"| **8B. Extract `.iso`** (500 files, 32 MiB ISO 9660, {os.path.getsize(disc_iso)/1048576:.1f} MiB) | {fmt(s8b_native)} | {fmt(s8b_7z)} | N/A | {speedup(s8b_7z, s8b_native)} | N/A |")
+print(f"| **8C. Quick Preview `.iso`** (25 seek reads, 32 MiB ISO 9660) | {fmt(s8c_native)} | {fmt(s8c_7z)} | N/A | {speedup(s8c_7z, s8c_native)} | N/A |")
+print(f"| **9A. Cold listing `.deb`** (250 files inside `data.tar.gz`, {os.path.getsize(pkg_deb)/1048576:.1f} MiB packed) | {fmt(s9a_native)} | {fmt(s9a_7z)} | N/A | {speedup(s9a_7z, s9a_native)} | N/A |")
+print(f"| **9B. Extract `.deb`** (250 files, 16 MiB raw `data.tar.gz`, {os.path.getsize(pkg_deb)/1048576:.1f} MiB packed) | {fmt(s9b_native)} | {fmt(s9b_7z)} | N/A | {speedup(s9b_7z, s9b_native)} | N/A |")
+print(f"| **9C. Quick Preview `.deb`** (10 reads inside 16 MiB `data.tar.gz`) | {fmt(s9c_native)} | {fmt(s9c_7z)} | N/A | {speedup(s9c_7z, s9c_native)} | N/A |")
+print(f"| **10A. Cold listing `.cab`** (64 files, solid MSZIP, {os.path.getsize(solid_cab)/1048576:.1f} MiB) | {fmt(s10a_native)} | {fmt(s10a_7z)} | N/A | {speedup(s10a_7z, s10a_native)} | N/A |")
+print(f"| **10B. Extract `.cab` (`<= 8` files, native)** (8 files, 8 MiB raw MSZIP, {os.path.getsize(native_cab)/1048576:.1f} MiB packed) | {fmt(s10b_native)} | {fmt(s10b_7z)} | N/A | {speedup(s10b_7z, s10b_native)} | N/A |")
+print(f"| **10C. Extract `.cab` (`> 8` files, 7zz fallback)** (64 files, 8 MiB raw solid MSZIP, {os.path.getsize(solid_cab)/1048576:.1f} MiB packed) | {fmt(s10c_native)} | {fmt(s10c_7z)} | N/A | {speedup(s10c_7z, s10c_native)} | N/A |")
 PY

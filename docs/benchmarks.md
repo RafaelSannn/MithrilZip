@@ -27,24 +27,36 @@ Reproducible performance measurements comparing MithrilZip's **Hybrid Engine** (
 
 | Scenario | MithrilZip Native | `7zz 26.06` | Ark (`ark -b`) | Speedup vs `7zz` | Speedup vs `ark` |
 | --- | --- | --- | --- | ---: | ---: |
-| **1. Cold listing** (10,000 files, `.zip`, 6.3 MiB packed) | **7.9 ms** (min 7.8 / max 8.5) | **72.6 ms** (min 72.5 / max 72.9) | N/A | **9.20×** | N/A |
-| **2. Small-file extract** (5,000 files, ~100 MiB raw, 17.9 MiB `.zip`) | **42.9 ms** (min 42.7 / max 43.4) | **288.1 ms** (min 287.3 / max 290.1) | **404.7 ms** (min 401.9 / max 405.5) | **6.71×** | **9.43×** |
-| **3A. Large extract `.zip`** (16 files, 256 MiB raw, 42.2 MiB `.zip`) | **29.0 ms** (min 27.9 / max 29.5) | **521.9 ms** (min 520.0 / max 524.2) | **416.5 ms** (min 415.4 / max 419.5) | **17.99×** | **14.36×** |
-| **3B. Large extract `.tar.zst`** (16 files, 256 MiB raw, 41.2 MiB `.tar.zst`) | **166.9 ms** (min 164.5 / max 172.3) | **255.4 ms** (min 248.1 / max 260.6) | **344.3 ms** (min 340.9 / max 359.3) | **1.53×** | **2.06×** |
-| **4. Quick Preview** (50 reads inside 5,000-entry `.zip`) | **1.3 ms** (min 1.3 / max 1.6) | **151.1 ms** (min 150.7 / max 153.2) | N/A | **112.44×** | N/A |
-| **5. Cold listing `.7z`** (10,000 files, solid LZMA2, 3.5 MiB) | **10.4 ms** (min 10.3 / max 10.7) | **39.3 ms** (min 39.1 / max 39.5) | N/A | **3.77×** | N/A |
-| **6A. Quick Preview `.7z` (non-solid)** (25 reads, 500-entry LZMA2, 2.7 MiB) | **6.9 ms** (min 6.6 / max 6.9) | **23.6 ms** (min 23.0 / max 24.3) | N/A | **3.43×** | N/A |
-| **6B. Quick Preview `.7z` (solid)** (5 reads, 1,000-entry solid LZMA2, 9.4 MiB) | **686.0 ms** (min 676.1 / max 696.0) | **666.0 ms** (min 660.5 / max 669.7) | N/A | **0.97×** | N/A |
-| **7A. Solid extract `.7z`** (1,000 files, 64 MiB raw solid LZMA2, 9.4 MiB packed) | **468.4 ms** (min 467.1 / max 482.9) | **368.3 ms** (min 357.0 / max 376.9) | N/A | **0.79×** | N/A |
-| **7B. Non-solid extract `.7z`** (500 files, 16 MiB raw LZMA2, 2.7 MiB packed) | **14.7 ms** (min 14.4 / max 15.2) | **96.2 ms** (min 95.8 / max 97.0) | N/A | **6.54×** | N/A |
+| **1. Cold listing** (10,000 files, `.zip`, 6.3 MiB packed) | **8.5 ms** (min 8.0 / max 8.8) | **72.9 ms** (min 72.6 / max 75.3) | N/A | **8.61×** | N/A |
+| **2. Small-file extract** (5,000 files, ~100 MiB raw, 17.9 MiB `.zip`) | **43.5 ms** (min 42.3 / max 52.0) | **296.3 ms** (min 285.7 / max 297.7) | **402.6 ms** (min 398.4 / max 426.4) | **6.81×** | **9.25×** |
+| **3A. Large extract `.zip`** (16 files, 256 MiB raw, 42.2 MiB `.zip`) | **28.4 ms** (min 27.2 / max 31.3) | **523.4 ms** (min 522.5 / max 531.5) | **422.4 ms** (min 416.5 / max 433.4) | **18.45×** | **14.89×** |
+| **3B. Large extract `.tar.zst`** (16 files, 256 MiB raw, 41.2 MiB `.tar.zst`) | **172.6 ms** (min 168.2 / max 173.8) | **246.5 ms** (min 244.8 / max 251.2) | **341.1 ms** (min 340.1 / max 352.9) | **1.43×** | **1.98×** |
+| **4. Quick Preview** (50 reads inside 5,000-entry `.zip`) | **1.3 ms** (min 1.2 / max 1.3) | **154.0 ms** (min 152.0 / max 155.9) | N/A | **120.59×** | N/A |
+| **5. Cold listing `.7z`** (10,000 files, solid LZMA2, 3.5 MiB) | **10.6 ms** (min 10.4 / max 10.8) | **39.2 ms** (min 38.9 / max 39.3) | N/A | **3.70×** | N/A |
+| **6A. Quick Preview `.7z` (non-solid)** (25 reads, 500-entry LZMA2, 2.7 MiB) | **6.8 ms** (min 6.6 / max 7.3) | **24.4 ms** (min 23.0 / max 25.3) | N/A | **3.62×** | N/A |
+| **6B. Quick Preview `.7z` (solid)** (5 reads, 1,000-entry solid LZMA2, 9.4 MiB) | **675.7 ms** (min 635.6 / max 726.3) | **639.7 ms** (min 629.7 / max 711.7) | N/A | **0.95×** | N/A |
+| **7A. Solid extract `.7z`** (1,000 files, 64 MiB raw solid LZMA2, 9.4 MiB packed) | **461.3 ms** (min 445.8 / max 484.7) | **354.8 ms** (min 346.9 / max 367.0) | N/A | **0.77×** | N/A |
+| **7B. Non-solid extract `.7z`** (500 files, 16 MiB raw LZMA2, 2.7 MiB packed) | **14.7 ms** (min 14.6 / max 15.0) | **96.1 ms** (min 95.6 / max 97.1) | N/A | **6.52×** | N/A |
+| **8A. Cold listing `.iso`** (500 files, ISO 9660/Joliet/RR, 31.7 MiB) | **0.7 ms** (min 0.7 / max 0.8) | **2.5 ms** (min 2.5 / max 2.7) | N/A | **3.68×** | N/A |
+| **8B. Extract `.iso`** (500 files, 32 MiB ISO 9660, 31.7 MiB) | **21.6 ms** (min 21.0 / max 22.8) | **17.8 ms** (min 17.1 / max 24.1) | N/A | **0.82×** | N/A |
+| **8C. Quick Preview `.iso`** (25 seek reads, 32 MiB ISO 9660) | **0.7 ms** (min 0.7 / max 0.7) | **19.6 ms** (min 19.1 / max 19.8) | N/A | **26.99×** | N/A |
+| **9A. Cold listing `.deb`** (250 files inside `data.tar.gz`, 3.9 MiB packed) | **13.4 ms** (min 13.3 / max 13.7) | **30.0 ms** (min 29.9 / max 30.3) | N/A | **2.24×** | N/A |
+| **9B. Extract `.deb`** (250 files, 16 MiB raw `data.tar.gz`, 3.9 MiB packed) | **32.4 ms** (min 32.0 / max 32.5) | **30.8 ms** (min 30.2 / max 31.1) | N/A | **0.95×** | N/A |
+| **9C. Quick Preview `.deb`** (10 reads inside 16 MiB `data.tar.gz`) | **59.3 ms** (min 58.5 / max 66.9) | **302.8 ms** (min 300.5 / max 304.1) | N/A | **5.11×** | N/A |
+| **10A. Cold listing `.cab`** (64 files, solid MSZIP, 1.5 MiB) | **0.1 ms** (min 0.1 / max 0.1) | **0.9 ms** (min 0.9 / max 0.9) | N/A | **6.99×** | N/A |
+| **10B. Extract `.cab` (`<= 8` files, native)** (8 files, 8 MiB raw MSZIP, 1.5 MiB packed) | **47.2 ms** (min 46.5 / max 47.8) | **19.8 ms** (min 19.3 / max 19.8) | N/A | **0.42×** | N/A |
+| **10C. Extract `.cab` (`> 8` files, `7zz` fallback)** (64 files, 8 MiB raw solid MSZIP, 1.5 MiB packed) | **24.9 ms** (min 24.8 / max 25.0) | **20.2 ms** (min 20.0 / max 20.8) | N/A | **0.81×** | N/A |
 
 ### Notes & Honest Caveats
 
 - **End-to-end safety included:** MithrilZip's extraction timings include full Zip-Slip/symlink/hardlink/conflict validation, `BombGuardReader`, CRC-32 verification, and post-extraction staging tree verification (`verify()`).
-- **Single-pass `.tar.zst` (`extract_direct`):** In `v0.10.0`, 256 MiB `.tar.zst` took `274.1 ms` (`0.92×` vs `7zz`) because extraction read the compressed stream twice. Single-pass `extract_direct` cut that to **`166.9 ms`** (**`1.53×` vs `7zz`**, **`2.06×` vs `ark -b`**).
-- **Benchmark-gated `.7z` routing:** Pure-Rust `.7z` listing (**`3.77×`**), non-solid preview (**`3.43×`**), and non-solid extraction (**`6.54×`**) are significantly faster than spawning `7zz`, while solid LZMA2 extraction (`0.79×`) and deep solid preview (`0.97×`) trail `7zz`'s ASM LZMA2 decoder. Therefore `Auto` mode automatically delegates solid `.7z` extraction, single blocks above 8 MiB packed, and deep solid previews (> 4 MiB scan budget) to `7zz`.
-- **Zero-spawn Quick Preview:** MithrilZip caches the in-memory ZIP Central Directory (`ZipArchiveMetadata`, zero open file handles) and seeks straight to the target entry without spawning any subprocess — **~0.026 ms per preview** across a 5,000-entry archive (**112.44× faster than `7zz x -so`**).
-- **Coverage gap:** Native seek-based `.iso`/`.udf`, `.deb`, and `.cab` are not yet included in `scripts/benchmark.sh`, so no benchmark numbers are claimed for them.
+- **Single-pass `.tar.zst` (`extract_direct`):** In `v0.10.0`, 256 MiB `.tar.zst` took `274.1 ms` (`0.92×` vs `7zz`) because extraction read the compressed stream twice. Single-pass `extract_direct` cut that to **`172.6 ms`** (**`1.43×` vs `7zz`**, **`1.98×` vs `ark -b`**).
+- **Benchmark-gated `.7z` routing:** Pure-Rust `.7z` listing (**`3.70×`**), non-solid preview (**`3.62×`**), and non-solid extraction (**`6.52×`**) are significantly faster than spawning `7zz`, while solid LZMA2 extraction (`0.77×`) and deep solid preview (`0.95×`) trail `7zz`'s ASM LZMA2 decoder. Therefore `Auto` mode automatically delegates solid `.7z` extraction, single blocks above 8 MiB packed, and deep solid previews (> 4 MiB scan budget) to `7zz`.
+- **Zero-spawn Quick Preview:** MithrilZip caches the in-memory ZIP Central Directory (`ZipArchiveMetadata`, zero open file handles) and seeks straight to the target entry without spawning any subprocess — **~0.026 ms per preview** across a 5,000-entry archive (**120.59× faster than `7zz x -so`**).
+- **Phase 5 containers (`.iso`, `.deb`, `.cab`):**
+  - **`.iso` (ISO 9660/Joliet/RR):** Native cold listing is **`3.68×`** faster (`0.7 ms` vs `2.5 ms`) and seek-based Quick Preview is **`26.99×`** faster (`0.7 ms` vs `19.6 ms`); full 32 MiB extraction is near parity (`21.6 ms` vs `17.8 ms`, `0.82×`, including post-extract verification).
+  - **`.deb` (`ar` + `data.tar.gz`):** Native listing is **`2.24×`** faster (`13.4 ms` vs `30.0 ms`), Quick Preview is **`5.11×`** faster (`59.3 ms` vs `302.8 ms`), and full extraction is at parity (`32.4 ms` vs `30.8 ms`, `0.95×`, including `control/*`, `debian-binary`, and verification).
+  - **`.cab` (MSZIP):** Native cold listing is **`6.99×`** faster (`0.1 ms` vs `0.9 ms`), and `> 8`-file solid extraction cleanly delegates to `7zz` (`24.9 ms` vs `20.2 ms`, `0.81×`). However, **native solid MSZIP extraction at 8 files × 1 MiB (`47.2 ms` vs `19.8 ms`, `0.42×`) loses to `7zz`** because `cab` 0.6 re-decompresses the solid folder from the start for each file ($O(N^2)$). **Recommendation:** lower `CAB_SOLID_FOLDER_MAX_FILES_NATIVE` from `8` to `1–2` for compressed solid folders (keeping Store folders, listing, and single-file previews native).
 
 ## Stream Codecs (`v0.10.0` baseline): `.gz`, `.bz2`, `.xz`
 

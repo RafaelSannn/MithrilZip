@@ -13,16 +13,25 @@ ENV = {
 # Exact median latencies (ms) and official speedups measured via `./scripts/benchmark.sh` on v0.11.3
 # (1 warmup + 5 timed runs, --release, 7-Zip 26.06, KDE ark 26.12.0).
 ROWS = [
-    ("Cold listing (10,000 files, .zip)", 7.9, 72.6, None, 9.20),
-    ("Small-file extract (5,000 files, .zip)", 42.9, 288.1, 404.7, 6.71),
-    ("Large extract (256 MiB, .zip)", 29.0, 521.9, 416.5, 17.99),
-    ("Large extract (256 MiB, .tar.zst)", 166.9, 255.4, 344.3, 1.53),
-    ("Quick Preview (50 reads, 5k .zip)", 1.3, 151.1, None, 112.44),
-    ("Cold listing (10,000 files, .7z)", 10.4, 39.3, None, 3.77),
-    ("Preview (25 reads, .7z non-solid)", 6.9, 23.6, None, 3.43),
-    ("Preview (5 reads, .7z solid)", 686.0, 666.0, None, 0.97),
-    ("Extract (64 MiB, .7z solid)", 468.4, 368.3, None, 0.79),
-    ("Extract (16 MiB, .7z non-solid)", 14.7, 96.2, None, 6.54),
+    ("Cold listing (10,000 files, .zip)", 8.5, 72.9, None, 8.61),
+    ("Small-file extract (5,000 files, .zip)", 43.5, 296.3, 402.6, 6.81),
+    ("Large extract (256 MiB, .zip)", 28.4, 523.4, 422.4, 18.45),
+    ("Large extract (256 MiB, .tar.zst)", 172.6, 246.5, 341.1, 1.43),
+    ("Quick Preview (50 reads, 5k .zip)", 1.3, 154.0, None, 120.59),
+    ("Cold listing (10,000 files, .7z)", 10.6, 39.2, None, 3.70),
+    ("Preview (25 reads, .7z non-solid)", 6.8, 24.4, None, 3.62),
+    ("Preview (5 reads, .7z solid)", 675.7, 639.7, None, 0.95),
+    ("Extract (64 MiB, .7z solid)", 461.3, 354.8, None, 0.77),
+    ("Extract (16 MiB, .7z non-solid)", 14.7, 96.1, None, 6.52),
+    ("Cold listing (500 files, .iso)", 0.7, 2.5, None, 3.68),
+    ("Extract (32 MiB, .iso)", 21.6, 17.8, None, 0.82),
+    ("Preview (25 reads, .iso)", 0.7, 19.6, None, 26.99),
+    ("Cold listing (250 files, .deb)", 13.4, 30.0, None, 2.24),
+    ("Extract (16 MiB, .deb)", 32.4, 30.8, None, 0.95),
+    ("Preview (10 reads, .deb)", 59.3, 302.8, None, 5.11),
+    ("Cold listing (64 files, .cab)", 0.1, 0.9, None, 6.99),
+    ("Extract (8 files, .cab native)", 47.2, 19.8, None, 0.42),
+    ("Extract (64 files, .cab 7zz)", 24.9, 20.2, None, 0.81),
 ]
 
 
